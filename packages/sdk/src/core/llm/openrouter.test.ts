@@ -792,3 +792,40 @@ describe('OpenRouterProvider error response', () => {
 		await harness.shutdown()
 	})
 })
+
+describe('OpenRouterProvider base URL', () => {
+	const request = {
+		messages: [LLMMessageFactory.user('hi')],
+		model: ModelId('anthropic/claude-opus-4.6'),
+		systemPrompt: '',
+	}
+	const calledUrl = async (baseUrl: string | undefined): Promise<string> => {
+		const urls: string[] = []
+		const provider = new OpenRouterProvider({
+			apiKey: 'test-key',
+			baseUrl,
+			imageProcessor: { resolveContent: async (content) => content },
+			fetch: async (input) => {
+				urls.push(String(input))
+				return Response.json({
+					id: 'gen-1',
+					model: 'anthropic/claude-opus-4.6',
+					choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+					usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+				})
+			},
+		})
+		const result = await provider.inference(request)
+		expect(result.ok).toBe(true)
+		return urls[0] ?? ''
+	}
+
+	test('calls the global endpoint by default', async () => {
+		expect(await calledUrl(undefined)).toBe('https://openrouter.ai/api/v1/chat/completions')
+	})
+
+	test('calls the configured regional endpoint, with or without a trailing slash', async () => {
+		expect(await calledUrl('https://eu.openrouter.ai/api/v1')).toBe('https://eu.openrouter.ai/api/v1/chat/completions')
+		expect(await calledUrl('https://eu.openrouter.ai/api/v1/')).toBe('https://eu.openrouter.ai/api/v1/chat/completions')
+	})
+})

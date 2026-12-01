@@ -115,6 +115,17 @@ describe('config', () => {
 			expect(validateConfig(emptyConfig)).toContain('Invalid writeQueueTimeoutMs: NaN')
 		})
 
+		test('reads the OpenRouter base URL and leaves it undefined when unset or empty', () => {
+			process.env.OPENROUTER_BASE_URL = 'https://eu.openrouter.ai/api/v1'
+			expect(loadConfig().openRouterBaseUrl).toBe('https://eu.openrouter.ai/api/v1')
+
+			delete process.env.OPENROUTER_BASE_URL
+			expect(loadConfig().openRouterBaseUrl).toBeUndefined()
+
+			process.env.OPENROUTER_BASE_URL = ''
+			expect(loadConfig().openRouterBaseUrl).toBeUndefined()
+		})
+
 		test('parses REMOTE_FETCH_ALLOWED_HOSTS into trimmed entries', () => {
 			process.env.REMOTE_FETCH_ALLOWED_HOSTS = ' example.internal , 127.0.0.1 ,,'
 			expect(loadConfig().remoteFetchAllowedHosts).toEqual(['example.internal', '127.0.0.1'])
@@ -283,6 +294,13 @@ describe('config', () => {
 				'Invalid uploadArchiveLimits.maxEntries: -1',
 				'Invalid resourceArchiveLimits.maxTotalUncompressedSize: NaN',
 			])
+		})
+
+		test('rejects an OpenRouter base URL that is not an http(s) URL', () => {
+			for (const openRouterBaseUrl of ['eu.openrouter.ai', 'ftp://eu.openrouter.ai/api/v1']) {
+				expect(validateConfig({ ...validConfig, openRouterBaseUrl })).toEqual([`Invalid openRouterBaseUrl: ${openRouterBaseUrl}`])
+			}
+			expect(validateConfig({ ...validConfig, openRouterBaseUrl: 'https://eu.openrouter.ai/api/v1' })).toEqual([])
 		})
 
 		test('rejects invalid session idle timeouts', () => {
