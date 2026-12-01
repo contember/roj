@@ -23,6 +23,8 @@ export interface Config {
 	// LLM — set one or both API keys. When both are set, Anthropic handles claude-* models,
 	// OpenRouter handles everything else as fallback.
 	openRouterApiKey?: string
+	/** OpenRouter API base URL (OPENROUTER_BASE_URL), e.g. `https://eu.openrouter.ai/api/v1`. Absent uses the global endpoint. */
+	openRouterBaseUrl?: string
 	anthropicApiKey?: string
 	defaultModel?: string
 	llmMock?: MockInferenceHandler
@@ -104,6 +106,7 @@ export const loadConfig = (): Config => {
 		dataPath: resolve(process.cwd(), process.env.DATA_PATH ?? './data'),
 		persistence: (process.env.PERSISTENCE ?? 'file') as 'file' | 'memory',
 		openRouterApiKey: process.env.OPENROUTER_API_KEY,
+		openRouterBaseUrl: process.env.OPENROUTER_BASE_URL || undefined,
 		anthropicApiKey: process.env.ANTHROPIC_API_KEY,
 		defaultModel: process.env.DEFAULT_MODEL ?? 'anthropic/claude-haiku-4.5',
 		thinkingBudget: process.env.THINKING_BUDGET ? parseInt(process.env.THINKING_BUDGET, 10) : undefined,
@@ -142,6 +145,10 @@ export const validateConfig = (config: Config): string[] => {
 
 	if (!config.llmMock && !config.openRouterApiKey && !config.anthropicApiKey) {
 		errors.push('At least one of OPENROUTER_API_KEY or ANTHROPIC_API_KEY must be set')
+	}
+
+	if (config.openRouterBaseUrl !== undefined && !isHttpUrl(config.openRouterBaseUrl)) {
+		errors.push(`Invalid openRouterBaseUrl: ${config.openRouterBaseUrl}`)
 	}
 
 	if (config.port < 0 || config.port > 65535) {
@@ -185,6 +192,15 @@ export const validateConfig = (config: Config): string[] => {
 	}
 
 	return errors
+}
+
+function isHttpUrl(value: string): boolean {
+	try {
+		const { protocol } = new URL(value)
+		return protocol === 'https:' || protocol === 'http:'
+	} catch {
+		return false
+	}
 }
 
 /** One parsed `remoteFetchAllowedHosts` entry. `port` absent means the host is open on every port. */

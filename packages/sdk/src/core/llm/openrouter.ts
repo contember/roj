@@ -33,6 +33,11 @@ export interface OpenRouterConfig {
 	timeout?: number
 	logger?: Logger
 	imageProcessor: ImageProcessor
+	/**
+	 * OpenRouter API base URL, e.g. `https://eu.openrouter.ai/api/v1` for in-region routing.
+	 * Defaults to {@link OPENROUTER_DEFAULT_BASE_URL}.
+	 */
+	baseUrl?: string
 	/** Custom fetch function (for testing/caching). Defaults to globalThis.fetch. */
 	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 }
@@ -176,7 +181,7 @@ interface OpenRouterRequestBody {
 // OpenRouterProvider
 // ============================================================================
 
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
+const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
 
 export class OpenRouterProvider implements LLMProvider {
 	readonly name = 'openrouter'
@@ -185,6 +190,7 @@ export class OpenRouterProvider implements LLMProvider {
 	private logger?: Logger
 	private imageProcessor: ImageProcessor
 	private timeout: number
+	private completionsUrl: string
 	private fetchFn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
 	constructor(config: OpenRouterConfig) {
@@ -194,6 +200,7 @@ export class OpenRouterProvider implements LLMProvider {
 		this.imageProcessor = config.imageProcessor
 		this.timeout = config.timeout ?? DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS
 		this.fetchFn = config.fetch ?? globalThis.fetch.bind(globalThis)
+		this.completionsUrl = `${(config.baseUrl ?? OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '')}/chat/completions`
 	}
 
 	async inference(request: InferenceRequest, context?: InferenceContext): Promise<Result<InferenceResponse, LLMError>> {
@@ -334,7 +341,7 @@ export class OpenRouterProvider implements LLMProvider {
 		}
 
 		return {
-			url: OPENROUTER_API_URL,
+			url: this.completionsUrl,
 			method: 'POST',
 			headers: {
 				'content-type': 'application/json',

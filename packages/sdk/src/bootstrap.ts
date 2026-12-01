@@ -309,6 +309,7 @@ function createLLMProvider(config: Config, logger: Logger, platform: Platform, i
 	if (config.openRouterApiKey) {
 		fallbackProvider = new OpenRouterProvider({
 			apiKey: config.openRouterApiKey,
+			baseUrl: config.openRouterBaseUrl,
 			defaultModel: config.defaultModel,
 			logger,
 			imageProcessor,
