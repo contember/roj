@@ -221,6 +221,51 @@ describe('user-chat plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('sendMessage → userMessage notification carries the stored message', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			const sent = await session.callPluginMethod('user-chat.sendMessage', {
+				content: '<system>The host hands off</system>',
+				context: 'not for the chat',
+				keepHold: true,
+				schedule: false,
+			})
+			expect(sent.ok).toBe(true)
+
+			const stored = selectPluginState<UserChatState>(session.state, 'messages')?.messages.filter(message => message.type === 'user_message') ?? []
+			expect(stored).toHaveLength(1)
+			const notifications = harness.notifications.getByType('user-chat', 'userMessage')
+			expect(notifications).toHaveLength(1)
+			expect(notifications[0].payload).toEqual({
+				sessionId: session.sessionId,
+				messageId: stored[0].messageId,
+				content: '<system>The host hands off</system>',
+				timestamp: stored[0].timestamp,
+			})
+
+			await harness.shutdown()
+		})
+
+		it('a retried delivery does not notify the message again', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			const input = { deliveryId: 'handoff-1', content: 'Hand-off', schedule: false }
+			expect((await session.callPluginMethod('user-chat.sendMessage', input)).ok).toBe(true)
+			expect((await session.callPluginMethod('user-chat.sendMessage', input)).ok).toBe(true)
+
+			expect(harness.notifications.getByType('user-chat', 'userMessage')).toHaveLength(1)
+
+			await harness.shutdown()
+		})
+
 		it('sendMessage → consumed inbound payload is pruned while UI history remains', async () => {
 			const harness = new TestHarness({
 				presets: [createTestPreset()],
