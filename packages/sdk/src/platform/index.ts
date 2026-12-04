@@ -40,6 +40,10 @@ export type { LiveScheduler, Scheduler, WakeHandler } from './scheduler.js'
 export type { SessionLogPage, SessionLogStore } from './session-log.js'
 export type { ShellConfinement, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from './shell.js'
 
+/** @deprecated Import from `@roj-ai/sdk/image-resizer`. The root entry must not reach this module: it carries the image codecs. */
+export { JsImageResizer } from '../core/image/js-resizer.js'
+/** @deprecated Import from `@roj-ai/sdk/image-resizer`. */
+export type { JsImageResizerOptions } from '../core/image/js-resizer.js'
 export type { ImageResizeOptions, ImageResizer, ImageResizeResult } from '../core/image/types.js'
 export type { ServiceExecutorPort } from '../plugins/services/service.js'
 export type { PortPool } from '../plugins/services/port-pool.js'
@@ -83,6 +87,7 @@ export interface Platform {
 	 * Shrinks images before they reach a model. When absent, the `vipsheader` / `vipsthumbnail`
 	 * binaries resize and the original is kept where they cannot run. A host without them provides
 	 * a JsImageResizer from `@roj-ai/sdk/image-resizer`; `createBunPlatform` falls back to one.
+	 * It is bound to the `fs` and `process` it was built with: a host replacing them rebuilds it.
 	 */
 	imageResizer?: ImageResizer
 	/** Absolute path to the OS temp directory (equivalent to `os.tmpdir()` on Node/Bun). */

@@ -26,7 +26,7 @@ import type { SessionOverridesPatch, SessionState } from '~/core/sessions/state.
 import { agentSequenceKey, getEntryAgentId, getNextAgentSeq, sessionEvents } from '~/core/sessions/state.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import type { Platform } from '~/platform/index.js'
-import { isLiveScheduler } from '~/platform/index.js'
+import { isLiveScheduler } from '~/platform/scheduler.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import { getNextMessageSeq, selectMailboxState } from '~/plugins/mailbox/query.js'

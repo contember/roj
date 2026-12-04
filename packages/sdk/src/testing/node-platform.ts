@@ -11,6 +11,8 @@ import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { createBunShellRunner } from '~/bun-platform/shell.js'
+import { JsImageResizer } from '~/core/image/js-resizer.js'
+import { VipsImageResizer } from '~/core/image/vips-resizer.js'
 import { createTimerScheduler } from '~/platform/index.js'
 import type { FileSystem, Platform, ProcessRunner } from '~/platform/index.js'
 
@@ -76,11 +78,15 @@ export function createNodeProcessRunner(): ProcessRunner {
 }
 
 export function createNodePlatform(): Platform {
+	const fs = createNodeFileSystem()
+	const process = createNodeProcessRunner()
+	const tmpDir = tmpdir()
 	return {
-		fs: createNodeFileSystem(),
-		process: createNodeProcessRunner(),
+		fs,
+		process,
 		scheduler: createTimerScheduler(),
 		shell: createBunShellRunner(),
-		tmpDir: tmpdir(),
+		imageResizer: new VipsImageResizer({ fs, process, tmpDir, fallback: new JsImageResizer({ fs, tmpDir }) }),
+		tmpDir,
 	}
 }

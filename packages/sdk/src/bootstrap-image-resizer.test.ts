@@ -60,7 +60,7 @@ function oversizedPng(): Uint8Array {
 
 const requestBodySchema = z.object({
 	messages: z.array(z.object({
-		content: z.array(z.object({ type: z.string(), source: z.object({ media_type: z.string(), data: z.string() }).optional() })),
+		content: z.array(z.object({ type: z.string(), text: z.string().optional(), source: z.object({ media_type: z.string(), data: z.string() }).optional() })),
 	})),
 })
 
@@ -100,6 +100,11 @@ function imagesSent(host: Awaited<ReturnType<typeof boot>>) {
 			)
 		)
 	)
+}
+
+/** Text blocks the model was sent. */
+function textsSent(host: Awaited<ReturnType<typeof boot>>) {
+	return host.requests.flatMap(request => request.messages.flatMap(message => message.content.flatMap(block => block.text === undefined ? [] : [block.text])))
 }
 
 async function sendImageToModel(host: Awaited<ReturnType<typeof boot>>) {
@@ -170,9 +175,10 @@ describe('bootstrap image resizer', () => {
 		expect(imagesSent(host)).toEqual([{ mediaType: 'image/jpeg', width: 2000, height: 1000 }])
 	})
 
-	it('keeps the original where vips cannot run and the host provides no resizer', async () => {
+	it('sends an image-unavailable note where vips cannot run and the host provides no resizer', async () => {
 		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
-		cleanups.push(() => warnSpy.mockRestore())
+		const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+		cleanups.push(() => warnSpy.mockRestore(), () => errorSpy.mockRestore())
 		const trap = recordingProcess()
 		const host = await boot({ ...bunPlatformWithoutResizer(), process: trap.process }, oversizedPng())
 
@@ -180,6 +186,7 @@ describe('bootstrap image resizer', () => {
 
 		expect(trap.commands).toEqual(['vipsheader'])
 		expect(imagesSent(host)).toEqual([])
+		expect(textsSent(host)).toEqual([expect.stringContaining('[Image unavailable:')])
 	})
 
 	it('downscales an oversized image on the Bun platform without the vips binaries', async () => {
