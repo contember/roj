@@ -671,6 +671,14 @@ export const userChatPlugin = definePlugin("user-chat")
 			timestamp: z.number(),
 		}),
 	})
+	.notification("userMessage", {
+		schema: z.object({
+			sessionId: sessionIdSchema,
+			messageId: chatMessageIdSchema,
+			content: z.string(),
+			timestamp: z.number(),
+		}),
+	})
 	.notification("askUser", {
 		schema: z.object({
 			sessionId: sessionIdSchema,
@@ -830,19 +838,22 @@ export const userChatPlugin = definePlugin("user-chat")
 					content = `${truncation.content}\n\n[Full message saved to: ${filePath} — use read_file to access it]`;
 				}
 
+				const timestamp = Date.now();
 				await ctx.emitEvent(
 					userChatEvents.create("user_chat_message_received", {
 						agentId: agentId,
 						messageId,
 						content,
 						...(input.context !== undefined && { context: input.context }),
-						timestamp: Date.now(),
+						timestamp,
 						...(input.deliveryId !== undefined && fingerprint !== undefined
 							? { delivery: { id: input.deliveryId, fingerprint } }
 							: {}),
 						...(input.schedule === false && { schedule: false }),
 					}),
 				);
+				// Shows a host's message in an open chat. It reaches the sender before this result: dedupe by `messageId` on both.
+				ctx.notify("userMessage", { sessionId: ctx.sessionId, messageId, content, timestamp });
 				// After the message lands, so the resumed agent answers it rather than only its old work.
 				const released = await releaseHold();
 				if (!released.ok) return released;
