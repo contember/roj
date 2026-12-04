@@ -6,6 +6,8 @@
  * runtime packages (e.g. `@roj-ai/sdk/bun-platform`) and wired in at bootstrap time.
  */
 
+import { JsImageResizer as MovedJsImageResizer } from '../core/image/js-resizer.js'
+import type { JsImageResizerOptions as MovedJsImageResizerOptions } from '../core/image/js-resizer.js'
 import type { ImageResizer } from '../core/image/types.js'
 import type { FileSystem } from './fs.js'
 import type { FsRevision } from './fs-revision.js'
@@ -40,8 +42,13 @@ export type { LiveScheduler, Scheduler, WakeHandler } from './scheduler.js'
 export type { SessionLogPage, SessionLogStore } from './session-log.js'
 export type { ShellConfinement, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from './shell.js'
 
-export { JsImageResizer } from '../core/image/js-resizer.js'
-export type { JsImageResizerOptions } from '../core/image/js-resizer.js'
+// The root entry must not reach this module: these carry the image codecs. Declarations, not re-exports, so editors show the deprecation.
+/** @deprecated Import from `@roj-ai/sdk/image-resizer`. */
+export const JsImageResizer = MovedJsImageResizer
+/** @deprecated Import from `@roj-ai/sdk/image-resizer`. */
+export type JsImageResizer = MovedJsImageResizer
+/** @deprecated Import from `@roj-ai/sdk/image-resizer`. */
+export type JsImageResizerOptions = MovedJsImageResizerOptions
 export type { ImageResizeOptions, ImageResizer, ImageResizeResult } from '../core/image/types.js'
 export type { ServiceExecutorPort } from '../plugins/services/service.js'
 export type { PortPool } from '../plugins/services/port-pool.js'
@@ -83,8 +90,10 @@ export interface Platform {
 	llmCallLog?: LLMCallStore
 	/**
 	 * Shrinks images before they reach a model. When absent, the `vipsheader` / `vipsthumbnail`
-	 * binaries resize, and a JsImageResizer with the default decode budget takes over where they
-	 * cannot run. A host short of memory provides a JsImageResizer with a smaller budget.
+	 * binaries resize; where they cannot run, an oversized image reaches the model as an
+	 * "image unavailable" note. A host without them provides a JsImageResizer from
+	 * `@roj-ai/sdk/image-resizer`; `createBunPlatform` falls back to one. It is bound to the
+	 * `fs` and `process` it was built with: a host replacing them rebuilds it.
 	 */
 	imageResizer?: ImageResizer
 	/** Absolute path to the OS temp directory (equivalent to `os.tmpdir()` on Node/Bun). */

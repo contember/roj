@@ -6,6 +6,8 @@
  */
 
 import { tmpdir } from 'node:os'
+import { JsImageResizer } from '../core/image/js-resizer.js'
+import { VipsImageResizer } from '../core/image/vips-resizer.js'
 import { createTimerScheduler } from '../platform/index.js'
 import type { Platform } from '../platform/index.js'
 import { createBunFileSystem } from './fs.js'
@@ -13,12 +15,17 @@ import { createBunProcessRunner } from './process.js'
 import { createBunShellRunner } from './shell.js'
 
 export function createBunPlatform(): Platform {
+	const fs = createBunFileSystem()
+	const process = createBunProcessRunner()
+	const tmpDir = tmpdir()
 	return {
-		fs: createBunFileSystem(),
-		process: createBunProcessRunner(),
+		fs,
+		process,
 		scheduler: createTimerScheduler(),
 		shell: createBunShellRunner(),
-		tmpDir: tmpdir(),
+		// The vips binaries resize; where they are missing, the JS resizer does.
+		imageResizer: new VipsImageResizer({ fs, process, tmpDir, fallback: new JsImageResizer({ fs, tmpDir }) }),
+		tmpDir,
 	}
 }
 
