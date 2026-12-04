@@ -47,6 +47,12 @@ function recordingHostProcess() {
 	return { process, commands }
 }
 
+/** The Bun platform without its image resizer, so bootstrap picks the default. */
+function bunPlatformWithoutResizer(): Platform {
+	const { imageResizer: _resizer, ...platform } = createBunPlatform()
+	return platform
+}
+
 /** A 2500×1250 PNG: over the 2000 px limit a model gets. */
 function oversizedPng(): Uint8Array {
 	return encodePng({ width: 2500, height: 1250, data: new Uint8Array(2500 * 1250 * 3).fill(200), channels: 3 })
@@ -145,7 +151,7 @@ describe('bootstrap image resizer', () => {
 
 	it('resizes with vips when the host provides no resizer', async () => {
 		const trap = recordingProcess()
-		const host = await boot({ ...createBunPlatform(), process: trap.process })
+		const host = await boot({ ...bunPlatformWithoutResizer(), process: trap.process })
 
 		await sendImageToModel(host)
 		expect(trap.commands).toEqual(['vipsheader'])
@@ -156,7 +162,7 @@ describe('bootstrap image resizer', () => {
 
 	it('downscales an oversized image with the vips binaries', async () => {
 		const recorder = recordingHostProcess()
-		const host = await boot({ ...createBunPlatform(), process: recorder.process }, oversizedPng())
+		const host = await boot({ ...bunPlatformWithoutResizer(), process: recorder.process }, oversizedPng())
 
 		await sendImageToModel(host)
 
@@ -164,15 +170,33 @@ describe('bootstrap image resizer', () => {
 		expect(imagesSent(host)).toEqual([{ mediaType: 'image/jpeg', width: 2000, height: 1000 }])
 	})
 
-	it('downscales an oversized image without vips when the host cannot run it', async () => {
+	it('keeps the original where vips cannot run and the host provides no resizer', async () => {
 		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
 		cleanups.push(() => warnSpy.mockRestore())
 		const trap = recordingProcess()
-		const host = await boot({ ...createBunPlatform(), process: trap.process }, oversizedPng())
+		const host = await boot({ ...bunPlatformWithoutResizer(), process: trap.process }, oversizedPng())
 
 		await sendImageToModel(host)
 
 		expect(trap.commands).toEqual(['vipsheader'])
+		expect(imagesSent(host)).toEqual([])
+	})
+
+	it('downscales an oversized image on the Bun platform without the vips binaries', async () => {
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+		cleanups.push(() => warnSpy.mockRestore())
+		const emptyBin = await mkdtemp(join(tmpdir(), 'roj-no-vips-'))
+		cleanups.push(() => rm(emptyBin, { recursive: true, force: true }))
+		const path = process.env.PATH
+		process.env.PATH = emptyBin
+		cleanups.push(() => {
+			process.env.PATH = path
+		})
+		const host = await boot(createBunPlatform(), oversizedPng())
+
+		await sendImageToModel(host)
+
+		expect(warnSpy).toHaveBeenCalledWith('[image-resize] vips failed, resizing without it:', expect.anything())
 		expect(imagesSent(host)).toEqual([{ mediaType: 'image/jpeg', width: 2000, height: 1000 }])
 	})
 })

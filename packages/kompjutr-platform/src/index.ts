@@ -7,7 +7,8 @@
  */
 
 import type { Platform, Scheduler, ShellConfinement } from '@roj-ai/sdk/platform'
-import { createTimerScheduler, JsImageResizer } from '@roj-ai/sdk/platform'
+import { JsImageResizer } from '@roj-ai/sdk/image-resizer'
+import { createTimerScheduler } from '@roj-ai/sdk/platform'
 import type { Git, Workspace } from '@kompjutr/do'
 import { KompjutrEventStore } from './event-store.js'
 import { createKompjutrFileSystem } from './fs.js'

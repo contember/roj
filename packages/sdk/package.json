@@ -30,6 +30,11 @@
 			"import": "./dist/bootstrap.js",
 			"default": "./dist/bootstrap.js"
 		},
+		"./image-resizer": {
+			"types": "./dist/image-resizer.d.ts",
+			"import": "./dist/image-resizer.js",
+			"default": "./dist/image-resizer.js"
+		},
 		"./config": {
 			"types": "./dist/config.d.ts",
 			"import": "./dist/config.js",
