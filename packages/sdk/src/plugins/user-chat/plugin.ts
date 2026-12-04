@@ -852,7 +852,7 @@ export const userChatPlugin = definePlugin("user-chat")
 						...(input.schedule === false && { schedule: false }),
 					}),
 				);
-				// A message the host sends shows in an open chat; the client that sent it dedupes by `messageId`.
+				// Shows a host's message in an open chat. It reaches the sender before this result: dedupe by `messageId` on both.
 				ctx.notify("userMessage", { sessionId: ctx.sessionId, messageId, content, timestamp });
 				// After the message lands, so the resumed agent answers it rather than only its old work.
 				const released = await releaseHold();

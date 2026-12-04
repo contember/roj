@@ -250,6 +250,24 @@ describe('user-chat plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('a truncated message notifies the text the chat history stores', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			const long = 'word '.repeat(20_000)
+			expect((await session.callPluginMethod('user-chat.sendMessage', { content: long, schedule: false })).ok).toBe(true)
+
+			const stored = selectPluginState<UserChatState>(session.state, 'messages')?.messages.filter(message => message.type === 'user_message') ?? []
+			const [notification] = harness.notifications.getByType('user-chat', 'userMessage')
+			expect(stored[0].content).toContain('[Full message saved to:')
+			expect(notification.payload).toMatchObject({ content: stored[0].content })
+
+			await harness.shutdown()
+		})
+
 		it('a retried delivery does not notify the message again', async () => {
 			const harness = new TestHarness({
 				presets: [createTestPreset()],
