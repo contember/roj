@@ -37,6 +37,12 @@ for (const fixture of providers) {
 
 			expect(error).toMatchObject({ type: 'rate_limit', retryAfterMs: 7000 })
 		})
+
+		test('a Retry-After of zero asks for no fixed wait, so the next request is not sent at once', async () => {
+			const error = await rateLimitWith({ 'retry-after': '0' })
+
+			expect(error.retryAfterMs).toBeUndefined()
+		})
 	})
 }
 
@@ -47,9 +53,12 @@ describe('retryAfterMs', () => {
 		expect(retryAfterMs(new Headers({ 'Retry-After': '12' }), now)).toBe(12_000)
 	})
 
-	test('reads an HTTP date as the time left until it, never negative', () => {
+	test('reads an HTTP date as the time left until it', () => {
 		expect(retryAfterMs(new Headers({ 'Retry-After': 'Sat, 05 Dec 2026 10:00:30 GMT' }), now)).toBe(30_000)
-		expect(retryAfterMs(new Headers({ 'Retry-After': 'Sat, 05 Dec 2026 09:59:00 GMT' }), now)).toBe(0)
+	})
+
+	test('a date already past asks for nothing', () => {
+		expect(retryAfterMs(new Headers({ 'Retry-After': 'Sat, 05 Dec 2026 09:59:00 GMT' }), now)).toBeUndefined()
 	})
 
 	test('an absent or unreadable header asks for nothing', () => {

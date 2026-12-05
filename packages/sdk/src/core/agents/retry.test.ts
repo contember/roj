@@ -151,6 +151,24 @@ describe('withRetry abort handling', () => {
 	})
 })
 
+describe('withRetry wait budget', () => {
+	test('a retry whose wait would pass the budget is not made', async () => {
+		let attempts = 0
+
+		const result = await withRetry<string, string>(
+			async () => {
+				attempts++
+				return Err('limited')
+			},
+			{ isRetryable: () => true, getRetryDelay: () => 10, maxAttempts: 10, maxTotalDelayMs: 25 },
+		)
+
+		// Two waits of 10 ms fit in 25 ms; a third would make 30.
+		expect(attempts).toBe(3)
+		expect(result).toEqual(Err('limited'))
+	})
+})
+
 describe('withLLMRetry attempt caps', () => {
 	test('a timeout is attempted twice', async () => {
 		let attempts = 0
@@ -182,7 +200,7 @@ describe('withLLMRetry attempt caps', () => {
 		expect(result).toEqual(Err(rateLimit))
 	})
 
-	test('a rate limit the provider paces with Retry-After is attempted five times, at its pace', async () => {
+	test('a rate limit with a short Retry-After also gets nine attempts', async () => {
 		let attempts = 0
 		const paced: LLMError = { ...rateLimit, retryAfterMs: 0 }
 
@@ -191,7 +209,7 @@ describe('withLLMRetry attempt caps', () => {
 			return Err(paced)
 		})
 
-		expect(attempts).toBe(5)
+		expect(attempts).toBe(9)
 		expect(result).toEqual(Err(paced))
 	})
 

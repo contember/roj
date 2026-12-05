@@ -30,6 +30,8 @@ export interface WithRetryOptions<E> extends RetryOptions {
 	getRetryDelay?: (error: E) => number | undefined
 	/** Lower attempt cap for the error just returned; `undefined` keeps `maxAttempts`. */
 	getMaxAttempts?: (error: E) => number | undefined
+	/** Most time all the waits together may take; a retry whose wait would pass it is not made. */
+	maxTotalDelayMs?: number
 	/** Error to return when the caller's signal aborts, whichever attempt that happens on. */
 	abortError?: E
 	logger?: Logger
@@ -52,6 +54,7 @@ export async function withRetry<T, E>(
 
 	let attempt = 0
 	let lastError: E | null = null
+	let waitedMs = 0
 
 	while (attempt < opts.maxAttempts) {
 		if (options.signal?.aborted) {
@@ -92,6 +95,9 @@ export async function withRetry<T, E>(
 		}
 
 		const delay = calculateDelay(attempt, lastError, opts, options.getRetryDelay)
+		if (options.maxTotalDelayMs !== undefined && waitedMs + delay > options.maxTotalDelayMs) {
+			return result
+		}
 
 		if (options.logger) {
 			options.logger.warn('Operation failed, retrying', {
@@ -102,6 +108,7 @@ export async function withRetry<T, E>(
 		}
 
 		await sleep(delay, options.signal)
+		waitedMs += delay
 	}
 
 	return Err(lastError!)
@@ -148,20 +155,24 @@ export function isRetryableLLMError(error: LLMError): boolean {
 const MAX_LLM_TIMEOUT_ATTEMPTS = 2
 
 /**
- * A rate limit without `Retry-After` backs off exponentially (1 s, 2 s, … capped at a minute): a blip costs seconds,
- * and nine attempts still wait out a limit of about three minutes before the inference fails.
+ * A rate limit waits what `Retry-After` asks, or backs off exponentially (1 s, 2 s, … capped at a minute) without it.
+ * A blip costs seconds; nine attempts within the wait budget still sit out a limit of a few minutes.
  */
-const MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS = 9
+const MAX_LLM_RATE_LIMIT_ATTEMPTS = 9
 
-/** Every other retryable error, and a rate limit the provider paces with `Retry-After`, retried at that pace. */
+/** Every other retryable error. */
 const MAX_LLM_ATTEMPTS = DEFAULT_RETRY_OPTIONS.maxAttempts
 
+/** All waits of one inference together: four `Retry-After: 60` waits, as long as a rate limit ever waited. */
+const MAX_LLM_TOTAL_DELAY_MS = 4 * 60_000
+
+/** A caller's `maxAttempts` can only lower these. */
 function getLLMMaxAttempts(error: LLMError): number {
 	switch (error.type) {
 		case 'timeout':
 			return MAX_LLM_TIMEOUT_ATTEMPTS
 		case 'rate_limit':
-			return error.retryAfterMs === undefined ? MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS : MAX_LLM_ATTEMPTS
+			return MAX_LLM_RATE_LIMIT_ATTEMPTS
 		default:
 			return MAX_LLM_ATTEMPTS
 	}
@@ -184,7 +195,8 @@ export async function withLLMRetry<T>(
 	return withRetry(fn, {
 		...options,
 		// The largest per-error budget; getLLMMaxAttempts lowers it for the rest.
-		maxAttempts: options?.maxAttempts ?? MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS,
+		maxAttempts: options?.maxAttempts ?? MAX_LLM_RATE_LIMIT_ATTEMPTS,
+		maxTotalDelayMs: MAX_LLM_TOTAL_DELAY_MS,
 		isRetryable: isRetryableLLMError,
 		getRetryDelay: getLLMRetryDelay,
 		getMaxAttempts: getLLMMaxAttempts,

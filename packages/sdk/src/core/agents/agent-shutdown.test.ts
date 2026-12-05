@@ -363,16 +363,16 @@ describe('Agent Shutdown', () => {
 
 		await addMailboxMessage(store, 'Hello')
 		await agent.continue()
-		// withLLMRetry burns its five attempts, then the outer backoff takes over — unleased.
-		expect(provider.getCallCount()).toBe(5)
+		// withLLMRetry burns its nine rate-limit attempts, then the outer backoff takes over — unleased.
+		expect(provider.getCallCount()).toBe(9)
 		expect(runtimeActivity.getSnapshot().activeCount).toBe(0)
 
 		failNext = false
 		// Poll rather than sleep a fixed window: the claim is "the retry fired and the
 		// lease it took is gone", not "that happened inside 200ms of loaded-CI wall clock".
-		await waitUntil(() => provider.getCallCount() >= 6 && runtimeActivity.getSnapshot().activeCount === 0)
+		await waitUntil(() => provider.getCallCount() >= 10 && runtimeActivity.getSnapshot().activeCount === 0)
 
-		expect(provider.getCallCount()).toBe(6)
+		expect(provider.getCallCount()).toBe(10)
 		expect(store.getAgentState(TEST_AGENT_ID)?.status).toBe('pending')
 		expect(runtimeActivity.getSnapshot().activeCount).toBe(0)
 	})
