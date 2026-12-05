@@ -240,6 +240,24 @@ export interface LLMError {
 	cause?: unknown
 }
 
+/**
+ * How long a rate-limited response asks to wait, from its `Retry-After` header: delay-seconds or an HTTP date.
+ * `undefined` when absent, unreadable or asking for no wait at all, so the retry backs off exponentially
+ * rather than sending the next request at once.
+ */
+export function retryAfterMs(headers: Headers, now: number = Date.now()): number | undefined {
+	const value = headers.get('retry-after')?.trim()
+	if (!value) return undefined
+	if (/^\d+$/.test(value)) {
+		const ms = Number(value) * 1000
+		return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined
+	}
+	// IMF-fixdate and RFC 850 end in GMT; `Date.parse` alone takes `-5` for a year. An asctime date falls back to the backoff.
+	if (!value.endsWith('GMT')) return undefined
+	const date = Date.parse(value)
+	return Number.isNaN(date) || date <= now ? undefined : date - now
+}
+
 /** Longest provider error body `inference_failed` keeps, in characters. */
 export const PROVIDER_ERROR_BODY_MAX_LENGTH = 2048
 

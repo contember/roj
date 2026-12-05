@@ -18,7 +18,7 @@ import type {
 	ProviderHttpRequest,
 	RawInferenceRequest,
 } from './provider.js'
-import { mapProviderError, parseProviderErrorBody } from './provider.js'
+import { mapProviderError, parseProviderErrorBody, retryAfterMs } from './provider.js'
 import { DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS, ProviderRequestAbortError, runProviderRequest } from './provider-request.js'
 import { limitDocumentBytes, omitDocumentData, resolveDocuments } from './document-content.js'
 import { sanitizeProviderMessages } from './message-sanitization.js'
@@ -230,7 +230,7 @@ export class OpenRouterProvider implements LLMProvider {
 
 				if (!response.ok) {
 					const body = await response.text()
-					return Err(this.mapHttpError(response.status, body))
+					return Err(this.mapHttpError(response.status, body, response.headers))
 				}
 
 				const data = await response.json() as OpenRouterResponse
@@ -470,11 +470,11 @@ export class OpenRouterProvider implements LLMProvider {
 		}
 	}
 
-	private mapHttpError(status: number, body: string): LLMError {
+	private mapHttpError(status: number, body: string, headers: Headers): LLMError {
 		const { message, providerError } = parseProviderErrorBody(status, body, this.apiKey)
 
 		if (status === 429) {
-			return { type: 'rate_limit', message, retryAfterMs: 60000, statusCode: status, responseBody: body, providerError }
+			return { type: 'rate_limit', message, retryAfterMs: retryAfterMs(headers), statusCode: status, responseBody: body, providerError }
 		}
 		if (status === 400) {
 			if (message.includes('context_length') || message.includes('maximum context')) {

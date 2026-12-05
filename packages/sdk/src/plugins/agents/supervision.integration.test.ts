@@ -431,9 +431,9 @@ describe('agents plugin supervision', () => {
 					return { content: 'noted', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
 				}
 				workerCalls++
-				// Burn the inner withLLMRetry budget so the worker lands in 'errored' with
+				// Burn the inner withLLMRetry budget (nine rate-limit attempts) so the worker lands in 'errored' with
 				// its dequeue token preserved — decide() will call that resume_from_error.
-				if (workerCalls <= 5) throw RATE_LIMITED
+				if (workerCalls <= 9) throw RATE_LIMITED
 				await workerGate
 				return { content: 'finally done', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
 			},

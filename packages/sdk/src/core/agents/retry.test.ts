@@ -6,6 +6,7 @@ import { withLLMRetry, withRetry } from './retry.js'
 
 const timeout: LLMError = { type: 'timeout', message: 'Request timed out' }
 const serverError: LLMError = { type: 'server_error', message: 'Bad gateway' }
+const rateLimit: LLMError = { type: 'rate_limit', message: 'temporarily rate-limited upstream' }
 
 describe('withRetry abort handling', () => {
 	test('a cancel after a retryable failure reports the cancel, not the failure', async () => {
@@ -150,6 +151,24 @@ describe('withRetry abort handling', () => {
 	})
 })
 
+describe('withRetry wait budget', () => {
+	test('a retry whose wait would pass the budget is not made', async () => {
+		let attempts = 0
+
+		const result = await withRetry<string, string>(
+			async () => {
+				attempts++
+				return Err('limited')
+			},
+			{ isRetryable: () => true, getRetryDelay: () => 10, maxAttempts: 10, maxTotalDelayMs: 25 },
+		)
+
+		// Two waits of 10 ms fit in 25 ms; a third would make 30.
+		expect(attempts).toBe(3)
+		expect(result).toEqual(Err('limited'))
+	})
+})
+
 describe('withLLMRetry attempt caps', () => {
 	test('a timeout is attempted twice', async () => {
 		let attempts = 0
@@ -166,7 +185,52 @@ describe('withLLMRetry attempt caps', () => {
 		expect(result).toEqual(Err(timeout))
 	})
 
-	test('other retryable errors keep the full attempt budget', async () => {
+	test('a rate limit without Retry-After is attempted nine times', async () => {
+		let attempts = 0
+
+		const result = await withLLMRetry(
+			async () => {
+				attempts++
+				return Err(rateLimit)
+			},
+			{ baseDelayMs: 1, maxDelayMs: 1 },
+		)
+
+		expect(attempts).toBe(9)
+		expect(result).toEqual(Err(rateLimit))
+	})
+
+	test('a rate limit paced by Retry-After gets nine attempts within four minutes of waiting', async () => {
+		/** Attempts against a limit that always asks for `retryAfterMs`, its waits run on fake timers. */
+		const attemptsFor = async (retryAfterMs: number): Promise<number> => {
+			let attempts = 0
+			let settled = false
+			const pending = withLLMRetry(async () => {
+				attempts++
+				return Err({ ...rateLimit, retryAfterMs })
+			}).then(() => {
+				settled = true
+			})
+			for (let step = 0; !settled && step < 100; step++) {
+				// Let the failed attempt return and the next wait start before moving the clock past it.
+				for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+				jest.advanceTimersByTime(retryAfterMs)
+			}
+			await pending
+			return attempts
+		}
+
+		jest.useFakeTimers()
+		try {
+			expect(await attemptsFor(1_000)).toBe(9)
+			// Four waits of a minute fill the budget; a fifth would pass it.
+			expect(await attemptsFor(60_000)).toBe(5)
+		} finally {
+			jest.useRealTimers()
+		}
+	})
+
+	test('other retryable errors are attempted five times', async () => {
 		let attempts = 0
 
 		const result = await withLLMRetry(
