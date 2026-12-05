@@ -247,8 +247,11 @@ export interface LLMError {
 export function retryAfterMs(headers: Headers, now: number = Date.now()): number | undefined {
 	const value = headers.get('retry-after')?.trim()
 	if (!value) return undefined
-	if (/^\d+$/.test(value)) return Number(value) * 1000
-	// Every HTTP date form ends in GMT; `Date.parse` alone takes `-5` for a year.
+	if (/^\d+$/.test(value)) {
+		const ms = Number(value) * 1000
+		return Number.isSafeInteger(ms) ? ms : undefined
+	}
+	// IMF-fixdate and RFC 850 end in GMT; `Date.parse` alone takes `-5` for a year. An asctime date falls back to the backoff.
 	if (!value.endsWith('GMT')) return undefined
 	const date = Date.parse(value)
 	return Number.isNaN(date) ? undefined : Math.max(0, date - now)

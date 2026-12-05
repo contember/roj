@@ -56,5 +56,6 @@ describe('retryAfterMs', () => {
 		expect(retryAfterMs(new Headers(), now)).toBeUndefined()
 		expect(retryAfterMs(new Headers({ 'Retry-After': 'soon' }), now)).toBeUndefined()
 		expect(retryAfterMs(new Headers({ 'Retry-After': '-5' }), now)).toBeUndefined()
+		expect(retryAfterMs(new Headers({ 'Retry-After': '9'.repeat(400) }), now)).toBeUndefined()
 	})
 })

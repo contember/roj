@@ -167,7 +167,7 @@ describe('withLLMRetry attempt caps', () => {
 		expect(result).toEqual(Err(timeout))
 	})
 
-	test('a rate limit without Retry-After is attempted nine times, a few minutes of exponential backoff', async () => {
+	test('a rate limit without Retry-After is attempted nine times', async () => {
 		let attempts = 0
 
 		const result = await withLLMRetry(
@@ -182,7 +182,20 @@ describe('withLLMRetry attempt caps', () => {
 		expect(result).toEqual(Err(rateLimit))
 	})
 
-	test('other retryable errors keep the full attempt budget', async () => {
+	test('a rate limit the provider paces with Retry-After is attempted five times, at its pace', async () => {
+		let attempts = 0
+		const paced: LLMError = { ...rateLimit, retryAfterMs: 0 }
+
+		const result = await withLLMRetry(async () => {
+			attempts++
+			return Err(paced)
+		})
+
+		expect(attempts).toBe(5)
+		expect(result).toEqual(Err(paced))
+	})
+
+	test('other retryable errors are attempted five times', async () => {
 		let attempts = 0
 
 		const result = await withLLMRetry(

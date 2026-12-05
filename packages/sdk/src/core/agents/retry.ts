@@ -151,18 +151,17 @@ const MAX_LLM_TIMEOUT_ATTEMPTS = 2
  * A rate limit without `Retry-After` backs off exponentially (1 s, 2 s, … capped at a minute): a blip costs seconds,
  * and nine attempts still wait out a limit of about three minutes before the inference fails.
  */
-const MAX_LLM_RATE_LIMIT_ATTEMPTS = 9
+const MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS = 9
 
-/** The attempt budget of every other retryable error. */
+/** Every other retryable error, and a rate limit the provider paces with `Retry-After`, retried at that pace. */
 const MAX_LLM_ATTEMPTS = DEFAULT_RETRY_OPTIONS.maxAttempts
 
-function getLLMMaxAttempts(error: LLMError): number | undefined {
+function getLLMMaxAttempts(error: LLMError): number {
 	switch (error.type) {
 		case 'timeout':
 			return MAX_LLM_TIMEOUT_ATTEMPTS
 		case 'rate_limit':
-			// The whole budget, MAX_LLM_RATE_LIMIT_ATTEMPTS unless the caller set a lower one.
-			return undefined
+			return error.retryAfterMs === undefined ? MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS : MAX_LLM_ATTEMPTS
 		default:
 			return MAX_LLM_ATTEMPTS
 	}
@@ -184,7 +183,8 @@ export async function withLLMRetry<T>(
 ): Promise<Result<T, LLMError>> {
 	return withRetry(fn, {
 		...options,
-		maxAttempts: options?.maxAttempts ?? MAX_LLM_RATE_LIMIT_ATTEMPTS,
+		// The largest per-error budget; getLLMMaxAttempts lowers it for the rest.
+		maxAttempts: options?.maxAttempts ?? MAX_LLM_UNPACED_RATE_LIMIT_ATTEMPTS,
 		isRetryable: isRetryableLLMError,
 		getRetryDelay: getLLMRetryDelay,
 		getMaxAttempts: getLLMMaxAttempts,
