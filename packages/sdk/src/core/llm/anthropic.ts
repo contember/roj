@@ -18,7 +18,7 @@ import type {
 	RawToolSpec,
 } from './provider.js'
 import { limitDocumentBytes, resolveDocuments } from './document-content.js'
-import { mapProviderError, parseProviderErrorBody } from './provider.js'
+import { mapProviderError, parseProviderErrorBody, retryAfterMs } from './provider.js'
 import { DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS, ProviderRequestAbortError, runProviderRequest } from './provider-request.js'
 import { sanitizeProviderMessages } from './message-sanitization.js'
 import type { RoutableLLMProvider } from './routing-provider.js'
@@ -378,7 +378,7 @@ export class AnthropicProvider implements RoutableLLMProvider {
 				let response = await send(sent)
 				while (response.status === 400) {
 					const errorBody = await response.text()
-					const error = this.mapHttpError(response.status, errorBody)
+					const error = this.mapHttpError(response.status, errorBody, response.headers)
 					const paths = error.type === 'invalid_request' ? rejectedImagePaths(imageBlocksByPath(sent), error.message, errorBody) : []
 					if (paths.length === 0) return Err(error)
 					this.logger?.warn('Provider rejected images in the request; resending it with them omitted', { paths })
@@ -388,7 +388,7 @@ export class AnthropicProvider implements RoutableLLMProvider {
 
 				if (!response.ok) {
 					const body = await response.text()
-					return Err(this.mapHttpError(response.status, body))
+					return Err(this.mapHttpError(response.status, body, response.headers))
 				}
 
 				const data = await response.json() as AnthropicMessageResponse
@@ -700,11 +700,11 @@ export class AnthropicProvider implements RoutableLLMProvider {
 	// Error mapping
 	// ============================================================================
 
-	private mapHttpError(status: number, body: string): LLMError {
+	private mapHttpError(status: number, body: string, headers: Headers): LLMError {
 		const { message, providerError } = parseProviderErrorBody(status, body, this.apiKey)
 
 		if (status === 429) {
-			return { type: 'rate_limit', message, retryAfterMs: 60000, statusCode: status, providerError }
+			return { type: 'rate_limit', message, retryAfterMs: retryAfterMs(headers), statusCode: status, providerError }
 		}
 		if (status === 400) {
 			if (message.includes('max_tokens') || message.includes('too long') || message.includes('context') || message.includes('token')) {
