@@ -200,17 +200,34 @@ describe('withLLMRetry attempt caps', () => {
 		expect(result).toEqual(Err(rateLimit))
 	})
 
-	test('a rate limit with a short Retry-After also gets nine attempts', async () => {
-		let attempts = 0
-		const paced: LLMError = { ...rateLimit, retryAfterMs: 0 }
+	test('a rate limit paced by Retry-After gets nine attempts within four minutes of waiting', async () => {
+		/** Attempts against a limit that always asks for `retryAfterMs`, its waits run on fake timers. */
+		const attemptsFor = async (retryAfterMs: number): Promise<number> => {
+			let attempts = 0
+			let settled = false
+			const pending = withLLMRetry(async () => {
+				attempts++
+				return Err({ ...rateLimit, retryAfterMs })
+			}).then(() => {
+				settled = true
+			})
+			for (let step = 0; !settled && step < 100; step++) {
+				// Let the failed attempt return and the next wait start before moving the clock past it.
+				for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+				jest.advanceTimersByTime(retryAfterMs)
+			}
+			await pending
+			return attempts
+		}
 
-		const result = await withLLMRetry(async () => {
-			attempts++
-			return Err(paced)
-		})
-
-		expect(attempts).toBe(9)
-		expect(result).toEqual(Err(paced))
+		jest.useFakeTimers()
+		try {
+			expect(await attemptsFor(1_000)).toBe(9)
+			// Four waits of a minute fill the budget; a fifth would pass it.
+			expect(await attemptsFor(60_000)).toBe(5)
+		} finally {
+			jest.useRealTimers()
+		}
 	})
 
 	test('other retryable errors are attempted five times', async () => {
