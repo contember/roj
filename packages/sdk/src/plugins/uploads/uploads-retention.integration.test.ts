@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { rm } from 'node:fs/promises'
+import { chmod, rm } from 'node:fs/promises'
 import z from 'zod/v4'
 import { MemoryEventStore } from '~/core/events/memory.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
@@ -709,6 +709,34 @@ describe('uploads runtime retention', () => {
 			expect(failed.ok).toBe(false)
 			if (!failed.ok) expect(failed.error.message).toBe('Could not list uploads')
 		} finally {
+			await harness.shutdown()
+			await rm(basePath, { recursive: true, force: true })
+		}
+	})
+
+	// Root reads through any permission bits, so the failure cannot be produced.
+	it.skipIf(process.getuid?.() === 0)('listPending answers an error, not an empty list, when storage cannot tell whether uploads exist', async () => {
+		const basePath = `/tmp/roj-upload-list-unreadable-${crypto.randomUUID()}`
+		const dataFileStore = new SessionFileStore(basePath, undefined, false, createNodePlatform().fs, 'session')
+		const harness = new TestHarness({ presets: [createTestPreset({ plugins: [uploadsPlugin.configure({ dataFileStore })] })] })
+		const sessionDir = (sessionId: string) => `${basePath}/sessions/${sessionId}`
+
+		let lockedSessionId: string | undefined
+		try {
+			const session = await harness.createSession('test')
+			const sessionId = String(session.sessionId)
+			okValue(
+				await session.callPluginMethod('uploads.upload', { sessionId, filename: 'kept.md', mimeType: 'text/markdown', size: 4, fileBuffer: Buffer.from('kept') }),
+				syncUploadSchema,
+			)
+			// Both the listing and the existence check of the uploads directory now fail with EACCES.
+			await chmod(sessionDir(sessionId), 0o000)
+			lockedSessionId = sessionId
+			const failed = await session.callPluginMethod('uploads.listPending', { sessionId })
+			expect(failed.ok).toBe(false)
+			if (!failed.ok) expect(failed.error.message).toBe('Could not list uploads')
+		} finally {
+			if (lockedSessionId !== undefined) await chmod(sessionDir(lockedSessionId), 0o700)
 			await harness.shutdown()
 			await rm(basePath, { recursive: true, force: true })
 		}

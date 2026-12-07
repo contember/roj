@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { Workspace } from '@kompjutr/do'
 import { createKompjutrFileSystem } from './fs.js'
 import { BunSqliteStorage } from './testing/storage.js'
@@ -164,3 +164,15 @@ for (const bulk of [false, true]) {
 		expect(await fs.exists('/empty')).toBe(false)
 	})
 }
+
+test('exists rejects when storage fails instead of answering missing', async () => {
+	const exec = spyOn(storage.sql, 'exec').mockImplementation(() => {
+		throw new Error('SQLITE_BUSY: database is locked')
+	})
+	try {
+		await expect(fs.exists('/missing')).rejects.toThrow('SQLITE_BUSY')
+	} finally {
+		exec.mockRestore()
+	}
+	expect(await fs.exists('/missing')).toBe(false)
+})

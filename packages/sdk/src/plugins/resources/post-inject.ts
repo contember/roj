@@ -47,17 +47,12 @@ export function postInjectRules(rules: PostInjectRule[]): PostInjectHook {
 		for (const rule of rules) {
 			const cwd = rule.cwd === 'session' ? ctx.sessionDir : ctx.targetDir
 
-			if (rule.when) {
-				const probe = join(cwd, rule.when)
-				const exists = await ctx.fs.exists(probe)
-				if (!exists) continue
-			}
-
 			const label = rule.name ?? rule.run.join(' ')
-			ctx.logger.info(`resources.postInject: running "${label}"`, { cwd })
-
 			const [cmd, ...args] = rule.run
 			try {
+				// A probe that fails is a failing rule, so continueOnError covers it too.
+				if (rule.when && !(await ctx.fs.exists(join(cwd, rule.when)))) continue
+				ctx.logger.info(`resources.postInject: running "${label}"`, { cwd })
 				await ctx.exec(cmd, args, {
 					cwd,
 					timeout: rule.timeoutMs ?? 300_000,

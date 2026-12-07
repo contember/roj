@@ -10,6 +10,7 @@ import { type ChildProcess, execFile as execFileCb, spawn as nodeSpawn } from 'n
 import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
+import { pathExists } from '~/bun-platform/fs.js'
 import { createBunShellRunner } from '~/bun-platform/shell.js'
 import { JsImageResizer } from '~/core/image/js-resizer.js'
 import { VipsImageResizer } from '~/core/image/vips-resizer.js'
@@ -48,14 +49,7 @@ export function createNodeFileSystem(): FileSystem {
 
 		open: (path, flags) => fsp.open(path, flags),
 
-		exists: async (path) => {
-			try {
-				await fsp.access(path)
-				return true
-			} catch {
-				return false
-			}
-		},
+		exists: pathExists,
 
 		realpath: (path) => fsp.realpath(path),
 	}

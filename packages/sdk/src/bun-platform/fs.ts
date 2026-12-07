@@ -8,6 +8,17 @@
 import * as fsp from 'node:fs/promises'
 import type { FileSystem } from '../platform/index.js'
 
+/** `FileSystem.exists` over `node:fs/promises`: only a missing path or parent answers false. */
+export async function pathExists(path: string): Promise<boolean> {
+	try {
+		await fsp.access(path)
+		return true
+	} catch (error) {
+		if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false
+		throw error
+	}
+}
+
 export function createBunFileSystem(): FileSystem {
 	return {
 		readFile: ((path: string, encoding?: 'utf-8' | 'utf8') =>
@@ -38,14 +49,7 @@ export function createBunFileSystem(): FileSystem {
 
 		open: (path, flags) => fsp.open(path, flags),
 
-		exists: async (path) => {
-			try {
-				await fsp.access(path)
-				return true
-			} catch {
-				return false
-			}
-		},
+		exists: pathExists,
 
 		realpath: (path) => fsp.realpath(path),
 	}
