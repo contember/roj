@@ -375,6 +375,17 @@ describe('an upload whose POST answers after loadSession', () => {
 		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
 	})
 
+	// What the store holds while `loadSession` runs, or after it ends with the session closed: the old map.
+	it('removes its uploading entry when the session changed without a reload of the attachments', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () => {
+			useSessionStore.setState({ sessionId: SessionId('session-2') })
+			return Response.json({ uploadId: 'upload-7', status: 'processing' }, { status: 202 })
+		})
+		await useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' })).finally(() => fetchSpy.mockRestore())
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
 	it('keeps an upload of the session that was reloaded', async () => {
 		await uploadAcrossLoad('session-1', { uploadId: 'upload-7' })
 		expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
