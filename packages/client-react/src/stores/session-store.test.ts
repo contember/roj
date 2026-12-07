@@ -162,7 +162,7 @@ describe('attachment status after a WebSocket reconnect', () => {
 describe('attachments restored when a session loads', () => {
 	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed'; error?: string }
 
-	async function loadSessionWithServerUploads(uploads: ServerUpload[]): Promise<void> {
+	async function loadSessionWithServerUploads(uploads: ServerUpload[] | 'storage failure'): Promise<void> {
 		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			const body = typeof init?.body === 'string' ? init.body : ''
@@ -171,6 +171,7 @@ describe('attachments restored when a session loads', () => {
 			}
 			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
 			if (body.includes('"uploads.listPending"')) {
+				if (uploads === 'storage failure') return Response.json({ ok: false, error: { type: 'upload_list_error', message: 'Could not list uploads' } })
 				return Response.json({
 					ok: true,
 					value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) },
@@ -202,5 +203,12 @@ describe('attachments restored when a session loads', () => {
 		const { pendingAttachments } = useSessionStore.getState()
 		expect(pendingAttachments.get('upload-1')?.error).toBe('Processing failed')
 		expect(pendingAttachments.get('upload-2')?.error).toBeUndefined()
+	})
+
+	// Showing no attachments would hide uploads the server still delivers with the next message.
+	it('fails the load when the server cannot list its uploads', async () => {
+		await loadSessionWithServerUploads('storage failure')
+		expect(useSessionStore.getState().status).toBe('error')
+		expect(useSessionStore.getState().error).toBe('Could not list uploads')
 	})
 })

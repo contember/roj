@@ -1343,15 +1343,11 @@ export const uploadsPlugin = definePlugin('uploads')
 			const sessionId = input.sessionId
 
 			const uploadsPath = `sessions/${sessionId}/uploads`
-			// list() fails alike for a missing directory and a storage failure; only the first means no uploads.
-			const dirExists = await dataFileStore.exists(uploadsPath)
-			if (!dirExists.ok) {
-				ctx.logger.error('Could not check the uploads directory', undefined, { sessionId, error: dirExists.error })
-				return Err(uploadListError())
-			}
-			if (!dirExists.value) return Ok({ uploads: [] })
 			const listResult = await dataFileStore.list(uploadsPath)
 			if (!listResult.ok) {
+				// list() fails alike for a missing directory and a storage failure; only the first means no uploads.
+				const dirExists = await dataFileStore.exists(uploadsPath)
+				if (dirExists.ok && !dirExists.value) return Ok({ uploads: [] })
 				ctx.logger.error('Could not list uploads', undefined, { sessionId, error: listResult.error })
 				return Err(uploadListError())
 			}
