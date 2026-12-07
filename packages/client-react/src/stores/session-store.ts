@@ -182,7 +182,9 @@ function withUnlistedAttachments(
 		if (attachment.status === 'uploading') continue
 		const listed = restored.get(uploadId)
 		if (listed === undefined) {
-			if (!atLoadStart.has(uploadId)) merged.set(uploadId, attachment)
+			// A POST that settled during the load, including one that failed and so never reaches the list.
+			const statusAtLoadStart = atLoadStart.get(uploadId)?.status
+			if (statusAtLoadStart === undefined || statusAtLoadStart === 'uploading') merged.set(uploadId, attachment)
 			continue
 		}
 		// Processing only moves on to ready or failed, so a notification that came after the list is the newer status.
@@ -191,12 +193,9 @@ function withUnlistedAttachments(
 	return merged
 }
 
-function hasUploadingAttachment(attachments: ReadonlyMap<string, PendingAttachment>): boolean {
-	return [...attachments.values()].some((attachment) => attachment.status === 'uploading')
-}
-
-function forgetEarlyUploadStatusesUnlessUploading(attachments: ReadonlyMap<string, PendingAttachment>): void {
-	if (!hasUploadingAttachment(attachments)) earlyUploadStatuses.clear()
+/** Asks the registry, not the attachments: a load replaces them, the POST of the loaded session still answers. */
+function hasUploadInFlight(sessionId: SessionId | null): boolean {
+	return [...inFlightUploads.values()].some((upload) => upload.sessionId === sessionId)
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -403,7 +402,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				error: known?.error,
 			})
 			set({ pendingAttachments: updatedAttachments })
-			forgetEarlyUploadStatusesUnlessUploading(updatedAttachments)
 		} catch (error) {
 			console.error('Failed to upload file:', error)
 			if (get().sessionId !== sessionId) {
@@ -418,9 +416,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				error: error instanceof Error ? error.message : 'Upload failed',
 			})
 			set({ pendingAttachments: updatedAttachments })
-			forgetEarlyUploadStatusesUnlessUploading(updatedAttachments)
 		} finally {
 			inFlightUploads.delete(tempId)
+			if (!hasUploadInFlight(get().sessionId)) earlyUploadStatuses.clear()
 		}
 	},
 
@@ -843,11 +841,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 					status: p.status,
 					error: uploadFailure(p.status, typeof p.error === 'string' ? p.error : undefined),
 				}
-				const { pendingAttachments } = get()
+				const { pendingAttachments, sessionId } = get()
 				const existing = pendingAttachments.get(p.uploadId)
 				if (!existing) {
 					// It may name an upload whose POST has not answered yet; `uploadFile` applies it then.
-					if (hasUploadingAttachment(pendingAttachments)) {
+					if (hasUploadInFlight(sessionId)) {
 						earlyUploadStatuses.set(p.uploadId, update)
 					}
 					return

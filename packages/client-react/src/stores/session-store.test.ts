@@ -402,13 +402,15 @@ describe('a reload of the session while an upload POST is in flight', () => {
 
 	/** Answers each upload POST and each `uploads.listPending` only when the test says so. */
 	function mockServer() {
-		const posts: Array<(uploadId: string) => void> = []
+		const posts: Array<(answer: string | 'network failure') => void> = []
+		let draining = false
 		const lists: Array<(uploads: ServerUpload[]) => void> = []
 		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			if (init?.body instanceof FormData) {
-				const uploadId = await new Promise<string>((resolve) => posts.push(resolve))
-				return Response.json({ uploadId, status: 'processing' }, { status: 202 })
+				const answer = draining ? 'leftover' : await new Promise<string>((resolve) => posts.push(resolve))
+				if (answer === 'network failure') throw new TypeError('Failed to fetch')
+				return Response.json({ uploadId: answer, status: 'processing' }, { status: 202 })
 			}
 			const body = typeof init?.body === 'string' ? init.body : ''
 			if (body.includes('"sessions.get"')) {
@@ -425,10 +427,15 @@ describe('a reload of the session while an upload POST is in flight', () => {
 			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		})
 		return {
-			/** Answers the oldest upload POST once it was sent. */
-			answerPost: async (uploadId: string) => {
+			/** Answers the oldest upload POST once it was sent: with this upload ID, or by failing. */
+			answerPost: async (answer: string | 'network failure') => {
 				await until(() => posts.length > 0)
-				posts.shift()?.(uploadId)
+				posts.shift()?.(answer)
+			},
+			/** Answers every POST, now and later, so no upload stays in flight past its test. */
+			drain: () => {
+				draining = true
+				for (const answer of posts.splice(0)) answer('leftover')
 			},
 			/** Waits until a load asks for the pending uploads; the returned function answers it. */
 			listRequested: async () => {
@@ -443,16 +450,20 @@ describe('a reload of the session while an upload POST is in flight', () => {
 		}
 	}
 
-	const servers: Array<ReturnType<typeof mockServer>> = []
-	afterEach(() => {
-		for (const server of servers.splice(0)) server.restore()
+	const started: Array<{ server: ReturnType<typeof mockServer>; upload: Promise<void> }> = []
+	afterEach(async () => {
+		for (const { server, upload } of started.splice(0)) {
+			server.drain()
+			await upload
+			server.restore()
+		}
 	})
 
 	function startUpload() {
 		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
 		const server = mockServer()
-		servers.push(server)
 		const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+		started.push({ server, upload })
 		return { server, upload }
 	}
 
@@ -479,6 +490,19 @@ describe('a reload of the session while an upload POST is in flight', () => {
 		await server.answerPost('upload-7')
 		await upload
 		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'ready' }])
+	})
+
+	it('shows an upload whose POST fails while the reload runs', async () => {
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		const { server, upload } = startUpload()
+		const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		const answerList = await server.listRequested()
+		await server.answerPost('network failure')
+		await upload
+		answerList([])
+		await load
+		consoleSpy.mockRestore()
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'failed' }])
 	})
 
 	it('keeps an upload whose POST answers after the reload took its list', async () => {
@@ -513,6 +537,19 @@ describe('a reload of the session while an upload POST is in flight', () => {
 		await server.answerPost('upload-7')
 		await upload
 		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
+	})
+
+	it('applies a status that arrives while its session is loaded back, before the POST answers', async () => {
+		const { server, upload } = startUpload()
+		await loadWithNothingListed(server, 'session-2')
+		const back = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		const answerList = await server.listRequested()
+		notify('upload-7', 'ready')
+		answerList([])
+		await back
+		await server.answerPost('upload-7')
+		await upload
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'ready' }])
 	})
 
 	it('keeps an upload of the session loaded back whose POST answers while that load runs', async () => {
