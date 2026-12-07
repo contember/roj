@@ -245,3 +245,42 @@ describe('attachments restored when a session loads', () => {
 		expect(useSessionStore.getState().error).toBe('Could not list uploads')
 	})
 })
+
+// The server notifies, and may finish processing, before the upload-async response names the upload.
+describe('a status notification that overtakes the upload response', () => {
+	function uploadWhileServerNotifies(notifications: Array<{ status: 'processing' | 'ready' | 'failed'; error?: string }>): Promise<void> {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () => {
+			for (const notification of notifications) {
+				useSessionStore.getState().handleServerMessage('uploadStatusChanged', { sessionId: 'session-1', uploadId: 'upload-7', ...notification })
+			}
+			return Response.json({ uploadId: 'upload-7', status: 'processing' }, { status: 202 })
+		})
+		return useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' })).finally(() => fetchSpy.mockRestore())
+	}
+
+	it('keeps a ready status that arrived before the response', async () => {
+		await uploadWhileServerNotifies([{ status: 'processing' }, { status: 'ready' }])
+		const { pendingAttachments } = useSessionStore.getState()
+		expect([...pendingAttachments.values()]).toEqual([{ uploadId: 'upload-7', filename: 'logo.png', status: 'ready', error: undefined }])
+		expect(hasInFlightAttachments(pendingAttachments)).toBe(false)
+	})
+
+	it('keeps a failure that arrived before the response', async () => {
+		await uploadWhileServerNotifies([{ status: 'failed', error: 'Unsupported encoding' }])
+		expect(useSessionStore.getState().pendingAttachments.get('upload-7')).toEqual({
+			uploadId: 'upload-7',
+			filename: 'logo.png',
+			status: 'failed',
+			error: 'Unsupported encoding',
+		})
+	})
+
+	it('ignores a status for an unknown upload when no upload is in flight', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		useSessionStore.getState().handleServerMessage('uploadStatusChanged', { sessionId: 'session-1', uploadId: 'upload-7', status: 'ready' })
+		const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ uploadId: 'upload-7', status: 'processing' }, { status: 202 }))
+		await useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' })).finally(() => fetchSpy.mockRestore())
+		expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
+	})
+})
