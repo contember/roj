@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { SessionId } from '@roj-ai/shared'
-import { type PendingAttachment, type PendingQuestion, useSessionStore } from './session-store.js'
+import { useConnectionStore } from './connection-store.js'
+import { hasInFlightAttachments, type PendingAttachment, type PendingQuestion, subscribeToReconnectResync, useSessionStore } from './session-store.js'
 
 const IN_FLIGHT: PendingAttachment['status'][] = ['uploading', 'processing']
 
@@ -59,5 +60,81 @@ describe('sending while an attachment is on its way', () => {
 		await useSessionStore.getState().answerQuestion(question.questionId, 'This one')
 		expect(useSessionStore.getState().questionSubmitStatus.get(question.questionId)).toBeUndefined()
 		expect(useSessionStore.getState().pendingQuestions).toEqual([question])
+	})
+})
+
+describe('attachment status after a WebSocket reconnect', () => {
+	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed' }
+
+	// The `uploadStatusChanged` notification went out while the socket was down; only `uploads.listPending` knows.
+	function reconnectWithServerUploads(uploads: ServerUpload[]): Promise<void> {
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"uploads.listPending"')) {
+				return Response.json({
+					ok: true,
+					value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) },
+				})
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		const attachmentsSynced = new Promise<void>((resolve) => {
+			const unsubscribe = useSessionStore.subscribe((state, prev) => {
+				if (state.pendingAttachments === prev.pendingAttachments) return
+				unsubscribe()
+				resolve()
+			})
+		})
+		const unsubscribe = subscribeToReconnectResync()
+		useConnectionStore.setState({ status: 'reconnecting' })
+		useConnectionStore.setState({ status: 'connected' })
+		return attachmentsSynced.finally(() => {
+			unsubscribe()
+			fetchSpy.mockRestore()
+			useConnectionStore.setState({ status: 'disconnected' })
+		})
+	}
+
+	it('unlocks Send and Submit once the server has the upload ready', async () => {
+		sessionWithAttachment('processing', [question])
+		await reconnectWithServerUploads([{ uploadId: 'upload-1', status: 'ready' }])
+		const { pendingAttachments } = useSessionStore.getState()
+		expect(pendingAttachments.get('upload-1')?.status).toBe('ready')
+		expect(hasInFlightAttachments(pendingAttachments)).toBe(false)
+	})
+
+	it('shows a failure that happened during the gap', async () => {
+		sessionWithAttachment('processing')
+		await reconnectWithServerUploads([{ uploadId: 'upload-1', status: 'failed' }])
+		expect(useSessionStore.getState().pendingAttachments.get('upload-1')).toEqual({
+			uploadId: 'upload-1',
+			filename: 'logo.png',
+			status: 'failed',
+			error: 'Processing failed',
+		})
+	})
+
+	it('drops a processing upload the server no longer offers', async () => {
+		sessionWithAttachment('processing')
+		await reconnectWithServerUploads([])
+		expect(useSessionStore.getState().pendingAttachments.size).toBe(0)
+	})
+
+	it('keeps an upload still posting and one already settled', async () => {
+		useSessionStore.setState({
+			sessionId: SessionId('session-1'),
+			pendingAttachments: new Map<string, PendingAttachment>([
+				['temp-1', { uploadId: 'temp-1', filename: 'draft.pdf', status: 'uploading' }],
+				['upload-2', { uploadId: 'upload-2', filename: 'logo.png', status: 'ready' }],
+				['upload-3', { uploadId: 'upload-3', filename: 'brief.pdf', status: 'processing' }],
+			]),
+		})
+		// A snapshot taken before a `ready` arrived must not set it back to processing.
+		await reconnectWithServerUploads([{ uploadId: 'upload-2', status: 'processing' }, { uploadId: 'upload-3', status: 'processing' }])
+		expect([...useSessionStore.getState().pendingAttachments.values()].map((attachment) => attachment.status)).toEqual([
+			'uploading',
+			'ready',
+			'processing',
+		])
 	})
 })

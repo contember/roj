@@ -52,6 +52,28 @@ function withoutAttachments(attachments: ReadonlyMap<string, PendingAttachment>,
 	return remaining
 }
 
+/**
+ * Settles `processing` attachments from the server's list of unconsumed uploads. One the list lacks was delivered,
+ * deleted or rejected meanwhile. `uploading` ones are not on the server yet and settled ones cannot change back.
+ */
+function withServerUploadStatus(
+	attachments: ReadonlyMap<string, PendingAttachment>,
+	serverUploads: ReadonlyArray<{ uploadId: string; status: 'processing' | 'ready' | 'failed' }>,
+): Map<string, PendingAttachment> {
+	const serverStatus = new Map(serverUploads.map((upload) => [upload.uploadId, upload.status]))
+	const updated = new Map<string, PendingAttachment>()
+	for (const [uploadId, attachment] of attachments) {
+		if (attachment.status !== 'processing') {
+			updated.set(uploadId, attachment)
+			continue
+		}
+		const status = serverStatus.get(uploadId)
+		if (status === undefined) continue
+		updated.set(uploadId, status === 'failed' ? { ...attachment, status, error: 'Processing failed' } : { ...attachment, status })
+	}
+	return updated
+}
+
 /** An attachment still on its way: the server delivers it with the message sent after it is ready, not with one sent before. */
 export function hasInFlightAttachments(attachments: ReadonlyMap<string, PendingAttachment>): boolean {
 	return [...attachments.values()].some((attachment) => attachment.status === 'uploading' || attachment.status === 'processing')
@@ -761,9 +783,64 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	},
 }))
 
+/** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. Returns the unsubscribe. */
+export function subscribeToReconnectResync(): () => void {
+	return useConnectionStore.subscribe(
+		(s) => s.status,
+		(status, prevStatus) => {
+			if (status === 'connected' && prevStatus === 'reconnecting') {
+				const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
+				if (sessionId) {
+					// A loadSession while these are in flight makes them the wrong
+					// session's answers — same guard loadSession uses on its own writes.
+					const thisGeneration = loadGeneration
+					// Drop stale agent activity — we may have missed `idle` events while disconnected.
+					useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
+					fetchAllServiceUrls(sessionId)
+					// Chat notifications sent during the gap were never delivered.
+					api.call('user-chat.getMessages', { sessionId })
+						.then(result => {
+							if (thisGeneration !== loadGeneration) return
+							if (!result.ok) return
+							const messages = result.value.messages.filter(isChatMessage)
+							if (messages.length === 0) return
+							const { pendingMessages, messages: shown } = useSessionStore.getState()
+							const onServer = new Set(messages.flatMap(m => (m.type === 'user_message' ? [m.messageId] : [])))
+							// A send still in flight is not on the server yet — keep it on screen.
+							const inFlight = shown.filter(m => m.type === 'user_message' && pendingMessages.has(m.messageId) && !onServer.has(m.messageId))
+							useSessionStore.setState({
+								messages: [...messages, ...inFlight],
+								pendingQuestions: unansweredQuestions(messages),
+							})
+						})
+						.catch(() => {})
+					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
+					api.call('uploads.listPending', { sessionId })
+						.then(result => {
+							if (thisGeneration !== loadGeneration) return
+							if (!result.ok) return
+							const { pendingAttachments } = useSessionStore.getState()
+							useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, result.value.uploads) })
+						})
+						.catch(() => {})
+					// Refetch session state
+					api.call('sessionState.get', { sessionId })
+						.then(result => {
+							if (thisGeneration !== loadGeneration) return
+							if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
+								useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
+							}
+						})
+						.catch(() => {})
+				}
+			}
+		},
+	)
+}
+
 /**
  * Hook for setting up message handler to forward server messages to session store.
- * Also re-fetches service URLs on WebSocket reconnect and browser tab visibility change.
+ * Also re-syncs the session on WebSocket reconnect and re-fetches service URLs on browser tab visibility change.
  */
 export function useSessionMessageHandler(): void {
 	const handleServerMessage = useSessionStore((s) => s.handleServerMessage)
@@ -776,51 +853,8 @@ export function useSessionMessageHandler(): void {
 		return () => removeHandler(handlerId)
 	}, [handleServerMessage, addHandler, removeHandler])
 
-	// Re-fetch services on WS reconnect
-	useEffect(() => {
-		return useConnectionStore.subscribe(
-			(s) => s.status,
-			(status, prevStatus) => {
-				if (status === 'connected' && prevStatus === 'reconnecting') {
-					const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
-					if (sessionId) {
-						// A loadSession while these are in flight makes them the wrong
-						// session's answers — same guard loadSession uses on its own writes.
-						const thisGeneration = loadGeneration
-						// Drop stale agent activity — we may have missed `idle` events while disconnected.
-						useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
-						fetchAllServiceUrls(sessionId)
-						// Chat notifications sent during the gap were never delivered.
-						api.call('user-chat.getMessages', { sessionId })
-							.then(result => {
-								if (thisGeneration !== loadGeneration) return
-								if (!result.ok) return
-								const messages = result.value.messages.filter(isChatMessage)
-								if (messages.length === 0) return
-								const { pendingMessages, messages: shown } = useSessionStore.getState()
-								const onServer = new Set(messages.flatMap(m => (m.type === 'user_message' ? [m.messageId] : [])))
-								// A send still in flight is not on the server yet — keep it on screen.
-								const inFlight = shown.filter(m => m.type === 'user_message' && pendingMessages.has(m.messageId) && !onServer.has(m.messageId))
-								useSessionStore.setState({
-									messages: [...messages, ...inFlight],
-									pendingQuestions: unansweredQuestions(messages),
-								})
-							})
-							.catch(() => {})
-						// Refetch session state
-						api.call('sessionState.get', { sessionId })
-							.then(result => {
-								if (thisGeneration !== loadGeneration) return
-								if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
-									useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
-								}
-							})
-							.catch(() => {})
-					}
-				}
-			},
-		)
-	}, [])
+	// Re-sync what the gap may have missed on WS reconnect
+	useEffect(() => subscribeToReconnectResync(), [])
 
 	// Re-fetch services when browser tab becomes visible again
 	useEffect(() => {
