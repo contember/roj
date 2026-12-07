@@ -351,6 +351,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
+			// The upload belongs to the session it was posted to; a reload of that session still wants the answer.
+			if (get().sessionId !== sessionId) return
 
 			// Server accepted the file; preprocessing continues server-side and an `uploadStatusChanged`
 			// notification settles it. One may have come already, or a reload may have listed the upload meanwhile.
@@ -369,6 +371,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			forgetEarlyUploadStatusesUnlessUploading(updatedAttachments)
 		} catch (error) {
 			console.error('Failed to upload file:', error)
+			if (get().sessionId !== sessionId) return
 			const updatedAttachments = new Map(get().pendingAttachments)
 			updatedAttachments.set(tempId, {
 				uploadId: tempId,
