@@ -327,3 +327,67 @@ describe('a status notification that overtakes one of two upload responses', () 
 		expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('ready')
 	})
 })
+
+// The upload POST belongs to the session it was posted to; `loadSession` may run while it is in flight.
+describe('an upload whose POST answers after loadSession', () => {
+	type UploadAnswer = { uploadId: string } | 'network failure'
+
+	async function uploadAcrossLoad(nextSessionId: string, answer: UploadAnswer): Promise<void> {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const postAnswered = Promise.withResolvers<void>()
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				await postAnswered.promise
+				if (answer === 'network failure') throw new TypeError('Failed to fetch')
+				return Response.json({ uploadId: answer.uploadId, status: 'processing' }, { status: 202 })
+			}
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"sessions.get"')) {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
+			// The server has not stored the upload yet when the load lists them.
+			if (body.includes('"uploads.listPending"')) return Response.json({ ok: true, value: { uploads: [] } })
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+			await useSessionStore.getState().loadSession(SessionId(nextSessionId), 'project-1')
+			postAnswered.resolve()
+			await upload
+		} finally {
+			consoleSpy.mockRestore()
+			fetchSpy.mockRestore()
+			connectSpy.mockRestore()
+		}
+	}
+
+	it('does not add an upload of the previous session to the loaded one', async () => {
+		await uploadAcrossLoad('session-2', { uploadId: 'upload-7' })
+		expect(useSessionStore.getState().sessionId).toBe(SessionId('session-2'))
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('does not show a failed upload of the previous session in the loaded one', async () => {
+		await uploadAcrossLoad('session-2', 'network failure')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	// What the store holds while `loadSession` runs, or after it ends with the session closed: the old map.
+	it('removes its uploading entry when the session changed without a reload of the attachments', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () => {
+			useSessionStore.setState({ sessionId: SessionId('session-2') })
+			return Response.json({ uploadId: 'upload-7', status: 'processing' }, { status: 202 })
+		})
+		await useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' })).finally(() => fetchSpy.mockRestore())
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('keeps an upload of the session that was reloaded', async () => {
+		await uploadAcrossLoad('session-1', { uploadId: 'upload-7' })
+		expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
+	})
+})
