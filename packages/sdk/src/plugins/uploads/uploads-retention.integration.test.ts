@@ -76,6 +76,8 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 /** Fault injection and the write journal, shared by every store derived from one root via scoped()/session. */
 interface StoreFaults {
 	failedReads: Set<string>
+	/** Directories whose listing returns Err, as a storage failure does. */
+	failedLists: Set<string>
 	beforeWrite?: (path: string, content: string | Buffer) => Promise<void>
 	writeFaults: Map<string, { mode: 'throw' | 'err'; message: string }>
 	/** File names whose removal returns Err. */
@@ -85,7 +87,7 @@ interface StoreFaults {
 	writes: Array<{ path: string; content: string }>
 }
 
-const createStoreFaults = (): StoreFaults => ({ failedReads: new Set(), writeFaults: new Map(), failedRemoves: new Set(), vanishingRemoves: new Set(), writes: [] })
+const createStoreFaults = (): StoreFaults => ({ failedReads: new Set(), failedLists: new Set(), writeFaults: new Map(), failedRemoves: new Set(), vanishingRemoves: new Set(), writes: [] })
 
 class SelectiveFailureStore implements FileStore {
 	constructor(
@@ -140,6 +142,7 @@ class SelectiveFailureStore implements FileStore {
 	}
 
 	list(path: string, options?: { maxDepth?: number; gitIgnore?: boolean }): Promise<Result<FileEntry[], string>> {
+		if (this.faults.failedLists.has(this.prefix ? `${this.prefix}/${path}` : path)) return Promise.resolve(Err('Injected list failure'))
 		return this.delegate.list(path, options)
 	}
 
@@ -634,6 +637,80 @@ describe('uploads runtime retention', () => {
 			expect(failedState?.terminal[upload.uploadId]).toBe('failed')
 		} finally {
 			await harness.shutdown()
+		}
+	})
+
+	// A client that missed the `uploadStatusChanged` notification learns the failure from listPending alone.
+	it('listPending reports why an upload failed, as the notification did', async () => {
+		const preprocessor: Preprocessor = {
+			name: 'failing',
+			supportedMimeTypes: ['text/plain'],
+			process: async () => Err(new Error('Unsupported encoding')),
+		}
+		const harness = new TestHarness({ presets: [createPreset({ preprocessorRegistry: registryWith(preprocessor) })] })
+
+		try {
+			const session = await harness.createSession('test')
+			const sessionId = String(session.sessionId)
+			await session.callPluginMethod('uploads.upload', {
+				sessionId,
+				filename: 'ok.md',
+				mimeType: 'text/markdown',
+				size: 2,
+				fileBuffer: Buffer.from('ok'),
+			})
+			const upload = okValue(
+				await session.callPluginMethod('uploads.uploadAsync', {
+					sessionId,
+					filename: 'failure.txt',
+					mimeType: 'text/plain',
+					size: 4,
+					fileBuffer: Buffer.from('fail'),
+				}),
+				asyncUploadSchema,
+			)
+			await waitForTerminal(harness, upload.uploadId, 'failed')
+			const notified = harness.notifications.getByType('uploads', 'uploadStatusChanged').map((notification) =>
+				z.object({ uploadId: z.string(), status: z.string(), error: z.string().optional() }).parse(notification.payload)
+			).find((payload) => payload.uploadId === upload.uploadId && payload.status === 'failed')
+			expect(notified?.error).toBe('Unsupported encoding')
+
+			const listed = okValue(
+				await session.callPluginMethod('uploads.listPending', { sessionId }),
+				z.object({ uploads: z.array(z.object({ filename: z.string(), status: z.string(), error: z.string().optional() })) }),
+			)
+			expect(listed.uploads.map(({ filename, status, error }) => ({ filename, status, error })).sort((a, b) => a.filename.localeCompare(b.filename)))
+				.toEqual([
+					{ filename: 'failure.txt', status: 'failed', error: 'Unsupported encoding' },
+					{ filename: 'ok.md', status: 'ready', error: undefined },
+				])
+		} finally {
+			await harness.shutdown()
+		}
+	})
+
+	it('listPending answers an empty list before the first upload and an error when storage cannot list', async () => {
+		const basePath = `/tmp/roj-upload-list-failure-${crypto.randomUUID()}`
+		const dataFileStore = new SelectiveFailureStore(new SessionFileStore(basePath, undefined, false, createNodePlatform().fs, 'session'))
+		const harness = new TestHarness({ presets: [createTestPreset({ plugins: [uploadsPlugin.configure({ dataFileStore })] })] })
+
+		try {
+			const session = await harness.createSession('test')
+			const sessionId = String(session.sessionId)
+			const listPending = () => session.callPluginMethod('uploads.listPending', { sessionId })
+			expect(okValue(await listPending(), z.object({ uploads: z.array(z.unknown()) })).uploads).toEqual([])
+
+			okValue(
+				await session.callPluginMethod('uploads.upload', { sessionId, filename: 'kept.md', mimeType: 'text/markdown', size: 4, fileBuffer: Buffer.from('kept') }),
+				syncUploadSchema,
+			)
+			dataFileStore.faults.failedLists.add(`sessions/${sessionId}/uploads`)
+			const failed = await listPending()
+			expect(failed.ok).toBe(false)
+			if (!failed.ok) expect(failed.error.message).toBe('Could not list uploads')
+		} finally {
+			await harness.shutdown()
+			await rm(basePath, { recursive: true, force: true })
 		}
 	})
 

@@ -80,6 +80,7 @@ const uploadStorageError = (): DomainError => createDomainError('upload_storage_
 const sessionClosingError = (): DomainError => createDomainError('session_closing', 'Session is closing', 503)
 /** A fault after validation passed; like a store fault, the client gets fixed text. */
 const uploadStartError = (): DomainError => createDomainError('upload_start_error', 'Could not start upload', 500)
+const uploadListError = (): DomainError => createDomainError('upload_list_error', 'Could not list uploads', 500)
 
 // ============================================================================
 // Config
@@ -1332,6 +1333,8 @@ export const uploadsPlugin = definePlugin('uploads')
 					size: z.number(),
 					status: z.enum(['processing', 'ready', 'failed']),
 					createdAt: z.number(),
+					/** Why processing failed; set only on a `failed` upload, same text as `uploadStatusChanged` carries. */
+					error: z.string().optional(),
 				}),
 			),
 		}),
@@ -1341,12 +1344,15 @@ export const uploadsPlugin = definePlugin('uploads')
 
 			const uploadsPath = `sessions/${sessionId}/uploads`
 			const listResult = await dataFileStore.list(uploadsPath)
+			if (!listResult.ok) {
+				// list() fails alike for a missing directory and a storage failure; only the first means no uploads.
+				const dirExists = await dataFileStore.exists(uploadsPath)
+				if (dirExists.ok && !dirExists.value) return Ok({ uploads: [] })
+				ctx.logger.error('Could not list uploads', undefined, { sessionId, error: listResult.error })
+				return Err(uploadListError())
+			}
 			// Not consumed, but no longer offered as attachable: it would never reach the agent again.
 			const rejectedIds = new Set(ctx.pluginState.rejected.map((upload) => String(upload.uploadId)))
-
-			if (!listResult.ok) {
-				return Ok({ uploads: [] })
-			}
 
 			const uploads: Array<{
 				uploadId: string
@@ -1355,6 +1361,7 @@ export const uploadsPlugin = definePlugin('uploads')
 				size: number
 				status: 'processing' | 'ready' | 'failed'
 				createdAt: number
+				error?: string
 			}> = []
 
 			for (const entry of listResult.value) {
@@ -1379,6 +1386,7 @@ export const uploadsPlugin = definePlugin('uploads')
 						size: meta.size,
 						status,
 						createdAt: meta.createdAt,
+						...(status === 'failed' && meta.error !== undefined ? { error: meta.error } : {}),
 					})
 				}
 			}
