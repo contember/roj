@@ -513,6 +513,7 @@ const fsChecks: ConformanceCheck[] = [
 			// The parent is missing too — the corner that makes a stat-and-rethrow fail.
 			expect(await fs.exists(path('no', 'such', 'parent', 'file.txt'))).toBe(false)
 			expect(await fs.exists(path('a.txt', 'child'))).toBe(false)
+			expect(await fs.exists(`${path('missing')}/../a.txt`)).toBe(false)
 		},
 	},
 	{

@@ -327,7 +327,14 @@ export class ShellExecutor {
 	}
 
 	private async requireExists(hostPath: string, agentCwd: string, seen: string): Promise<Result<string, ToolError>> {
-		if (await this.fs.exists(hostPath)) return Ok(this.shell?.confinement === 'paths' ? seen : hostPath)
+		let exists: boolean
+		try {
+			exists = await this.fs.exists(hostPath)
+		} catch {
+			// The error names the host path, which the agent must not see.
+			return Err({ message: `Working directory '${agentCwd}' cannot be checked`, recoverable: false })
+		}
+		if (exists) return Ok(this.shell?.confinement === 'paths' ? seen : hostPath)
 		return Err({ message: `Working directory '${agentCwd}' does not exist`, recoverable: false })
 	}
 

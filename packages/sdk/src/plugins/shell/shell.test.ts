@@ -450,6 +450,20 @@ describe('ShellExecutor', () => {
 			expect(calls).toEqual([])
 		})
 
+		it('rejects a working directory it cannot check without naming the host path', async () => {
+			await symlink(join(sessionDir, 'loop-b'), join(sessionDir, 'loop-a'))
+			await symlink(join(sessionDir, 'loop-a'), join(sessionDir, 'loop-b'))
+			const { runner, calls } = recordingRunner('paths')
+			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
+
+			const result = await executor.execute({ command: 'ls', cwd: '/home/user/session/loop-a' }, environment())
+
+			expect(result.ok).toBe(false)
+			if (result.ok) return
+			expect(result.error.message).toBe("Working directory '/home/user/session/loop-a' cannot be checked")
+			expect(calls).toEqual([])
+		})
+
 		it('rejects a workspace working directory when the session has no workspace', async () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
