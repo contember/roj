@@ -53,17 +53,18 @@ function withoutAttachments(attachments: ReadonlyMap<string, PendingAttachment>,
 }
 
 /**
- * Settles `processing` attachments from the server's list of unconsumed uploads. One the list lacks was delivered,
- * deleted or rejected meanwhile. `uploading` ones are not on the server yet and settled ones cannot change back.
+ * Settles attachments that were `processing` when the server listed its unconsumed uploads and still are. One the list
+ * lacks was delivered, deleted or rejected meanwhile; one that started processing later may postdate the list.
  */
 function withServerUploadStatus(
 	attachments: ReadonlyMap<string, PendingAttachment>,
+	processingWhenListed: ReadonlySet<string>,
 	serverUploads: ReadonlyArray<{ uploadId: string; status: 'processing' | 'ready' | 'failed' }>,
 ): Map<string, PendingAttachment> {
 	const serverStatus = new Map(serverUploads.map((upload) => [upload.uploadId, upload.status]))
 	const updated = new Map<string, PendingAttachment>()
 	for (const [uploadId, attachment] of attachments) {
-		if (attachment.status !== 'processing') {
+		if (attachment.status !== 'processing' || !processingWhenListed.has(uploadId)) {
 			updated.set(uploadId, attachment)
 			continue
 		}
@@ -815,12 +816,15 @@ export function subscribeToReconnectResync(): () => void {
 						})
 						.catch(() => {})
 					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
+					const processingWhenListed = new Set(
+						[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),
+					)
 					api.call('uploads.listPending', { sessionId })
 						.then(result => {
 							if (thisGeneration !== loadGeneration) return
 							if (!result.ok) return
 							const { pendingAttachments } = useSessionStore.getState()
-							useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, result.value.uploads) })
+							useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, processingWhenListed, result.value.uploads) })
 						})
 						.catch(() => {})
 					// Refetch session state

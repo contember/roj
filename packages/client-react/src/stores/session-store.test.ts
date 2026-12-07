@@ -67,10 +67,18 @@ describe('attachment status after a WebSocket reconnect', () => {
 	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed' }
 
 	// The `uploadStatusChanged` notification went out while the socket was down; only `uploads.listPending` knows.
-	function reconnectWithServerUploads(uploads: ServerUpload[]): Promise<void> {
+	// `whileListing` runs after the server took its snapshot and before the client reads the answer.
+	function reconnectWithServerUploads(uploads: ServerUpload[], whileListing?: () => void): Promise<void> {
+		const attachmentsSynced = Promise.withResolvers<void>()
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			const body = typeof init?.body === 'string' ? init.body : ''
 			if (body.includes('"uploads.listPending"')) {
+				whileListing?.()
+				const unsubscribe = useSessionStore.subscribe((state, prev) => {
+					if (state.pendingAttachments === prev.pendingAttachments) return
+					unsubscribe()
+					attachmentsSynced.resolve()
+				})
 				return Response.json({
 					ok: true,
 					value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) },
@@ -78,17 +86,10 @@ describe('attachment status after a WebSocket reconnect', () => {
 			}
 			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		})
-		const attachmentsSynced = new Promise<void>((resolve) => {
-			const unsubscribe = useSessionStore.subscribe((state, prev) => {
-				if (state.pendingAttachments === prev.pendingAttachments) return
-				unsubscribe()
-				resolve()
-			})
-		})
 		const unsubscribe = subscribeToReconnectResync()
 		useConnectionStore.setState({ status: 'reconnecting' })
 		useConnectionStore.setState({ status: 'connected' })
-		return attachmentsSynced.finally(() => {
+		return attachmentsSynced.promise.finally(() => {
 			unsubscribe()
 			fetchSpy.mockRestore()
 			useConnectionStore.setState({ status: 'disconnected' })
@@ -136,5 +137,18 @@ describe('attachment status after a WebSocket reconnect', () => {
 			'ready',
 			'processing',
 		])
+	})
+
+	it('keeps an upload whose POST finished after the server listed its uploads', async () => {
+		useSessionStore.setState({
+			sessionId: SessionId('session-1'),
+			pendingAttachments: new Map<string, PendingAttachment>([['temp-1', { uploadId: 'temp-1', filename: 'logo.png', status: 'uploading' }]]),
+		})
+		await reconnectWithServerUploads([], () => {
+			useSessionStore.setState({
+				pendingAttachments: new Map<string, PendingAttachment>([['upload-9', { uploadId: 'upload-9', filename: 'logo.png', status: 'processing' }]]),
+			})
+		})
+		expect(useSessionStore.getState().pendingAttachments.get('upload-9')?.status).toBe('processing')
 	})
 })
