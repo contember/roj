@@ -426,6 +426,15 @@ const violations: Violation[] = [
 		}),
 	},
 	{
+		name: 'exists answers false for every error',
+		ports: ['fs', 'fs.symlinks'],
+		caughtBy: 'exists rejects for a path it cannot resolve instead of answering missing',
+		break: (platform) => ({
+			...platform,
+			fs: { ...platform.fs, exists: (path) => platform.fs.access(path).then(() => true, () => false) },
+		}),
+	},
+	{
 		name: 'fsRevision.current rejects instead of answering undefined',
 		ports: ['fsRevision', 'fsRevision.numbered'],
 		caughtBy: 'current never rejects — a host that cannot answer returns undefined',

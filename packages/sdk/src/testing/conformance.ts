@@ -512,6 +512,18 @@ const fsChecks: ConformanceCheck[] = [
 			expect(await fs.exists(path('missing.txt'))).toBe(false)
 			// The parent is missing too — the corner that makes a stat-and-rethrow fail.
 			expect(await fs.exists(path('no', 'such', 'parent', 'file.txt'))).toBe(false)
+			expect(await fs.exists(path('a.txt', 'child'))).toBe(false)
+		},
+	},
+	{
+		port: 'fs',
+		needs: ['fs.symlinks'],
+		name: 'exists rejects for a path it cannot resolve instead of answering missing',
+		async run({ platform, path, symlink }) {
+			// A loop is the portable stand-in for any failure that is not a missing path: a storage or permission error.
+			await symlink(path('loop-b'), path('loop-a'))
+			await symlink(path('loop-a'), path('loop-b'))
+			await rejection(platform.fs.exists(path('loop-a')), 'exists of a symlink loop')
 		},
 	},
 	{

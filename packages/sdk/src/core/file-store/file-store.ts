@@ -118,7 +118,11 @@ export class SessionFileStore implements FileStore {
 		const resolved = await this.resolveContained(path, 'follow')
 		if (!resolved.ok) return resolved
 
-		return Ok(await this.fs.exists(resolved.value))
+		try {
+			return Ok(await this.fs.exists(resolved.value))
+		} catch {
+			return Err(`Failed to check: ${path}`)
+		}
 	}
 
 	async stat(path: string): Promise<Result<FileEntry, string>> {

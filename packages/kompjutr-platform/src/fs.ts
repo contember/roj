@@ -165,7 +165,8 @@ export function createKompjutrFileSystem(options: KompjutrFileSystemOptions): Fi
 			}
 		},
 
-		exists: async (path) => compat.existsSync(path),
+		// Not the shim's existsSync: it answers false for every error, a failed SQLite read included.
+		exists: async (path) => filesystem.exists(path),
 		realpath: async (path) => compat.realpathSync(path),
 
 		walk: async (dir: string, walkOptions?: WalkOptions): Promise<WalkEntry[]> => {

@@ -52,7 +52,10 @@ export interface FileSystem {
 
 	open(path: string, flags?: string): Promise<ReadableFileHandle>
 
-	/** Returns true if path exists and is accessible; never throws for missing paths. */
+	/**
+	 * Whether the path exists. False only when it or a parent is missing (`ENOENT`, `ENOTDIR`); rejects with any other
+	 * error, so a storage or permission failure is never mistaken for an absent path.
+	 */
 	exists(path: string): Promise<boolean>
 
 	/** Resolves symlinks and returns the canonical pathname. */
