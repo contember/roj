@@ -161,6 +161,36 @@ type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: s
  */
 const earlyUploadStatuses = new Map<string, UploadStatusUpdate>()
 
+/** Upload POSTs not answered yet, by temp ID, with the session each was posted to. */
+const inFlightUploads = new Map<string, { sessionId: SessionId; filename: string }>()
+
+/**
+ * A load's restored attachments plus what the server's list cannot show: uploads of the loaded session whose POST is
+ * still in flight, and attachments added while the load ran (a POST that answered after the list was taken).
+ */
+function withUnlistedAttachments(
+	restored: ReadonlyMap<string, PendingAttachment>,
+	current: ReadonlyMap<string, PendingAttachment>,
+	atLoadStart: ReadonlyMap<string, PendingAttachment>,
+	sessionId: SessionId,
+): Map<string, PendingAttachment> {
+	const merged = new Map(restored)
+	for (const [tempId, upload] of inFlightUploads) {
+		if (upload.sessionId === sessionId) merged.set(tempId, { uploadId: tempId, filename: upload.filename, status: 'uploading' })
+	}
+	for (const [uploadId, attachment] of current) {
+		if (attachment.status === 'uploading') continue
+		const listed = restored.get(uploadId)
+		if (listed === undefined) {
+			if (!atLoadStart.has(uploadId)) merged.set(uploadId, attachment)
+			continue
+		}
+		// Processing only moves on to ready or failed, so a notification that came after the list is the newer status.
+		if (listed.status === 'processing' && attachment.status !== 'processing') merged.set(uploadId, attachment)
+	}
+	return merged
+}
+
 function hasUploadingAttachment(attachments: ReadonlyMap<string, PendingAttachment>): boolean {
 	return [...attachments.values()].some((attachment) => attachment.status === 'uploading')
 }
@@ -194,6 +224,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	loadSession: async (sessionId, projectId) => {
 		const thisGeneration = ++loadGeneration
 		earlyUploadStatuses.clear()
+		const attachmentsAtLoadStart = get().pendingAttachments
 		set({ status: 'loading', error: null, sessionId, projectId })
 
 		// Configure project ID for RPC calls (adds ?project= to /rpc requests)
@@ -238,7 +269,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				presetId: session.presetId,
 				entryAgentId: session.entryAgentId,
 				messages,
-				pendingAttachments: restoredAttachments,
+				pendingAttachments: withUnlistedAttachments(restoredAttachments, get().pendingAttachments, attachmentsAtLoadStart, sessionId),
 				pendingQuestions: unansweredQuestions(messages),
 				draftAnswers: new Map(),
 				questionSubmitStatus: new Map(),
@@ -348,6 +379,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			status: 'uploading',
 		})
 		set({ pendingAttachments: newAttachments })
+		inFlightUploads.set(tempId, { sessionId, filename: file.name })
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
@@ -387,6 +419,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			})
 			set({ pendingAttachments: updatedAttachments })
 			forgetEarlyUploadStatusesUnlessUploading(updatedAttachments)
+		} finally {
+			inFlightUploads.delete(tempId)
 		}
 	},
 
@@ -394,6 +428,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const { sessionId } = get()
 		const attachment = get().pendingAttachments.get(uploadId)
 
+		inFlightUploads.delete(uploadId)
 		// Remove from UI immediately
 		const newAttachments = new Map(get().pendingAttachments)
 		newAttachments.delete(uploadId)

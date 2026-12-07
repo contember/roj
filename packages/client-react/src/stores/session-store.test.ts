@@ -391,3 +391,139 @@ describe('an upload whose POST answers after loadSession', () => {
 		expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
 	})
 })
+
+// `useChat` reloads the session it shows after a reconnect; an upload POST may be in flight meanwhile.
+describe('a reload of the session while an upload POST is in flight', () => {
+	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed' }
+
+	async function until(condition: () => boolean): Promise<void> {
+		while (!condition()) await new Promise((resolve) => setTimeout(resolve, 0))
+	}
+
+	/** Answers each upload POST and each `uploads.listPending` only when the test says so. */
+	function mockServer() {
+		const posts: Array<(uploadId: string) => void> = []
+		const lists: Array<(uploads: ServerUpload[]) => void> = []
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				const uploadId = await new Promise<string>((resolve) => posts.push(resolve))
+				return Response.json({ uploadId, status: 'processing' }, { status: 202 })
+			}
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"sessions.get"')) {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
+			if (body.includes('"uploads.listPending"')) {
+				const uploads = await new Promise<ServerUpload[]>((resolve) => lists.push(resolve))
+				return Response.json({
+					ok: true,
+					value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) },
+				})
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		return {
+			/** Answers the oldest upload POST once it was sent. */
+			answerPost: async (uploadId: string) => {
+				await until(() => posts.length > 0)
+				posts.shift()?.(uploadId)
+			},
+			/** Waits until a load asks for the pending uploads; the returned function answers it. */
+			listRequested: async () => {
+				await until(() => lists.length > 0)
+				const answer = lists.shift()
+				return (uploads: ServerUpload[]) => answer?.(uploads)
+			},
+			restore: () => {
+				fetchSpy.mockRestore()
+				connectSpy.mockRestore()
+			},
+		}
+	}
+
+	const servers: Array<ReturnType<typeof mockServer>> = []
+	afterEach(() => {
+		for (const server of servers.splice(0)) server.restore()
+	})
+
+	function startUpload() {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const server = mockServer()
+		servers.push(server)
+		const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+		return { server, upload }
+	}
+
+	/** Loads a session whose server lists no pending uploads yet. */
+	async function loadWithNothingListed(server: ReturnType<typeof mockServer>, sessionId: string): Promise<void> {
+		const load = useSessionStore.getState().loadSession(SessionId(sessionId), 'project-1')
+		;(await server.listRequested())([])
+		await load
+	}
+
+	const notify = (uploadId: string, status: ServerUpload['status']) =>
+		useSessionStore.getState().handleServerMessage('uploadStatusChanged', { sessionId: 'session-1', uploadId, status })
+	const attachments = () => [...useSessionStore.getState().pendingAttachments.values()].map(({ filename, status }) => ({ filename, status }))
+
+	it('keeps the upload in flight, so a send waits for it and its early status is applied', async () => {
+		const { server, upload } = startUpload()
+		// The server has not stored the upload yet when the reload lists them.
+		await loadWithNothingListed(server, 'session-1')
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'uploading' }])
+		expect(hasInFlightAttachments(useSessionStore.getState().pendingAttachments)).toBe(true)
+
+		// The server notifies before its POST response names the upload.
+		notify('upload-7', 'ready')
+		await server.answerPost('upload-7')
+		await upload
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'ready' }])
+	})
+
+	it('keeps an upload whose POST answers after the reload took its list', async () => {
+		const { server, upload } = startUpload()
+		const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		const answerList = await server.listRequested()
+		await server.answerPost('upload-7')
+		await upload
+		answerList([])
+		await load
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
+	})
+
+	it('keeps a ready status that a notification brought after the reload took its list', async () => {
+		const { server, upload } = startUpload()
+		await server.answerPost('upload-7')
+		await upload
+		const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		const answerList = await server.listRequested()
+		notify('upload-7', 'ready')
+		answerList([{ uploadId: 'upload-7', status: 'processing' }])
+		await load
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'ready' }])
+	})
+
+	it('shows the upload again when its session is loaded back while the POST is in flight', async () => {
+		const { server, upload } = startUpload()
+		await loadWithNothingListed(server, 'session-2')
+		expect(attachments()).toEqual([])
+		await loadWithNothingListed(server, 'session-1')
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'uploading' }])
+		await server.answerPost('upload-7')
+		await upload
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
+	})
+
+	it('keeps an upload of the session loaded back whose POST answers while that load runs', async () => {
+		const { server, upload } = startUpload()
+		await loadWithNothingListed(server, 'session-2')
+		const back = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		const answerList = await server.listRequested()
+		await server.answerPost('upload-7')
+		await upload
+		answerList([])
+		await back
+		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
+	})
+})
