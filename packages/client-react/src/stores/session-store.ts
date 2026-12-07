@@ -153,14 +153,20 @@ interface SessionState {
 
 let loadGeneration = 0
 
+type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: string }
+
 /**
  * Status notifications for uploads whose POST has not answered yet: the server notifies, and may finish processing,
  * before its response names the upload. Kept only while a POST is in flight, applied when it answers.
  */
-const earlyUploadStatuses = new Map<string, Pick<PendingAttachment, 'status' | 'error'>>()
+const earlyUploadStatuses = new Map<string, UploadStatusUpdate>()
+
+function hasUploadingAttachment(attachments: ReadonlyMap<string, PendingAttachment>): boolean {
+	return [...attachments.values()].some((attachment) => attachment.status === 'uploading')
+}
 
 function forgetEarlyUploadStatusesUnlessUploading(attachments: ReadonlyMap<string, PendingAttachment>): void {
-	if (![...attachments.values()].some((attachment) => attachment.status === 'uploading')) earlyUploadStatuses.clear()
+	if (!hasUploadingAttachment(attachments)) earlyUploadStatuses.clear()
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -346,17 +352,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
 
-			// Server accepted the file; preprocessing continues server-side.
-			// `uploads.uploadStatusChanged` notification will flip status to ready/failed.
+			// Server accepted the file; preprocessing continues server-side and an `uploadStatusChanged`
+			// notification settles it. One may have come already, or a reload may have listed the upload meanwhile.
 			const early = earlyUploadStatuses.get(result.uploadId)
 			earlyUploadStatuses.delete(result.uploadId)
 			const updatedAttachments = new Map(get().pendingAttachments)
+			const known = early ?? updatedAttachments.get(result.uploadId)
 			updatedAttachments.delete(tempId)
 			updatedAttachments.set(result.uploadId, {
 				uploadId: result.uploadId,
 				filename: file.name,
-				status: early?.status ?? 'processing',
-				error: early?.error,
+				status: known?.status ?? 'processing',
+				error: known?.error,
 			})
 			set({ pendingAttachments: updatedAttachments })
 			forgetEarlyUploadStatusesUnlessUploading(updatedAttachments)
@@ -788,7 +795,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				if (typeof p.uploadId !== 'string') return
 				if (p.status !== 'processing' && p.status !== 'ready' && p.status !== 'failed') return
 
-				const update: Pick<PendingAttachment, 'status' | 'error'> = {
+				const update: UploadStatusUpdate = {
 					status: p.status,
 					error: uploadFailure(p.status, typeof p.error === 'string' ? p.error : undefined),
 				}
@@ -796,7 +803,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				const existing = pendingAttachments.get(p.uploadId)
 				if (!existing) {
 					// It may name an upload whose POST has not answered yet; `uploadFile` applies it then.
-					if ([...pendingAttachments.values()].some((attachment) => attachment.status === 'uploading')) {
+					if (hasUploadingAttachment(pendingAttachments)) {
 						earlyUploadStatuses.set(p.uploadId, update)
 					}
 					return
