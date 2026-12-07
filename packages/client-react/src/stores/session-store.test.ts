@@ -78,14 +78,15 @@ describe('attachment status after a WebSocket reconnect', () => {
 	): Promise<void> {
 		const attachmentsSynced = Promise.withResolvers<void>()
 		let listed = false
+		let stopWatchingAttachments = () => {}
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			const body = typeof init?.body === 'string' ? init.body : ''
 			if (body.includes('"uploads.listPending"')) {
 				listed = true
 				options.whileListing?.()
-				const unsubscribe = useSessionStore.subscribe((state, prev) => {
+				stopWatchingAttachments = useSessionStore.subscribe((state, prev) => {
 					if (state.pendingAttachments === prev.pendingAttachments) return
-					unsubscribe()
+					stopWatchingAttachments()
 					attachmentsSynced.resolve()
 				})
 				return Response.json({
@@ -106,6 +107,7 @@ describe('attachment status after a WebSocket reconnect', () => {
 		})
 		return Promise.race([attachmentsSynced.promise, missed]).finally(() => {
 			clearTimeout(deadline)
+			stopWatchingAttachments()
 			unsubscribe()
 			fetchSpy.mockRestore()
 			useConnectionStore.setState({ status: 'disconnected' })
@@ -180,11 +182,12 @@ describe('attachment status after a WebSocket reconnect', () => {
 			sessionId: SessionId('session-1'),
 			pendingAttachments: new Map<string, PendingAttachment>([['temp-1', { uploadId: 'temp-1', filename: 'logo.png', status: 'uploading' }]]),
 		})
-		await reconnectWithServerUploads([], { whileListing: () => {
+		const postAnswers = () => {
 			useSessionStore.setState({
 				pendingAttachments: new Map<string, PendingAttachment>([['upload-9', { uploadId: 'upload-9', filename: 'logo.png', status: 'processing' }]]),
 			})
-		} })
+		}
+		await reconnectWithServerUploads([], { whileListing: postAnswers })
 		expect(useSessionStore.getState().pendingAttachments.get('upload-9')?.status).toBe('processing')
 	})
 })
