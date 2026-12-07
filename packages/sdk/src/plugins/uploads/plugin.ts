@@ -1332,6 +1332,8 @@ export const uploadsPlugin = definePlugin('uploads')
 					size: z.number(),
 					status: z.enum(['processing', 'ready', 'failed']),
 					createdAt: z.number(),
+					/** Why processing failed; set only on a `failed` upload, same text as `uploadStatusChanged` carries. */
+					error: z.string().optional(),
 				}),
 			),
 		}),
@@ -1355,6 +1357,7 @@ export const uploadsPlugin = definePlugin('uploads')
 				size: number
 				status: 'processing' | 'ready' | 'failed'
 				createdAt: number
+				error?: string
 			}> = []
 
 			for (const entry of listResult.value) {
@@ -1379,6 +1382,7 @@ export const uploadsPlugin = definePlugin('uploads')
 						size: meta.size,
 						status,
 						createdAt: meta.createdAt,
+						...(status === 'failed' && meta.error !== undefined ? { error: meta.error } : {}),
 					})
 				}
 			}

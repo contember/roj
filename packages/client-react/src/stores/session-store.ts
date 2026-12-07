@@ -52,6 +52,11 @@ function withoutAttachments(attachments: ReadonlyMap<string, PendingAttachment>,
 	return remaining
 }
 
+/** The server's reason for a failed upload; a server older than the `error` field of `uploads.listPending` sends none. */
+function uploadFailure(status: PendingAttachment['status'], error: string | undefined): string | undefined {
+	return status === 'failed' ? (error ?? 'Processing failed') : undefined
+}
+
 /**
  * Settles attachments that were `processing` when the server listed its unconsumed uploads and still are. One the list
  * lacks was delivered, deleted or rejected meanwhile; one that started processing later may postdate the list.
@@ -59,18 +64,18 @@ function withoutAttachments(attachments: ReadonlyMap<string, PendingAttachment>,
 function withServerUploadStatus(
 	attachments: ReadonlyMap<string, PendingAttachment>,
 	processingWhenListed: ReadonlySet<string>,
-	serverUploads: ReadonlyArray<{ uploadId: string; status: 'processing' | 'ready' | 'failed' }>,
+	serverUploads: ReadonlyArray<{ uploadId: string; status: 'processing' | 'ready' | 'failed'; error?: string }>,
 ): Map<string, PendingAttachment> {
-	const serverStatus = new Map(serverUploads.map((upload) => [upload.uploadId, upload.status]))
+	const serverUploadById = new Map(serverUploads.map((upload) => [upload.uploadId, upload]))
 	const updated = new Map<string, PendingAttachment>()
 	for (const [uploadId, attachment] of attachments) {
 		if (attachment.status !== 'processing' || !processingWhenListed.has(uploadId)) {
 			updated.set(uploadId, attachment)
 			continue
 		}
-		const status = serverStatus.get(uploadId)
-		if (status === undefined) continue
-		updated.set(uploadId, status === 'failed' ? { ...attachment, status, error: 'Processing failed' } : { ...attachment, status })
+		const upload = serverUploadById.get(uploadId)
+		if (upload === undefined) continue
+		updated.set(uploadId, { ...attachment, status: upload.status, error: uploadFailure(upload.status, upload.error) })
 	}
 	return updated
 }
@@ -203,6 +208,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 					uploadId: upload.uploadId,
 					filename: upload.filename,
 					status: upload.status,
+					error: uploadFailure(upload.status, upload.error),
 				})
 			}
 
@@ -773,9 +779,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				updated.set(p.uploadId, {
 					...existing,
 					status: p.status,
-					error: p.status === 'failed'
-						? (typeof p.error === 'string' ? p.error : 'Processing failed')
-						: undefined,
+					error: uploadFailure(p.status, typeof p.error === 'string' ? p.error : undefined),
 				})
 				set({ pendingAttachments: updated })
 				break

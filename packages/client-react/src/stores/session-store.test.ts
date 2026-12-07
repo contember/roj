@@ -64,7 +64,7 @@ describe('sending while an attachment is on its way', () => {
 })
 
 describe('attachment status after a WebSocket reconnect', () => {
-	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed' }
+	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed'; error?: string }
 
 	// The `uploadStatusChanged` notification went out while the socket was down; only `uploads.listPending` knows.
 	// `whileListing` runs after the server took its snapshot and before the client reads the answer.
@@ -104,15 +104,21 @@ describe('attachment status after a WebSocket reconnect', () => {
 		expect(hasInFlightAttachments(pendingAttachments)).toBe(false)
 	})
 
-	it('shows a failure that happened during the gap', async () => {
+	it("shows a failure that happened during the gap with the server's reason", async () => {
 		sessionWithAttachment('processing')
-		await reconnectWithServerUploads([{ uploadId: 'upload-1', status: 'failed' }])
+		await reconnectWithServerUploads([{ uploadId: 'upload-1', status: 'failed', error: 'Unsupported encoding' }])
 		expect(useSessionStore.getState().pendingAttachments.get('upload-1')).toEqual({
 			uploadId: 'upload-1',
 			filename: 'logo.png',
 			status: 'failed',
-			error: 'Processing failed',
+			error: 'Unsupported encoding',
 		})
+	})
+
+	it('falls back to a generic reason when the server gives none', async () => {
+		sessionWithAttachment('processing')
+		await reconnectWithServerUploads([{ uploadId: 'upload-1', status: 'failed' }])
+		expect(useSessionStore.getState().pendingAttachments.get('upload-1')?.error).toBe('Processing failed')
 	})
 
 	it('drops a processing upload the server no longer offers', async () => {
@@ -150,5 +156,51 @@ describe('attachment status after a WebSocket reconnect', () => {
 			})
 		})
 		expect(useSessionStore.getState().pendingAttachments.get('upload-9')?.status).toBe('processing')
+	})
+})
+
+describe('attachments restored when a session loads', () => {
+	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed'; error?: string }
+
+	async function loadSessionWithServerUploads(uploads: ServerUpload[]): Promise<void> {
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"sessions.get"')) {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
+			if (body.includes('"uploads.listPending"')) {
+				return Response.json({
+					ok: true,
+					value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) },
+				})
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		try {
+			await useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+		} finally {
+			fetchSpy.mockRestore()
+			connectSpy.mockRestore()
+		}
+	}
+
+	it("shows the server's reason for a failed upload", async () => {
+		await loadSessionWithServerUploads([{ uploadId: 'upload-1', status: 'failed', error: 'Unsupported encoding' }])
+		expect(useSessionStore.getState().status).toBe('active')
+		expect(useSessionStore.getState().pendingAttachments.get('upload-1')).toEqual({
+			uploadId: 'upload-1',
+			filename: 'logo.png',
+			status: 'failed',
+			error: 'Unsupported encoding',
+		})
+	})
+
+	it('falls back to a generic reason when the server gives none', async () => {
+		await loadSessionWithServerUploads([{ uploadId: 'upload-1', status: 'failed' }, { uploadId: 'upload-2', status: 'ready' }])
+		const { pendingAttachments } = useSessionStore.getState()
+		expect(pendingAttachments.get('upload-1')?.error).toBe('Processing failed')
+		expect(pendingAttachments.get('upload-2')?.error).toBeUndefined()
 	})
 })
