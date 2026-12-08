@@ -161,7 +161,7 @@ type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: s
  */
 const earlyUploadStatuses = new Map<string, UploadStatusUpdate>()
 
-/** Upload POSTs not answered yet, by temp ID, with the session each was posted to. */
+/** Upload POSTs not answered yet, by temp ID, with the session each was posted to. Removing the attachment drops its entry. */
 const inFlightUploads = new Map<string, { sessionId: SessionId; filename: string }>()
 
 /**
@@ -382,6 +382,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
+			if (!inFlightUploads.has(tempId)) {
+				// Removed while posting: the server stored it anyway, and would deliver it with the next message.
+				earlyUploadStatuses.delete(result.uploadId)
+				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [result.uploadId]) })
+				api.call('uploads.delete', { sessionId, uploadId: UploadId(result.uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
+					console.error('Failed to delete upload on server:', error)
+				})
+				return
+			}
 			// The upload belongs to the session it was posted to; a reload of that session still wants the answer.
 			if (get().sessionId !== sessionId) {
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [tempId]) })
@@ -404,6 +413,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			set({ pendingAttachments: updatedAttachments })
 		} catch (error) {
 			console.error('Failed to upload file:', error)
+			if (!inFlightUploads.has(tempId)) return
 			if (get().sessionId !== sessionId) {
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [tempId]) })
 				return
@@ -433,8 +443,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		set({ pendingAttachments: newAttachments })
 
 		// Delete on server (fire and forget - upload is already removed from UI).
-		// `processing` is also a server-known state worth deleting; `uploading`
-		// hasn't reached the server yet so there's nothing to call.
+		// `processing` is also a server-known state worth deleting; an `uploading`
+		// one has no server ID yet, so `uploadFile` deletes it when its POST answers.
 		if (sessionId && attachment && (attachment.status === 'ready' || attachment.status === 'processing')) {
 			api.call('uploads.delete', { sessionId, uploadId: UploadId(uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
 				console.error('Failed to delete upload on server:', error)

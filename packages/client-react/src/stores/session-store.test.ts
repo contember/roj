@@ -564,3 +564,50 @@ describe('a reload of the session while an upload POST is in flight', () => {
 		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
 	})
 })
+
+// MessageInput offers the remove button in every status, `uploading` included.
+describe('an attachment removed while its upload POST is in flight', () => {
+	async function removeWhilePosting(answer: { uploadId: string } | 'network failure'): Promise<string[]> {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const postAnswered = Promise.withResolvers<void>()
+		const deleted: string[] = []
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				await postAnswered.promise
+				if (answer === 'network failure') throw new TypeError('Failed to fetch')
+				return Response.json({ uploadId: answer.uploadId, status: 'processing' }, { status: 202 })
+			}
+			const request: { method: string; input: { uploadId?: string } } = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
+			if (request.method === 'uploads.delete' && request.input.uploadId !== undefined) {
+				deleted.push(request.input.uploadId)
+				return Response.json({ ok: true, value: {} })
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+			const [tempId] = useSessionStore.getState().pendingAttachments.keys()
+			if (tempId === undefined) throw new Error('uploadFile added no attachment')
+			useSessionStore.getState().removeAttachment(tempId)
+			postAnswered.resolve()
+			await upload
+			return deleted
+		} finally {
+			consoleSpy.mockRestore()
+			fetchSpy.mockRestore()
+		}
+	}
+
+	it('keeps it removed and deletes the upload the server stored', async () => {
+		const deleted = await removeWhilePosting({ uploadId: 'upload-7' })
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+		expect(deleted).toEqual(['upload-7'])
+	})
+
+	it('keeps it removed when the POST fails', async () => {
+		const deleted = await removeWhilePosting('network failure')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+		expect(deleted).toEqual([])
+	})
+})
