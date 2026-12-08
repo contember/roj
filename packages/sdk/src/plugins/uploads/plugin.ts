@@ -10,7 +10,7 @@ import type { RuntimeLeaseRelease, RuntimeOperation, SessionRuntimeActivity } fr
 import { SessionId } from '~/core/sessions/schema.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
 import { getEntryAgentId, omittedRejectedContent } from '~/core/sessions/state.js'
-import { hasPendingUserInput } from '~/plugins/user-chat/plugin.js'
+import { hasPendingUserInput, userChatEvents } from '~/plugins/user-chat/plugin.js'
 import { ArchiveBudget, type ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
@@ -1152,12 +1152,12 @@ async function restartProcessing(args: {
 export const uploadsPlugin = definePlugin('uploads')
 	.order(70)
 	.pluginConfig<UploadsPluginConfig>()
-	.events([uploadEvents])
+	.events([uploadEvents, userChatEvents])
 	.notification('uploadStatusChanged', { schema: statusChangedSchema })
 	.state<UploadsState>({
 		key: 'uploads',
 		initial: (): UploadsState => ({ pending: [], rejected: [], terminal: {}, processing: {}, blobRefs: {} }),
-		reduce: (state, event) => {
+		reduce: (state, event, sessionState) => {
 			switch (event.type) {
 				case 'attachment_uploaded': {
 					const uploadId = String(event.uploadId)
@@ -1199,6 +1199,14 @@ export const uploadsPlugin = definePlugin('uploads')
 						...(state.processing[uploadId]?.source.kind === 'blob' ? { originalHeldByHost: true } : {}),
 					}
 					return { ...state, pending: [...pending, upload], terminal, processing, blobRefs }
+				}
+				// The entry agent's next dequeue takes every ready upload along with this input, so claim them now.
+				case 'user_chat_message_received':
+				case 'user_chat_answer_received': {
+					if (event.type === 'user_chat_message_received' && event.schedule === false) return state
+					if (event.agentId !== getEntryAgentId(sessionState)) return state
+					if (!state.pending.some((upload) => !upload.queued)) return state
+					return { ...state, pending: state.pending.map((upload): PendingUpload => upload.queued ? upload : { ...upload, queued: true }) }
 				}
 				case 'attachments_consumed': {
 					const consumedIds = new Set(event.uploadIds.map(String))
@@ -1353,6 +1361,8 @@ export const uploadsPlugin = definePlugin('uploads')
 			}
 			// Not consumed, but no longer offered as attachable: it would never reach the agent again.
 			const rejectedIds = new Set(ctx.pluginState.rejected.map((upload) => String(upload.uploadId)))
+			// Not consumed yet, but already sent: offering it again would let a client delete it from the queued input.
+			const queuedIds = new Set(ctx.pluginState.pending.filter((upload) => upload.queued).map((upload) => String(upload.uploadId)))
 
 			const uploads: Array<{
 				uploadId: string
@@ -1371,9 +1381,10 @@ export const uploadsPlugin = definePlugin('uploads')
 
 				const meta: UploadMetadata = JSON.parse(metaResult.value)
 
-				// Skip used, rejected, deleted, or non-matching session uploads
+				// Skip used, rejected, queued, deleted, or non-matching session uploads
 				if (meta.usedInMessageId) continue
 				if (rejectedIds.has(String(meta.uploadId))) continue
+				if (queuedIds.has(String(meta.uploadId))) continue
 				if (meta.sessionId !== sessionId) continue
 				if (meta.status === 'deleted') continue
 
@@ -1418,7 +1429,9 @@ export const uploadsPlugin = definePlugin('uploads')
 								if (meta.sessionId !== input.sessionId) {
 									return Err(ValidationErrors.invalid('Upload does not belong to this session'))
 								}
-								if (meta.usedInMessageId) {
+								const queued = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')?.pending
+									.some((upload) => String(upload.uploadId) === input.uploadId && upload.queued)
+								if (meta.usedInMessageId || queued) {
 									return Err(ValidationErrors.invalid('Cannot delete an upload that has been sent in a message'))
 								}
 								ctx.pluginContext.deletedUploads.add(input.uploadId)

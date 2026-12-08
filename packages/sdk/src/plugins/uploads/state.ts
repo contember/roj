@@ -60,6 +60,8 @@ export interface PendingUpload {
 	capabilities?: UploadCapabilities
 	/** Set for a `blob` source: the original is in the host's blob store, not in the upload dir. */
 	originalHeldByHost?: true
+	/** Set once user input for the entry agent arrived while it was ready: it goes out with that input, so it is no longer offered or deletable. */
+	queued?: true
 }
 
 /** An upload left out of a turn the provider rejected. */
