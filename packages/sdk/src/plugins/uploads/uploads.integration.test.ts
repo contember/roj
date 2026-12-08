@@ -772,6 +772,32 @@ describe('uploads plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('an answer to an ask_user question claims the upload like a message', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withSequence([
+					{ toolCalls: [{ id: ToolCallId('tc1'), name: 'ask_user', input: { question: 'Which logo?', inputType: 'text' } }] },
+					{ content: 'Waiting for the answer', toolCalls: [] },
+					{ content: 'Got the logo', toolCalls: [] },
+				]),
+			})
+
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Change the logo')
+			const asked = z.object({ questionId: z.string() }).passthrough().parse(harness.notifications.getByType('user-chat', 'askUser')[0]?.payload)
+			const entryAgentId = session.getEntryAgentId()
+			if (!entryAgentId) throw new Error('Expected entry agent')
+			await pauseEntryAgent(session)
+
+			const uploadId = await uploadText(session, 'logo.txt')
+			await session.answerQuestion(entryAgentId, asked.questionId, 'This one')
+
+			expect(await listedIds(session)).toEqual([])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(false)
+
+			await harness.shutdown()
+		})
+
 		it('an upload that becomes ready after the message was sent stays listed and deletable', async () => {
 			const harness = new TestHarness({
 				presets: [createTestPreset()],

@@ -10,6 +10,7 @@ import type { RuntimeLeaseRelease, RuntimeOperation, SessionRuntimeActivity } fr
 import { SessionId } from '~/core/sessions/schema.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
 import { getEntryAgentId, omittedRejectedContent } from '~/core/sessions/state.js'
+import { agentEvents } from '~/core/agents/state.js'
 import { hasPendingUserInput, userChatEvents } from '~/plugins/user-chat/plugin.js'
 import { ArchiveBudget, type ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Logger } from '~/lib/logger/logger.js'
@@ -1152,7 +1153,7 @@ async function restartProcessing(args: {
 export const uploadsPlugin = definePlugin('uploads')
 	.order(70)
 	.pluginConfig<UploadsPluginConfig>()
-	.events([uploadEvents, userChatEvents])
+	.events([uploadEvents, userChatEvents, agentEvents])
 	.notification('uploadStatusChanged', { schema: statusChangedSchema })
 	.state<UploadsState>({
 		key: 'uploads',
@@ -1207,6 +1208,13 @@ export const uploadsPlugin = definePlugin('uploads')
 					if (event.agentId !== getEntryAgentId(sessionState)) return state
 					if (!state.pending.some((upload) => !upload.queued)) return state
 					return { ...state, pending: state.pending.map((upload): PendingUpload => upload.queued ? upload : { ...upload, queued: true }) }
+				}
+				// A turn that failed without rejecting its content consumes the user's text but keeps the uploads: with no input
+				// left to carry them, they are the user's again. Emitted after every source's markConsumed, so never mid-consumption.
+				case 'agent_input_consumed': {
+					if (!state.pending.some((upload) => upload.queued)) return state
+					if (event.agentId !== getEntryAgentId(sessionState) || hasPendingUserInput(sessionState, event.agentId)) return state
+					return { ...state, pending: state.pending.map(({ queued: _released, ...upload }): PendingUpload => upload) }
 				}
 				case 'attachments_consumed': {
 					const consumedIds = new Set(event.uploadIds.map(String))
@@ -1359,11 +1367,6 @@ export const uploadsPlugin = definePlugin('uploads')
 				ctx.logger.error('Could not list uploads', undefined, { sessionId, error: listResult.error })
 				return Err(uploadListError())
 			}
-			// Not consumed, but no longer offered as attachable: it would never reach the agent again.
-			const rejectedIds = new Set(ctx.pluginState.rejected.map((upload) => String(upload.uploadId)))
-			// Not consumed yet, but already sent: offering it again would let a client delete it from the queued input.
-			const queuedIds = new Set(ctx.pluginState.pending.filter((upload) => upload.queued).map((upload) => String(upload.uploadId)))
-
 			const uploads: Array<{
 				uploadId: string
 				filename: string
@@ -1381,10 +1384,8 @@ export const uploadsPlugin = definePlugin('uploads')
 
 				const meta: UploadMetadata = JSON.parse(metaResult.value)
 
-				// Skip used, rejected, queued, deleted, or non-matching session uploads
+				// Skip used, deleted, or non-matching session uploads
 				if (meta.usedInMessageId) continue
-				if (rejectedIds.has(String(meta.uploadId))) continue
-				if (queuedIds.has(String(meta.uploadId))) continue
 				if (meta.sessionId !== sessionId) continue
 				if (meta.status === 'deleted') continue
 
@@ -1402,7 +1403,13 @@ export const uploadsPlugin = definePlugin('uploads')
 				}
 			}
 
-			return Ok({ uploads })
+			// Read after the meta.json reads, so a send that landed meanwhile is not offered again.
+			const uploadsState = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')
+			// Not consumed, but no longer offered as attachable: it would never reach the agent again.
+			const rejectedIds = new Set(uploadsState?.rejected.map((upload) => String(upload.uploadId)))
+			// Not consumed yet, but already sent: offering it again would let a client delete it from the queued input.
+			const queuedIds = new Set(uploadsState?.pending.filter((upload) => upload.queued).map((upload) => String(upload.uploadId)))
+			return Ok({ uploads: uploads.filter((upload) => !rejectedIds.has(upload.uploadId) && !queuedIds.has(upload.uploadId)) })
 		},
 	})
 	.method('delete', {
