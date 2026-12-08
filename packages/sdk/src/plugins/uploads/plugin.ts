@@ -706,6 +706,18 @@ function createUploadResultEvent(upload: UploadDescriptor, uploadId: ReturnType<
 	})
 }
 
+/** Takes the locks one after another; every other caller holds at most one, so none waits in a cycle. Ids must be distinct. */
+async function withUploadLocks<T>(
+	pluginContext: UploadsPluginContext,
+	uploadIds: readonly string[],
+	run: () => Promise<T>,
+	options?: { allowDuringClose?: boolean },
+): Promise<T> {
+	const [first, ...rest] = uploadIds
+	if (first === undefined) return run()
+	return withUploadLock(pluginContext, first, () => withUploadLocks(pluginContext, rest, run, options), options)
+}
+
 async function withUploadLock<T>(
 	pluginContext: UploadsPluginContext,
 	uploadId: string,
@@ -1311,25 +1323,26 @@ export const uploadsPlugin = definePlugin('uploads')
 						await ctx.emitEvent(uploadEvents.create('attachment_omissions_sent', { agentId: ctx.agentId, uploadIds: token.omittedIds.map(UploadId) }))
 					}
 					if (token.uploadIds.length === 0) return
-					await ctx.emitEvent(
-						uploadEvents.create('attachments_consumed', {
-							agentId: ctx.agentId,
-							uploadIds: token.uploadIds.map(UploadId),
-						}),
-					)
+					// Every lock is held from the event to the last usedInMessageId write, so no delete sees one without the other.
+					await withUploadLocks(ctx.pluginContext, [...new Set(token.uploadIds.map(String))], async () => {
+						await ctx.emitEvent(
+							uploadEvents.create('attachments_consumed', {
+								agentId: ctx.agentId,
+								uploadIds: token.uploadIds.map(UploadId),
+							}),
+						)
 
-					const dataFileStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity)
-					for (const uploadIdStr of token.uploadIds) {
-						await withUploadLock(ctx.pluginContext, uploadIdStr, async () => {
+						const dataFileStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity)
+						for (const uploadIdStr of token.uploadIds) {
 							const uploadStore = dataFileStore.scoped(`sessions/${ctx.sessionId}/uploads/${uploadIdStr}`)
 							const metaResult = await uploadStore.read('meta.json')
-							if (!metaResult.ok) return
+							if (!metaResult.ok) continue
 							const meta: UploadMetadata = JSON.parse(metaResult.value)
-							if (meta.status === 'deleted') return
+							if (meta.status === 'deleted') continue
 							meta.usedInMessageId = 'auto-dequeued'
 							await writeMetadata(uploadStore, meta)
-						}, { allowDuringClose: true })
-					}
+						}
+					}, { allowDuringClose: true })
 				},
 			})
 		},
@@ -1398,6 +1411,9 @@ export const uploadsPlugin = definePlugin('uploads')
 				if (meta.usedInMessageId) continue
 				if (meta.sessionId !== sessionId) continue
 				if (meta.status === 'deleted') continue
+				// Consumed per the log, while usedInMessageId is still being written, or never was after a crash.
+				const uploadsState = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')
+				if (uploadsState && isSentPerLog(uploadsState, String(meta.uploadId), meta)) continue
 
 				const { status } = meta
 				if (status === 'processing' || status === 'ready' || status === 'failed') {

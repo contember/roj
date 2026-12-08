@@ -1080,61 +1080,111 @@ describe('uploads runtime retention', () => {
 		}
 	})
 
-	it('refuses to delete an upload consumed by a turn before its usedInMessageId write lands', async () => {
-		const basePath = `/tmp/roj-upload-consumed-delete-${crypto.randomUUID()}`
-		const dataFileStore = new SelectiveFailureStore(new SessionFileStore(basePath, undefined, false, createNodePlatform().fs, 'session'))
-		const harness = new TestHarness({
-			presets: [createTestPreset({ plugins: [uploadsPlugin.configure({ dataFileStore })] })],
-			llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
-		})
-		const held = deferred()
-		const release = deferred()
-
-		try {
+	describe('an upload a turn consumed', () => {
+		async function setup() {
+			const basePath = `/tmp/roj-upload-consumed-delete-${crypto.randomUUID()}`
+			const dataFileStore = new SelectiveFailureStore(new SessionFileStore(basePath, undefined, false, createNodePlatform().fs, 'session'))
+			const harness = new TestHarness({
+				presets: [createTestPreset({ plugins: [uploadsPlugin.configure({ dataFileStore })] })],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
 			const session = await harness.createSession('test')
+			const sessionId = String(session.sessionId)
 			const upload = async (filename: string) => okValue(
-				await session.callPluginMethod('uploads.upload', {
-					sessionId: String(session.sessionId),
-					filename,
-					mimeType: 'text/plain',
-					size: 4,
-					fileBuffer: Buffer.from('data'),
-				}),
+				await session.callPluginMethod('uploads.upload', { sessionId, filename, mimeType: 'text/plain', size: 4, fileBuffer: Buffer.from('data') }),
 				syncUploadSchema,
 			).uploadId
-			const first = await upload('first.txt')
-			const second = await upload('second.txt')
-			// markConsumed writes usedInMessageId one upload at a time; holding the first leaves the second consumed but unmarked.
-			dataFileStore.faults.beforeWrite = async (_path, content) => {
-				const meta = z.object({ uploadId: z.string(), usedInMessageId: z.string().optional() }).safeParse(JSON.parse(content.toString()))
-				if (!meta.success || meta.data.uploadId !== first || meta.data.usedInMessageId === undefined) return
-				held.resolve()
-				await release.promise
+			const readMeta = async (uploadId: string) => {
+				const meta = await dataFileStore.scoped(`sessions/${sessionId}/uploads/${uploadId}`).read('meta.json')
+				if (!meta.ok) throw new Error(meta.error)
+				return z.object({ status: z.string(), usedInMessageId: z.string().optional() }).passthrough().parse(JSON.parse(meta.value))
 			}
-
-			await session.sendMessage('Here are the files')
-			await held.promise
-			expect((await session.getEventsByType(uploadEvents, 'attachments_consumed')).flatMap((event) => event.uploadIds.map(String))).toEqual([first, second])
-			const secondMeta = dataFileStore.scoped(`sessions/${session.sessionId}/uploads/${second}`)
-			const beforeDelete = await secondMeta.read('meta.json')
-			if (!beforeDelete.ok) throw new Error(beforeDelete.error)
-			expect(usedMetadataSchema.parse(JSON.parse(beforeDelete.value)).usedInMessageId).toBeUndefined()
-
-			const deleted = await session.callPluginMethod('uploads.delete', { sessionId: String(session.sessionId), uploadId: second })
-			expect(deleted.ok).toBe(false)
-			if (!deleted.ok) expect(deleted.error.message).toContain('Cannot delete')
-
-			release.resolve()
-			await session.waitForIdle()
-			const afterTurn = await secondMeta.read('meta.json')
-			if (!afterTurn.ok) throw new Error(afterTurn.error)
-			expect(terminalMetadataSchema.parse(JSON.parse(afterTurn.value)).status).toBe('ready')
-			expect(usedMetadataSchema.parse(JSON.parse(afterTurn.value)).usedInMessageId).toBe('auto-dequeued')
-		} finally {
-			release.resolve()
-			await harness.shutdown()
-			await rm(basePath, { recursive: true, force: true })
+			const listedIds = async () => okValue(
+				await session.callPluginMethod('uploads.listPending', { sessionId }),
+				z.object({ uploads: z.array(z.object({ uploadId: z.string() })) }),
+			).uploads.map((listed) => listed.uploadId)
+			const deleteUpload = (uploadId: string) => session.callPluginMethod('uploads.delete', { sessionId, uploadId })
+			return {
+				dataFileStore,
+				session,
+				upload,
+				readMeta,
+				listedIds,
+				deleteUpload,
+				async cleanup() {
+					await harness.shutdown()
+					await rm(basePath, { recursive: true, force: true })
+				},
+			}
 		}
+
+		const writtenMeta = z.object({ uploadId: z.string(), usedInMessageId: z.string().optional(), terminalEventPersisted: z.boolean().optional() })
+
+		it('is not deleted by a delete that comes before its usedInMessageId write, even when its terminal flag write failed', async () => {
+			const fixture = await setup()
+			const held = deferred()
+			const release = deferred()
+			try {
+				let first: string | undefined
+				fixture.dataFileStore.faults.beforeWrite = async (path, content) => {
+					if (path !== 'meta.json') return
+					const meta = writtenMeta.safeParse(JSON.parse(content.toString()))
+					if (!meta.success || first === undefined) return
+					// The second upload's terminal event lands, but recording it in meta.json fails.
+					if (meta.data.uploadId !== first && meta.data.terminalEventPersisted && meta.data.usedInMessageId === undefined) {
+						throw new Error('Injected flag write failure')
+					}
+					if (meta.data.uploadId === first && meta.data.usedInMessageId !== undefined) {
+						held.resolve()
+						await release.promise
+					}
+				}
+				first = await fixture.upload('first.txt')
+				const second = await fixture.upload('second.txt')
+				expect((await fixture.readMeta(second)).terminalEventPersisted).toBeUndefined()
+
+				// The turn holds the first upload's usedInMessageId write, after the event that consumed both.
+				await fixture.session.sendMessage('Here are the files')
+				await held.promise
+				// The second's flag write failed, so meta.json and the log cannot tell it from an upload whose terminal event never landed.
+				expect(await fixture.listedIds()).not.toContain(first)
+				const deleting = fixture.deleteUpload(second)
+				release.resolve()
+				const deleted = await deleting
+				expect(deleted.ok).toBe(false)
+				if (!deleted.ok) expect(deleted.error.message).toContain('Cannot delete')
+				await fixture.session.waitForIdle()
+				expect(await fixture.readMeta(second)).toMatchObject({ status: 'ready', usedInMessageId: 'auto-dequeued' })
+			} finally {
+				release.resolve()
+				await fixture.cleanup()
+			}
+		})
+
+		it('is neither listed nor deleted when its usedInMessageId write never landed', async () => {
+			const fixture = await setup()
+			try {
+				const uploadId = await fixture.upload('logo.txt')
+				await fixture.session.sendAndWaitForIdle('Here is the file')
+				// Consumption commits after the turn reads idle.
+				for (let attempt = 0; (await fixture.readMeta(uploadId)).usedInMessageId === undefined; attempt++) {
+					if (attempt > 400) throw new Error('The turn did not consume the upload')
+					await new Promise((resolve) => setTimeout(resolve, 5))
+				}
+				// As after a crash between attachments_consumed and the write.
+				const uploadStore = fixture.dataFileStore.scoped(`sessions/${fixture.session.sessionId}/uploads/${uploadId}`)
+				const { usedInMessageId: _unwritten, ...meta } = await fixture.readMeta(uploadId)
+				expect((await uploadStore.write('meta.json', JSON.stringify(meta))).ok).toBe(true)
+
+				expect(await fixture.listedIds()).toEqual([])
+				const deleted = await fixture.deleteUpload(uploadId)
+				expect(deleted.ok).toBe(false)
+				if (!deleted.ok) expect(deleted.error.message).toContain('Cannot delete')
+				expect((await fixture.readMeta(uploadId)).status).toBe('ready')
+			} finally {
+				await fixture.cleanup()
+			}
+		})
 	})
 
 	it('recovers markUsed metadata when the consumption event append failed', async () => {
