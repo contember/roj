@@ -780,11 +780,13 @@ describe('core: an agent the provider keeps rejecting', () => {
 	})
 
 	it('a turn that fails without rejecting its content keeps the attachment queued with no note', async () => {
-		const { sent, harness, session, uploadPage, failures, answered } = await entryAgentWithRefusedUpload({ unauthorizedOnce: true })
-		await uploadPage('accepted.txt')
+		const { sent, harness, session, uploadPage, attachableUploads, failures, answered } = await entryAgentWithRefusedUpload({ unauthorizedOnce: true })
+		const uploadId = await uploadPage('accepted.txt')
 
 		await session.sendMessage('Put this on the about page')
 		await waitUntil(async () => (await failures()) === 1)
+		// The text that carried it is gone, so the upload is offered again rather than hidden until some later message.
+		expect(await attachableUploads()).toEqual([uploadId])
 		await session.sendMessage('Try again')
 		await answered()
 

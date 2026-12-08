@@ -706,6 +706,188 @@ describe('uploads plugin', () => {
 	})
 
 	// =========================================================================
+	// Uploads queued with a sent message
+	// =========================================================================
+
+	describe('uploads queued with a sent message', () => {
+		const uploadText = async (session: TestSession, filename: string) =>
+			okValue(
+				await session.callPluginMethod('uploads.upload', {
+					sessionId: String(session.sessionId),
+					filename,
+					mimeType: 'text/plain',
+					size: 4,
+					fileBuffer: Buffer.from('data'),
+				}),
+				uploadResultSchema,
+			).uploadId
+
+		const listedIds = async (session: TestSession) =>
+			okValue(await session.callPluginMethod('uploads.listPending', { sessionId: String(session.sessionId) }), listPendingSchema)
+				.uploads.map((upload) => upload.uploadId)
+
+		const deleteUpload = (session: TestSession, uploadId: string) =>
+			session.callPluginMethod('uploads.delete', { sessionId: String(session.sessionId), uploadId })
+
+		it('a message sent while the agent is mid-turn takes its upload out of listPending and delete until it is delivered', async () => {
+			const { promise: firstTurnStarted, resolve: markFirstTurnStarted } = Promise.withResolvers<void>()
+			const { promise: firstTurnGate, resolve: releaseFirstTurn } = Promise.withResolvers<void>()
+			const { promise: secondTurnStarted, resolve: markSecondTurnStarted } = Promise.withResolvers<void>()
+			const { promise: secondTurnGate, resolve: releaseSecondTurn } = Promise.withResolvers<void>()
+			const requests: InferenceRequest[] = []
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				mockHandler: async (request) => {
+					requests.push(request)
+					if (requests.length === 1) {
+						markFirstTurnStarted()
+						await firstTurnGate
+					}
+					if (requests.length === 2) {
+						markSecondTurnStarted()
+						await secondTurnGate
+					}
+					return { content: 'ok', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
+				},
+			})
+
+			const session = await harness.createSession('test')
+			await session.sendMessage('Start')
+			await firstTurnStarted
+
+			const uploadId = await uploadText(session, 'logo.txt')
+			expect(await listedIds(session)).toEqual([uploadId])
+			await session.sendMessage('Use this logo')
+
+			// A reload now must not restore the file into the composer, nor may removing it there drop it from the sent message.
+			expect(await listedIds(session)).toEqual([])
+			const deleteResult = await deleteUpload(session, uploadId)
+			expect(deleteResult.ok).toBe(false)
+			if (!deleteResult.ok) expect(deleteResult.error.message).toContain('Cannot delete')
+
+			// The first turn commits while the message carrying the file still waits: the claim holds.
+			releaseFirstTurn()
+			await secondTurnStarted
+			expect(await listedIds(session)).toEqual([])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(false)
+
+			releaseSecondTurn()
+			await session.waitForIdle()
+			const answering = requests.at(-1)
+			const contents = answering?.messages.map((m) => typeof m.content === 'string' ? m.content : '') ?? []
+			expect(contents.some((content) => content.includes('Use this logo'))).toBe(true)
+			expect(contents.some((content) => content.includes('filename="logo.txt"'))).toBe(true)
+			const consumed = await waitForEvents(() => session.getEventsByType(uploadEvents, 'attachments_consumed'), 1)
+			expect(consumed.flatMap((event) => event.uploadIds.map(String))).toEqual([uploadId])
+			expect(await listedIds(session)).toEqual([])
+
+			await harness.shutdown()
+		})
+
+		it('an answer to an ask_user question claims the upload like a message', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withSequence([
+					{ toolCalls: [{ id: ToolCallId('tc1'), name: 'ask_user', input: { question: 'Which logo?', inputType: 'text' } }] },
+					{ content: 'Waiting for the answer', toolCalls: [] },
+					{ content: 'Got the logo', toolCalls: [] },
+				]),
+			})
+
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Change the logo')
+			const asked = z.object({ questionId: z.string() }).passthrough().parse(harness.notifications.getByType('user-chat', 'askUser')[0]?.payload)
+			const entryAgentId = session.getEntryAgentId()
+			if (!entryAgentId) throw new Error('Expected entry agent')
+			await pauseEntryAgent(session)
+
+			const uploadId = await uploadText(session, 'logo.txt')
+			await session.answerQuestion(entryAgentId, asked.questionId, 'This one')
+
+			expect(await listedIds(session)).toEqual([])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(false)
+
+			await harness.shutdown()
+		})
+
+		it('an upload that becomes ready after the message was sent stays listed and deletable', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			await pauseEntryAgent(session)
+			const sent = await uploadText(session, 'sent.txt')
+			await session.sendMessage('Use this file')
+			const later = await uploadText(session, 'later.txt')
+
+			expect(await listedIds(session)).toEqual([later])
+			expect((await deleteUpload(session, later)).ok).toBe(true)
+			expect((await deleteUpload(session, sent)).ok).toBe(false)
+
+			await harness.shutdown()
+		})
+
+		it('a host note that waits for the next turn does not claim the upload', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			await pauseEntryAgent(session)
+			const uploadId = await uploadText(session, 'draft.txt')
+			const noted = await session.callPluginMethod('user-chat.sendMessage', {
+				sessionId: String(session.sessionId),
+				content: 'Host note',
+				schedule: false,
+			})
+			expect(noted.ok).toBe(true)
+
+			expect(await listedIds(session)).toEqual([uploadId])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(true)
+
+			await harness.shutdown()
+		})
+
+		it('a message addressed to a sub-agent does not claim the upload', async () => {
+			const harness = new TestHarness({
+				presets: [createMultiAgentPreset([
+					{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] },
+				], { orchestratorSystem: 'Orchestrator agent.' })],
+				mockHandler: (request) => {
+					const startsWorker = request.systemPrompt.includes('Orchestrator')
+						&& request.messages.some((m) => typeof m.content === 'string' && m.content.includes('Start'))
+						&& !request.messages.some((m) => m.role === 'assistant')
+					return startsWorker
+						? {
+								content: null,
+								toolCalls: [{ id: ToolCallId('tc1'), name: 'start_worker', input: { message: 'Task' } }],
+								finishReason: 'stop',
+								metrics: MockLLMProvider.defaultMetrics(),
+							}
+						: { content: 'ok', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
+				},
+			})
+
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Start')
+			const workerId = [...session.state.agents.keys()].find((agentId) => agentId !== session.getEntryAgentId())
+			if (!workerId) throw new Error('Expected the worker')
+
+			const uploadId = await uploadText(session, 'logo.txt')
+			await session.sendMessageToAgent(workerId, 'Note for the worker')
+			await session.waitForIdle()
+
+			expect(await listedIds(session)).toEqual([uploadId])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(true)
+
+			await harness.shutdown()
+		})
+	})
+
+	// =========================================================================
 	// delete
 	// =========================================================================
 
