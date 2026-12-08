@@ -611,3 +611,61 @@ describe('an attachment removed while its upload POST is in flight', () => {
 		expect(deleted).toEqual([])
 	})
 })
+
+// `useChat` reloads the session after a reconnect; the user may remove or send an attachment meanwhile.
+describe('an attachment that leaves while a reload of the session runs', () => {
+	/** Loads the session; `meanwhile` runs after the server listed `upload-1` as ready, before the load reads the list. */
+	async function reloadWhile(meanwhile: () => Promise<void>): Promise<void> {
+		useSessionStore.setState({
+			sessionId: SessionId('session-1'),
+			entryAgentId: 'agent-1',
+			pendingQuestions: [],
+			pendingAttachments: new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'ready' }]]),
+		})
+		const listRequested = Promise.withResolvers<void>()
+		const listAnswered = Promise.withResolvers<void>()
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"sessions.get"')) {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
+			if (body.includes('"uploads.listPending"')) {
+				listRequested.resolve()
+				await listAnswered.promise
+				return Response.json({
+					ok: true,
+					value: { uploads: [{ uploadId: 'upload-1', status: 'ready', filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 }] },
+				})
+			}
+			if (body.includes('"uploads.delete"') || body.includes('"user-chat.sendMessage"')) return Response.json({ ok: true, value: {} })
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		try {
+			const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+			await listRequested.promise
+			await meanwhile()
+			listAnswered.resolve()
+			await load
+		} finally {
+			fetchSpy.mockRestore()
+			connectSpy.mockRestore()
+		}
+	}
+
+	it('keeps an attachment removed during the reload removed', async () => {
+		await reloadWhile(async () => useSessionStore.getState().removeAttachment('upload-1'))
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('does not restore an attachment a message sent during the reload delivered', async () => {
+		await reloadWhile(async () => {
+			await useSessionStore.getState().sendMessage('Put it in the footer')
+			expect(useSessionStore.getState().error).toBeNull()
+		})
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+})
