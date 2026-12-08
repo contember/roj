@@ -13,7 +13,7 @@ export function QuestionnairePanel({ questions }: QuestionnairePanelProps) {
 	const questionSubmitStatus = useSessionStore((s) => s.questionSubmitStatus)
 	const setDraftAnswer = useSessionStore((s) => s.setDraftAnswer)
 	const submitAllAnswers = useSessionStore((s) => s.submitAllAnswers)
-	const attachmentsInFlight = useSessionStore((s) => hasInFlightAttachments(s.pendingAttachments))
+	const attachmentsInFlight = useSessionStore(hasInFlightAttachments)
 
 	const answeredCount = useMemo(() => {
 		return questions.filter((q) => draftAnswers.has(q.questionId)).length

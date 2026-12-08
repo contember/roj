@@ -80,9 +80,17 @@ function withServerUploadStatus(
 	return updated
 }
 
-/** An attachment still on its way: the server delivers it with the message sent after it is ready, not with one sent before. */
-export function hasInFlightAttachments(attachments: ReadonlyMap<string, PendingAttachment>): boolean {
-	return [...attachments.values()].some((attachment) => attachment.status === 'uploading' || attachment.status === 'processing')
+/**
+ * Send and Submit wait for an attachment still on its way, which the server delivers with the message sent after it
+ * is ready, and for a removed upload the server has not released yet, which it would deliver with that message.
+ */
+export function hasInFlightAttachments(state: {
+	sessionId: SessionId | null
+	pendingAttachments: ReadonlyMap<string, PendingAttachment>
+	releasingUploads: ReadonlyMap<string, SessionId>
+}): boolean {
+	return [...state.pendingAttachments.values()].some((attachment) => attachment.status === 'uploading' || attachment.status === 'processing')
+		|| [...state.releasingUploads.values()].some((sessionId) => sessionId === state.sessionId)
 }
 
 export interface ServiceInfo {
@@ -119,6 +127,12 @@ interface SessionState {
 
 	// Pending attachments for next message
 	pendingAttachments: Map<string, PendingAttachment>
+
+	/**
+	 * Uploads removed from the composer that the server may still hold, by temp ID while the POST runs or by upload ID,
+	 * with their session. Kept across loads and clears: each entry leaves when its delete or POST answers.
+	 */
+	releasingUploads: Map<string, SessionId>
 
 	// Message context (invisible to user, visible to LLM)
 	messageContext: string | null
@@ -201,6 +215,21 @@ function withUnlistedAttachments(
 	return merged
 }
 
+function withoutRelease(key: string): void {
+	const releasing = new Map(useSessionStore.getState().releasingUploads)
+	if (releasing.delete(key)) useSessionStore.setState({ releasingUploads: releasing })
+}
+
+/** Deletes a removed upload on the server; Send waits for the answer, see `hasInFlightAttachments`. */
+function deleteRemovedUpload(releaseKey: string, sessionId: SessionId, uploadId: string): void {
+	api.call('uploads.delete', { sessionId, uploadId: UploadId(uploadId) })
+		.then((result) => unwrap(result))
+		.catch((error: unknown) => {
+			console.error('Failed to delete upload on server:', error)
+		})
+		.finally(() => withoutRelease(releaseKey))
+}
+
 /** Asks the registry, not the attachments: a load replaces them, the POST of the loaded session still answers. */
 function hasUploadInFlight(sessionId: SessionId | null): boolean {
 	return [...inFlightUploads.values()].some((upload) => upload.sessionId === sessionId)
@@ -222,6 +251,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	activeAgents: new Map(),
 	pendingMessages: new Map(),
 	pendingAttachments: new Map(),
+	releasingUploads: new Map(),
 	messageContext: null,
 	services: new Map(),
 	sessionState: {},
@@ -311,7 +341,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	sendMessage: async (content) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments, messageContext } = get()
 		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return
-		if (hasInFlightAttachments(pendingAttachments)) return
+		if (hasInFlightAttachments(get())) return
 		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		// Collect ready attachments for display
@@ -397,9 +427,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				earlyUploadStatuses.delete(result.uploadId)
 				markGone([result.uploadId])
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [result.uploadId]) })
-				api.call('uploads.delete', { sessionId, uploadId: UploadId(result.uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
-					console.error('Failed to delete upload on server:', error)
-				})
+				deleteRemovedUpload(tempId, sessionId, result.uploadId)
 				return
 			}
 			// The upload belongs to the session it was posted to; a reload of that session still wants the answer.
@@ -424,7 +452,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			set({ pendingAttachments: updatedAttachments })
 		} catch (error) {
 			console.error('Failed to upload file:', error)
-			if (!inFlightUploads.has(tempId)) return
+			if (!inFlightUploads.has(tempId)) {
+				withoutRelease(tempId)
+				return
+			}
 			if (get().sessionId !== sessionId) {
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [tempId]) })
 				return
@@ -446,29 +477,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	removeAttachment: (uploadId) => {
 		const { sessionId } = get()
 		const attachment = get().pendingAttachments.get(uploadId)
+		const posting = inFlightUploads.get(uploadId)
+		// The server may already hold it: an `uploading` one has no server ID yet, so `uploadFile` deletes it when its
+		// POST answers; `processing` and `ready` ones are deleted now.
+		const serverHolds = attachment?.status === 'ready' || attachment?.status === 'processing'
+		const releasingSessionId = posting?.sessionId ?? (serverHolds ? sessionId : null)
 
 		inFlightUploads.delete(uploadId)
 		markGone([uploadId])
-		// Remove from UI immediately
 		const newAttachments = new Map(get().pendingAttachments)
 		newAttachments.delete(uploadId)
-		set({ pendingAttachments: newAttachments })
+		set({
+			pendingAttachments: newAttachments,
+			...(releasingSessionId !== null ? { releasingUploads: new Map(get().releasingUploads).set(uploadId, releasingSessionId) } : {}),
+		})
 
-		// Delete on server (fire and forget - upload is already removed from UI).
-		// `processing` is also a server-known state worth deleting; an `uploading`
-		// one has no server ID yet, so `uploadFile` deletes it when its POST answers.
-		if (sessionId && attachment && (attachment.status === 'ready' || attachment.status === 'processing')) {
-			api.call('uploads.delete', { sessionId, uploadId: UploadId(uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
-				console.error('Failed to delete upload on server:', error)
-			})
-		}
+		if (serverHolds && sessionId) deleteRemovedUpload(uploadId, sessionId, uploadId)
 	},
 
 	answerQuestion: async (questionId, answer) => {
-		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments } = get()
+		const { sessionId, entryAgentId, pendingQuestions } = get()
 		const pendingQuestion = pendingQuestions.find((q) => q.questionId === questionId)
 		if (!sessionId || !entryAgentId || !pendingQuestion) return
-		if (hasInFlightAttachments(pendingAttachments)) return
+		if (hasInFlightAttachments(get())) return
 
 		// Set submitting status
 		const newStatus = new Map(get().questionSubmitStatus)
@@ -518,7 +549,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	submitAllAnswers: async () => {
 		const { sessionId, entryAgentId, pendingQuestions, draftAnswers, pendingAttachments } = get()
 		if (!sessionId || !entryAgentId) return
-		if (hasInFlightAttachments(pendingAttachments)) return
+		if (hasInFlightAttachments(get())) return
 		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		const toSubmit = pendingQuestions

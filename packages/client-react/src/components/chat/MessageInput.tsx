@@ -17,7 +17,7 @@ export function MessageInput({ disabled }: MessageInputProps) {
 
 	const attachments = Array.from(pendingAttachments.values())
 	const hasReadyAttachments = attachments.some((a) => a.status === 'ready')
-	const attachmentsInFlight = hasInFlightAttachments(pendingAttachments)
+	const attachmentsInFlight = useSessionStore(hasInFlightAttachments)
 
 	const canSubmit = !disabled && !attachmentsInFlight && (content.trim() || hasReadyAttachments)
 
