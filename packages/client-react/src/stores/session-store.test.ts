@@ -786,12 +786,21 @@ describe('Send after removing an upload the server may still hold', () => {
 		while (!condition()) await new Promise((resolve) => setTimeout(resolve, 0))
 	}
 
-	/** Answers the upload POST and `uploads.delete` only when the test says so; records the messages sent. */
-	function mockServer() {
+	type ServerUpload = { uploadId: string; status: 'processing' | 'ready' | 'failed' }
+
+	/**
+	 * Answers the upload POST, `uploads.delete` and a load's `uploads.listPending` only when the test says so; a list
+	 * asked for after a failed delete answers `listedAfterFailure`. Records the messages sent.
+	 */
+	function mockServer(listedAfterFailure: ServerUpload[] = []) {
 		const post = Promise.withResolvers<'upload-7' | 'network failure'>()
 		const deleteAnswer = Promise.withResolvers<'ok' | 'error'>()
+		const loadList = Promise.withResolvers<ServerUpload[]>()
+		const loadListRequested = Promise.withResolvers<void>()
+		let deleteFailed = false
 		const deleted: string[] = []
 		const sent: string[] = []
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			if (init?.body instanceof FormData) {
 				const answer = await post.promise
@@ -801,12 +810,25 @@ describe('Send after removing an upload the server may still hold', () => {
 			const request: { method?: string; input?: { uploadId?: string; content?: string } } = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
 			if (request.method === 'uploads.delete' && request.input?.uploadId !== undefined) {
 				deleted.push(request.input.uploadId)
-				if (await deleteAnswer.promise === 'error') return Response.json({ ok: false, error: { type: 'validation', message: 'Storage failure' } })
-				return Response.json({ ok: true, value: {} })
+				if (await deleteAnswer.promise === 'ok') return Response.json({ ok: true, value: {} })
+				deleteFailed = true
+				return Response.json({ ok: false, error: { type: 'validation', message: 'Storage failure' } })
 			}
 			if (request.method === 'user-chat.sendMessage' && request.input?.content !== undefined) {
 				sent.push(request.input.content)
 				return Response.json({ ok: true, value: {} })
+			}
+			if (request.method === 'sessions.get') {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (request.method === 'user-chat.getMessages') return Response.json({ ok: true, value: { messages: [] } })
+			if (request.method === 'uploads.listPending') {
+				let uploads = listedAfterFailure
+				if (!deleteFailed) {
+					loadListRequested.resolve()
+					uploads = await loadList.promise
+				}
+				return Response.json({ ok: true, value: { uploads: uploads.map((upload) => ({ ...upload, filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 })) } })
 			}
 			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		})
@@ -814,14 +836,19 @@ describe('Send after removing an upload the server may still hold', () => {
 		return {
 			post,
 			deleteAnswer,
+			loadList,
+			loadListRequested: loadListRequested.promise,
 			deleted,
 			sent,
 			restore() {
 				consoleSpy.mockRestore()
 				fetchSpy.mockRestore()
+				connectSpy.mockRestore()
 			},
 		}
 	}
+
+	const attachmentIds = () => [...useSessionStore.getState().pendingAttachments.keys()]
 
 	const inFlight = () => hasInFlightAttachments(useSessionStore.getState())
 
@@ -886,6 +913,67 @@ describe('Send after removing an upload the server may still hold', () => {
 
 			server.deleteAnswer.resolve(answer)
 			await until(() => !inFlight())
+			expect(attachmentIds()).toEqual([])
+		} finally {
+			server.restore()
+		}
+	})
+
+	it('shows the attachment again when the delete fails and the server still offers it', async () => {
+		startSession(new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'ready' }]]))
+		const server = mockServer([{ uploadId: 'upload-1', status: 'ready' }])
+		try {
+			useSessionStore.getState().removeAttachment('upload-1')
+			server.deleteAnswer.resolve('error')
+			await until(() => useSessionStore.getState().releasingUploads.size === 0)
+			// Send now goes out with the file, and the composer says so.
+			expect(useSessionStore.getState().pendingAttachments.get('upload-1')?.status).toBe('ready')
+			expect(inFlight()).toBe(false)
+		} finally {
+			server.restore()
+		}
+	})
+
+	it('shows the upload of a removed uploading attachment when its delete fails and the server still offers it', async () => {
+		startSession()
+		const server = mockServer([{ uploadId: 'upload-7', status: 'processing' }])
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+			const [tempId] = attachmentIds()
+			if (tempId === undefined) throw new Error('uploadFile added no attachment')
+			useSessionStore.getState().removeAttachment(tempId)
+			server.post.resolve('upload-7')
+			await upload
+			server.deleteAnswer.resolve('error')
+			await until(() => useSessionStore.getState().releasingUploads.size === 0)
+			expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
+		} finally {
+			server.restore()
+		}
+	})
+
+	// `useChat` reloads the session after a reconnect; the load's list may still name the upload being deleted.
+	it.each(['before', 'after'] as const)('does not restore it in a reload that took its list during the delete and ends %s it', async (loadEnds) => {
+		startSession(new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'processing' }]]))
+		const server = mockServer()
+		try {
+			useSessionStore.getState().removeAttachment('upload-1')
+			const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+			await server.loadListRequested
+			if (loadEnds === 'before') {
+				server.loadList.resolve([{ uploadId: 'upload-1', status: 'processing' }])
+				await load
+				expect(attachmentIds()).toEqual([])
+				server.deleteAnswer.resolve('ok')
+			} else {
+				server.deleteAnswer.resolve('ok')
+				await until(() => useSessionStore.getState().releasingUploads.size === 0)
+				server.loadList.resolve([{ uploadId: 'upload-1', status: 'processing' }])
+				await load
+			}
+			await until(() => !inFlight())
+			expect(useSessionStore.getState().status).toBe('active')
+			expect(attachmentIds()).toEqual([])
 		} finally {
 			server.restore()
 		}
