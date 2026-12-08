@@ -1403,13 +1403,15 @@ export const uploadsPlugin = definePlugin('uploads')
 				}
 			}
 
-			// Read after the meta.json reads, so a send that landed meanwhile is not offered again.
-			const uploadsState = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')
-			// Not consumed, but no longer offered as attachable: it would never reach the agent again.
-			const rejectedIds = new Set(uploadsState?.rejected.map((upload) => String(upload.uploadId)))
-			// Not consumed yet, but already sent: offering it again would let a client delete it from the queued input.
-			const queuedIds = new Set(uploadsState?.pending.filter((upload) => upload.queued).map((upload) => String(upload.uploadId)))
-			return Ok({ uploads: uploads.filter((upload) => !rejectedIds.has(upload.uploadId) && !queuedIds.has(upload.uploadId)) })
+			// Both states hide: the one before the meta.json reads covers a consumption whose usedInMessageId write came
+			// after its read; the one after covers a send that landed meanwhile.
+			const hiddenIds = new Set([ctx.pluginState, selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')].flatMap((state) => [
+				// Not consumed, but no longer offered as attachable: it would never reach the agent again.
+				...(state?.rejected ?? []),
+				// Not consumed yet, but already sent: offering it again would let a client delete it from the queued input.
+				...(state?.pending.filter((upload) => upload.queued) ?? []),
+			].map((upload) => String(upload.uploadId))))
+			return Ok({ uploads: uploads.filter((upload) => !hiddenIds.has(upload.uploadId)) })
 		},
 	})
 	.method('delete', {

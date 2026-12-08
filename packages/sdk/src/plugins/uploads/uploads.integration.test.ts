@@ -732,6 +732,8 @@ describe('uploads plugin', () => {
 		it('a message sent while the agent is mid-turn takes its upload out of listPending and delete until it is delivered', async () => {
 			const { promise: firstTurnStarted, resolve: markFirstTurnStarted } = Promise.withResolvers<void>()
 			const { promise: firstTurnGate, resolve: releaseFirstTurn } = Promise.withResolvers<void>()
+			const { promise: secondTurnStarted, resolve: markSecondTurnStarted } = Promise.withResolvers<void>()
+			const { promise: secondTurnGate, resolve: releaseSecondTurn } = Promise.withResolvers<void>()
 			const requests: InferenceRequest[] = []
 			const harness = new TestHarness({
 				presets: [createTestPreset()],
@@ -740,6 +742,10 @@ describe('uploads plugin', () => {
 					if (requests.length === 1) {
 						markFirstTurnStarted()
 						await firstTurnGate
+					}
+					if (requests.length === 2) {
+						markSecondTurnStarted()
+						await secondTurnGate
 					}
 					return { content: 'ok', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
 				},
@@ -759,7 +765,13 @@ describe('uploads plugin', () => {
 			expect(deleteResult.ok).toBe(false)
 			if (!deleteResult.ok) expect(deleteResult.error.message).toContain('Cannot delete')
 
+			// The first turn commits while the message carrying the file still waits: the claim holds.
 			releaseFirstTurn()
+			await secondTurnStarted
+			expect(await listedIds(session)).toEqual([])
+			expect((await deleteUpload(session, uploadId)).ok).toBe(false)
+
+			releaseSecondTurn()
 			await session.waitForIdle()
 			const answering = requests.at(-1)
 			const contents = answering?.messages.map((m) => typeof m.content === 'string' ? m.content : '') ?? []
