@@ -790,9 +790,10 @@ describe('Send after removing an upload the server may still hold', () => {
 
 	/**
 	 * Answers the upload POST, `uploads.delete` and a load's `uploads.listPending` only when the test says so; a list
-	 * asked for after a failed delete answers `listedAfterFailure`. Records the messages sent.
+	 * asked for after a failed delete answers `listedAfterFailure` once `recoveryList` resolves. Records the messages sent.
 	 */
-	function mockServer(listedAfterFailure: ServerUpload[] = []) {
+	function mockServer(listedAfterFailure: ServerUpload[] | 'list failure' = [], recoveryList: Promise<void> = Promise.resolve()) {
+		const recoveryListRequested = Promise.withResolvers<void>()
 		const post = Promise.withResolvers<'upload-7' | 'network failure'>()
 		const deleteAnswer = Promise.withResolvers<'ok' | 'error'>()
 		const loadList = Promise.withResolvers<ServerUpload[]>()
@@ -823,8 +824,13 @@ describe('Send after removing an upload the server may still hold', () => {
 			}
 			if (request.method === 'user-chat.getMessages') return Response.json({ ok: true, value: { messages: [] } })
 			if (request.method === 'uploads.listPending') {
-				let uploads = listedAfterFailure
-				if (!deleteFailed) {
+				let uploads: ServerUpload[]
+				if (deleteFailed) {
+					recoveryListRequested.resolve()
+					await recoveryList
+					if (listedAfterFailure === 'list failure') throw new TypeError('Failed to fetch')
+					uploads = listedAfterFailure
+				} else {
 					loadListRequested.resolve()
 					uploads = await loadList.promise
 				}
@@ -838,6 +844,7 @@ describe('Send after removing an upload the server may still hold', () => {
 			deleteAnswer,
 			loadList,
 			loadListRequested: loadListRequested.promise,
+			recoveryListRequested: recoveryListRequested.promise,
 			deleted,
 			sent,
 			restore() {
@@ -947,6 +954,39 @@ describe('Send after removing an upload the server may still hold', () => {
 			server.deleteAnswer.resolve('error')
 			await until(() => useSessionStore.getState().releasingUploads.size === 0)
 			expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('processing')
+		} finally {
+			server.restore()
+		}
+	})
+
+	it.each(['ready', 'processing'] as const)('shows a %s attachment again as last known when neither the delete nor the list answers', async (status) => {
+		startSession(new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status }]]))
+		const server = mockServer('list failure')
+		try {
+			useSessionStore.getState().removeAttachment('upload-1')
+			server.deleteAnswer.resolve('error')
+			await until(() => useSessionStore.getState().releasingUploads.size === 0)
+			// Never hidden while Send is enabled: it waits for a processing one and carries a ready one visibly.
+			expect(useSessionStore.getState().pendingAttachments.get('upload-1')?.status).toBe(status)
+			expect(inFlight()).toBe(status === 'processing')
+		} finally {
+			server.restore()
+		}
+	})
+
+	it('restores the status a notification brought while the delete failed, not the older one the list took', async () => {
+		startSession(new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'processing' }]]))
+		const recoveryList = Promise.withResolvers<void>()
+		const server = mockServer([{ uploadId: 'upload-1', status: 'processing' }], recoveryList.promise)
+		try {
+			useSessionStore.getState().removeAttachment('upload-1')
+			server.deleteAnswer.resolve('error')
+			await server.recoveryListRequested
+			useSessionStore.getState().handleServerMessage('uploadStatusChanged', { sessionId: 'session-1', uploadId: 'upload-1', status: 'ready' })
+			recoveryList.resolve()
+			await until(() => useSessionStore.getState().releasingUploads.size === 0)
+			expect(useSessionStore.getState().pendingAttachments.get('upload-1')?.status).toBe('ready')
+			expect(inFlight()).toBe(false)
 		} finally {
 			server.restore()
 		}
