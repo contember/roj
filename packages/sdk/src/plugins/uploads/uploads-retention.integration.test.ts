@@ -1080,6 +1080,63 @@ describe('uploads runtime retention', () => {
 		}
 	})
 
+	it('refuses to delete an upload consumed by a turn before its usedInMessageId write lands', async () => {
+		const basePath = `/tmp/roj-upload-consumed-delete-${crypto.randomUUID()}`
+		const dataFileStore = new SelectiveFailureStore(new SessionFileStore(basePath, undefined, false, createNodePlatform().fs, 'session'))
+		const harness = new TestHarness({
+			presets: [createTestPreset({ plugins: [uploadsPlugin.configure({ dataFileStore })] })],
+			llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+		})
+		const held = deferred()
+		const release = deferred()
+
+		try {
+			const session = await harness.createSession('test')
+			const upload = async (filename: string) => okValue(
+				await session.callPluginMethod('uploads.upload', {
+					sessionId: String(session.sessionId),
+					filename,
+					mimeType: 'text/plain',
+					size: 4,
+					fileBuffer: Buffer.from('data'),
+				}),
+				syncUploadSchema,
+			).uploadId
+			const first = await upload('first.txt')
+			const second = await upload('second.txt')
+			// markConsumed writes usedInMessageId one upload at a time; holding the first leaves the second consumed but unmarked.
+			dataFileStore.faults.beforeWrite = async (_path, content) => {
+				const meta = z.object({ uploadId: z.string(), usedInMessageId: z.string().optional() }).safeParse(JSON.parse(content.toString()))
+				if (!meta.success || meta.data.uploadId !== first || meta.data.usedInMessageId === undefined) return
+				held.resolve()
+				await release.promise
+			}
+
+			await session.sendMessage('Here are the files')
+			await held.promise
+			expect((await session.getEventsByType(uploadEvents, 'attachments_consumed')).flatMap((event) => event.uploadIds.map(String))).toEqual([first, second])
+			const secondMeta = dataFileStore.scoped(`sessions/${session.sessionId}/uploads/${second}`)
+			const beforeDelete = await secondMeta.read('meta.json')
+			if (!beforeDelete.ok) throw new Error(beforeDelete.error)
+			expect(usedMetadataSchema.parse(JSON.parse(beforeDelete.value)).usedInMessageId).toBeUndefined()
+
+			const deleted = await session.callPluginMethod('uploads.delete', { sessionId: String(session.sessionId), uploadId: second })
+			expect(deleted.ok).toBe(false)
+			if (!deleted.ok) expect(deleted.error.message).toContain('Cannot delete')
+
+			release.resolve()
+			await session.waitForIdle()
+			const afterTurn = await secondMeta.read('meta.json')
+			if (!afterTurn.ok) throw new Error(afterTurn.error)
+			expect(terminalMetadataSchema.parse(JSON.parse(afterTurn.value)).status).toBe('ready')
+			expect(usedMetadataSchema.parse(JSON.parse(afterTurn.value)).usedInMessageId).toBe('auto-dequeued')
+		} finally {
+			release.resolve()
+			await harness.shutdown()
+			await rm(basePath, { recursive: true, force: true })
+		}
+	})
+
 	it('recovers markUsed metadata when the consumption event append failed', async () => {
 		class FailOnceConsumptionEventStore extends MemoryEventStore {
 			failNextConsumption = false

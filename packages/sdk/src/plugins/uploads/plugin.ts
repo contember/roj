@@ -271,6 +271,16 @@ function recoveredArtifacts(artifacts: UploadArtifact[] | undefined): UploadArti
 		.map(({ path, mimeType, size, description }) => ({ path, mimeType, size, description }))
 }
 
+/**
+ * Sent per the log, whatever meta.json says: queued with a user input, or consumed before markConsumed wrote its
+ * usedInMessageId (or never will, after a crash). Only consumption and deletion drop a ready upload from `terminal`.
+ */
+function isSentPerLog(state: UploadsState, uploadId: string, meta: UploadMetadata): boolean {
+	if (state.pending.some((upload) => String(upload.uploadId) === uploadId && upload.queued)) return true
+	return meta.status === 'ready' && meta.terminalEventPersisted === true && state.terminal[uploadId] === undefined
+		&& state.processing[uploadId] === undefined
+}
+
 /** Adds blob refs to an upload's entry, keeping each once. */
 function withBlobRefs(blobRefs: Record<string, string[]>, uploadId: string, refs: readonly string[]): Record<string, string[]> {
 	if (refs.length === 0) return blobRefs
@@ -1438,9 +1448,8 @@ export const uploadsPlugin = definePlugin('uploads')
 								if (meta.sessionId !== input.sessionId) {
 									return Err(ValidationErrors.invalid('Upload does not belong to this session'))
 								}
-								const queued = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')?.pending
-									.some((upload) => String(upload.uploadId) === input.uploadId && upload.queued)
-								if (meta.usedInMessageId || queued) {
+								const uploads = selectPluginState<UploadsState>(ctx.getSessionState(), 'uploads')
+								if (meta.usedInMessageId || (uploads && isSentPerLog(uploads, input.uploadId, meta))) {
 									return Err(ValidationErrors.invalid('Cannot delete an upload that has been sent in a message'))
 								}
 								ctx.pluginContext.deletedUploads.add(input.uploadId)
