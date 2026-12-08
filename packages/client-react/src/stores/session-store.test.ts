@@ -750,6 +750,36 @@ describe('an attachment removed while its upload POST and a reload of the sessio
 	})
 })
 
+describe('attachments that went out with a single answer', () => {
+	function answerWithAttachment(answered: Promise<void>): Promise<void> {
+		sessionWithAttachment('ready', [question])
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (!body.includes('"user-chat.answerQuestion"')) return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+			await answered
+			return Response.json({ ok: true, value: {} })
+		})
+		return useSessionStore.getState().answerQuestion(question.questionId, 'This one').finally(() => fetchSpy.mockRestore())
+	}
+
+	it('clears them once the answer is accepted, as sendMessage does', async () => {
+		await answerWithAttachment(Promise.resolve())
+		expect(useSessionStore.getState().questionSubmitStatus.get(question.questionId)).toBe('success')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('keeps one added while the answer was on its way', async () => {
+		const answered = Promise.withResolvers<void>()
+		const answering = answerWithAttachment(answered.promise)
+		useSessionStore.setState({
+			pendingAttachments: new Map(useSessionStore.getState().pendingAttachments).set('upload-2', { uploadId: 'upload-2', filename: 'later.png', status: 'ready' }),
+		})
+		answered.resolve()
+		await answering
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual(['upload-2'])
+	})
+})
+
 // The server stores an upload before its POST answers; a message sent before the delete lands would deliver it.
 describe('Send after removing an upload the server may still hold', () => {
 	async function until(condition: () => boolean): Promise<void> {

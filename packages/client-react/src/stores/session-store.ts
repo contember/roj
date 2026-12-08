@@ -496,10 +496,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	},
 
 	answerQuestion: async (questionId, answer) => {
-		const { sessionId, entryAgentId, pendingQuestions } = get()
+		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments } = get()
 		const pendingQuestion = pendingQuestions.find((q) => q.questionId === questionId)
 		if (!sessionId || !entryAgentId || !pendingQuestion) return
 		if (hasInFlightAttachments(get())) return
+		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		// Set submitting status
 		const newStatus = new Map(get().questionSubmitStatus)
@@ -529,6 +530,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const newDrafts = new Map(get().draftAnswers)
 			newDrafts.delete(questionId)
 			set({ draftAnswers: newDrafts })
+
+			// The uploads plugin delivers the ready attachments with the answer, as with a message; one added since stays.
+			markGone(sentAttachmentIds)
+			set({ pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
 		} catch (error) {
 			console.error('Failed to answer question:', error)
 			const errorStatus = new Map(get().questionSubmitStatus)
