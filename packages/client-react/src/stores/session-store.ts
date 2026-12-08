@@ -161,8 +161,15 @@ type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: s
  */
 const earlyUploadStatuses = new Map<string, UploadStatusUpdate>()
 
-/** Upload POSTs not answered yet, by temp ID, with the session each was posted to. */
+/** Upload POSTs not answered yet, by temp ID, with the session each was posted to. Removing the attachment drops its entry. */
 const inFlightUploads = new Map<string, { sessionId: SessionId; filename: string }>()
+
+/** Uploads removed or delivered with a message since the latest load began; its `uploads.listPending` may predate that. */
+const goneSinceLoadStart = new Set<string>()
+
+function markGone(uploadIds: Iterable<string>): void {
+	for (const uploadId of uploadIds) goneSinceLoadStart.add(uploadId)
+}
 
 /**
  * A load's restored attachments plus what the server's list cannot show: uploads of the loaded session whose POST is
@@ -190,6 +197,7 @@ function withUnlistedAttachments(
 		// Processing only moves on to ready or failed, so a notification that came after the list is the newer status.
 		if (listed.status === 'processing' && attachment.status !== 'processing') merged.set(uploadId, attachment)
 	}
+	for (const uploadId of goneSinceLoadStart) merged.delete(uploadId)
 	return merged
 }
 
@@ -223,6 +231,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	loadSession: async (sessionId, projectId) => {
 		const thisGeneration = ++loadGeneration
 		earlyUploadStatuses.clear()
+		goneSinceLoadStart.clear()
 		const attachmentsAtLoadStart = get().pendingAttachments
 		set({ status: 'loading', error: null, sessionId, projectId })
 
@@ -350,6 +359,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			// Remove from pending on success, and the attachments that went out with the message
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
+			markGone(sentAttachmentIds)
 			set({ pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
 		} catch (error) {
 			console.error('Failed to send message:', error)
@@ -382,6 +392,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
+			if (!inFlightUploads.has(tempId)) {
+				// Removed while posting: the server stored it anyway, and would deliver it with the next message.
+				earlyUploadStatuses.delete(result.uploadId)
+				markGone([result.uploadId])
+				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [result.uploadId]) })
+				api.call('uploads.delete', { sessionId, uploadId: UploadId(result.uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
+					console.error('Failed to delete upload on server:', error)
+				})
+				return
+			}
 			// The upload belongs to the session it was posted to; a reload of that session still wants the answer.
 			if (get().sessionId !== sessionId) {
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [tempId]) })
@@ -404,6 +424,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			set({ pendingAttachments: updatedAttachments })
 		} catch (error) {
 			console.error('Failed to upload file:', error)
+			if (!inFlightUploads.has(tempId)) return
 			if (get().sessionId !== sessionId) {
 				set({ pendingAttachments: withoutAttachments(get().pendingAttachments, [tempId]) })
 				return
@@ -427,14 +448,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const attachment = get().pendingAttachments.get(uploadId)
 
 		inFlightUploads.delete(uploadId)
+		markGone([uploadId])
 		// Remove from UI immediately
 		const newAttachments = new Map(get().pendingAttachments)
 		newAttachments.delete(uploadId)
 		set({ pendingAttachments: newAttachments })
 
 		// Delete on server (fire and forget - upload is already removed from UI).
-		// `processing` is also a server-known state worth deleting; `uploading`
-		// hasn't reached the server yet so there's nothing to call.
+		// `processing` is also a server-known state worth deleting; an `uploading`
+		// one has no server ID yet, so `uploadFile` deletes it when its POST answers.
 		if (sessionId && attachment && (attachment.status === 'ready' || attachment.status === 'processing')) {
 			api.call('uploads.delete', { sessionId, uploadId: UploadId(uploadId) }).then(r => unwrap(r)).catch((error: unknown) => {
 				console.error('Failed to delete upload on server:', error)
@@ -558,6 +580,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		// Files staged before the answers went out (ask_user `allowAttachments` or the chat composer) were
 		// settled, so the uploads plugin delivers the ready ones with these answers; one added since stays.
+		markGone(sentAttachmentIds)
 		set({ pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
 	},
 

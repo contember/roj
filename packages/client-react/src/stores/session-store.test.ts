@@ -564,3 +564,187 @@ describe('a reload of the session while an upload POST is in flight', () => {
 		expect(attachments()).toEqual([{ filename: 'logo.png', status: 'processing' }])
 	})
 })
+
+// MessageInput offers the remove button in every status, `uploading` included.
+describe('an attachment removed while its upload POST is in flight', () => {
+	async function removeWhilePosting(answer: { uploadId: string } | 'network failure'): Promise<string[]> {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const postAnswered = Promise.withResolvers<void>()
+		const deleted: string[] = []
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				await postAnswered.promise
+				if (answer === 'network failure') throw new TypeError('Failed to fetch')
+				return Response.json({ uploadId: answer.uploadId, status: 'processing' }, { status: 202 })
+			}
+			const request: { method: string; input: { uploadId?: string } } = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
+			if (request.method === 'uploads.delete' && request.input.uploadId !== undefined) {
+				deleted.push(request.input.uploadId)
+				return Response.json({ ok: true, value: {} })
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+			const [tempId] = useSessionStore.getState().pendingAttachments.keys()
+			if (tempId === undefined) throw new Error('uploadFile added no attachment')
+			useSessionStore.getState().removeAttachment(tempId)
+			postAnswered.resolve()
+			await upload
+			return deleted
+		} finally {
+			consoleSpy.mockRestore()
+			fetchSpy.mockRestore()
+		}
+	}
+
+	it('keeps it removed and deletes the upload the server stored', async () => {
+		const deleted = await removeWhilePosting({ uploadId: 'upload-7' })
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+		expect(deleted).toEqual(['upload-7'])
+	})
+
+	it('keeps it removed when the POST fails', async () => {
+		const deleted = await removeWhilePosting('network failure')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+		expect(deleted).toEqual([])
+	})
+})
+
+// `useChat` reloads the session after a reconnect; the user may remove or send an attachment meanwhile.
+describe('an attachment that leaves while a reload of the session runs', () => {
+	/** Loads the session; `meanwhile` runs after the server listed `upload-1` as ready, before the load reads the list. */
+	async function reloadWhile(meanwhile: () => Promise<void>): Promise<void> {
+		useSessionStore.setState({
+			sessionId: SessionId('session-1'),
+			entryAgentId: 'agent-1',
+			pendingQuestions: [],
+			pendingAttachments: new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'ready' }]]),
+		})
+		const listRequested = Promise.withResolvers<void>()
+		const listAnswered = Promise.withResolvers<void>()
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = typeof init?.body === 'string' ? init.body : ''
+			if (body.includes('"sessions.get"')) {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (body.includes('"user-chat.getMessages"')) return Response.json({ ok: true, value: { messages: [] } })
+			if (body.includes('"uploads.listPending"')) {
+				listRequested.resolve()
+				await listAnswered.promise
+				return Response.json({
+					ok: true,
+					value: { uploads: [{ uploadId: 'upload-1', status: 'ready', filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 }] },
+				})
+			}
+			if (body.includes('"uploads.delete"') || body.includes('"user-chat.sendMessage"')) return Response.json({ ok: true, value: {} })
+			if (body.includes('"user-chat.answerQuestion"')) return Response.json({ results: [{ ok: true, value: {} }] })
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		try {
+			const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+			await listRequested.promise
+			await meanwhile()
+			listAnswered.resolve()
+			await load
+		} finally {
+			fetchSpy.mockRestore()
+			connectSpy.mockRestore()
+		}
+	}
+
+	it('keeps an attachment removed during the reload removed', async () => {
+		await reloadWhile(async () => useSessionStore.getState().removeAttachment('upload-1'))
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('does not restore an attachment a message sent during the reload delivered', async () => {
+		await reloadWhile(async () => {
+			await useSessionStore.getState().sendMessage('Put it in the footer')
+			expect(useSessionStore.getState().error).toBeNull()
+		})
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+
+	it('does not restore an attachment that ask_user answers submitted during the reload delivered', async () => {
+		await reloadWhile(async () => {
+			useSessionStore.setState({ pendingQuestions: [question], draftAnswers: new Map([[question.questionId, 'This one']]) })
+			await useSessionStore.getState().submitAllAnswers()
+			expect(useSessionStore.getState().questionSubmitStatus.get(question.questionId)).toBe('success')
+		})
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+	})
+})
+
+// The server stores the upload before its POST answers, so a reload may list it under its server ID.
+describe('an attachment removed while its upload POST and a reload of the session run', () => {
+	async function removeWhilePostingAndReloading(postAnswers: 'before the load ends' | 'after the load ends'): Promise<string[]> {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), entryAgentId: 'agent-1', pendingQuestions: [], pendingAttachments: new Map() })
+		const postAnswered = Promise.withResolvers<void>()
+		const listRequested = Promise.withResolvers<void>()
+		const listAnswered = Promise.withResolvers<void>()
+		const deleted: string[] = []
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockResolvedValue()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				await postAnswered.promise
+				return Response.json({ uploadId: 'upload-7', status: 'processing' }, { status: 202 })
+			}
+			const request: { method?: string; input?: { uploadId?: string } } = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
+			if (request.method === 'sessions.get') {
+				return Response.json({ ok: true, value: { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 } })
+			}
+			if (request.method === 'user-chat.getMessages') return Response.json({ ok: true, value: { messages: [] } })
+			if (request.method === 'uploads.listPending') {
+				listRequested.resolve()
+				await listAnswered.promise
+				return Response.json({
+					ok: true,
+					value: { uploads: [{ uploadId: 'upload-7', status: 'processing', filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 }] },
+				})
+			}
+			if (request.method === 'uploads.delete' && request.input?.uploadId !== undefined) {
+				deleted.push(request.input.uploadId)
+				return Response.json({ ok: true, value: {} })
+			}
+			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+		})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }))
+			const [tempId] = useSessionStore.getState().pendingAttachments.keys()
+			if (tempId === undefined) throw new Error('uploadFile added no attachment')
+			useSessionStore.getState().removeAttachment(tempId)
+			const load = useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+			await listRequested.promise
+			if (postAnswers === 'before the load ends') {
+				postAnswered.resolve()
+				await upload
+				listAnswered.resolve()
+				await load
+			} else {
+				listAnswered.resolve()
+				await load
+				// The listed upload is back until the POST answer names it as the removed one.
+				expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual(['upload-7'])
+				postAnswered.resolve()
+				await upload
+			}
+			return deleted
+		} finally {
+			fetchSpy.mockRestore()
+			connectSpy.mockRestore()
+		}
+	}
+
+	it.each(['before the load ends', 'after the load ends'] as const)('keeps it removed when the POST answers %s', async (postAnswers) => {
+		const deleted = await removeWhilePostingAndReloading(postAnswers)
+		expect(useSessionStore.getState().status).toBe('active')
+		expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual([])
+		expect(deleted).toEqual(['upload-7'])
+	})
+})
