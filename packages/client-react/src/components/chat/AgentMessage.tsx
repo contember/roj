@@ -27,6 +27,7 @@ if (purify.isSupported) {
 		if (node.nodeName !== 'INPUT') return
 		node.setAttribute('type', 'checkbox')
 		node.setAttribute('disabled', '')
+		node.removeAttribute('src')
 	})
 }
 
