@@ -1,4 +1,5 @@
 import type { AgentChatMessage } from '@roj-ai/shared'
+import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { useMemo } from 'react'
 
@@ -6,12 +7,19 @@ const marked = new Marked({
 	breaks: true,
 })
 
+// Message content comes from the model or the user, so the HTML marked emits is untrusted.
+// Without a DOM (server rendering) DOMPurify returns its input unchanged, so there the message renders as plain text.
+function renderMarkdown(content: string): string | null {
+	if (!DOMPurify.isSupported) return null
+	return DOMPurify.sanitize(marked.parse(content, { async: false }))
+}
+
 interface AgentMessageProps {
 	message: AgentChatMessage
 }
 
 export function AgentMessage({ message }: AgentMessageProps) {
-	const html = useMemo(() => marked.parse(message.content, { async: false }), [message.content])
+	const html = useMemo(() => renderMarkdown(message.content), [message.content])
 
 	return (
 		<div className="flex gap-3 pr-10">
@@ -21,11 +29,15 @@ export function AgentMessage({ message }: AgentMessageProps) {
 				</svg>
 			</div>
 			<div className="min-w-0 flex-1">
-				<div
-					className="prose-agent text-sm text-foreground/85"
-					// biome-ignore lint/security/noDangerouslySetInnerHtml: markdown rendering
-					dangerouslySetInnerHTML={{ __html: html }}
-				/>
+				{html === null
+					? <div className="prose-agent text-sm text-foreground/85 whitespace-pre-wrap">{message.content}</div>
+					: (
+						<div
+							className="prose-agent text-sm text-foreground/85"
+							// biome-ignore lint/security/noDangerouslySetInnerHtml: markdown output sanitized by DOMPurify
+							dangerouslySetInnerHTML={{ __html: html }}
+						/>
+					)}
 				<p className="text-[10px] text-muted-foreground/40 mt-2">
 					{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
 				</p>

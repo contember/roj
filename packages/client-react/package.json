@@ -47,12 +47,15 @@
 		"@roj-ai/client": "workspace:*",
 		"@roj-ai/shared": "workspace:*",
 		"@roj-ai/transport": "workspace:*",
+		"dompurify": "^3.5.1",
 		"marked": "^17.0.1",
 		"zustand": "5.0.11"
 	},
 	"devDependencies": {
+		"@types/jsdom": "^27.0.0",
 		"@types/react": "19.2.14",
 		"@types/react-dom": "19.2.3",
+		"jsdom": "^27.4.0",
 		"react": "19.2.4",
 		"react-dom": "19.2.4",
 		"typescript": "5.9.3"
