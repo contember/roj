@@ -1,4 +1,5 @@
 import type { AgentChatMessage } from '@roj-ai/shared'
+import DOMPurify, { type Config } from 'dompurify'
 import { Marked } from 'marked'
 import { useMemo } from 'react'
 
@@ -6,12 +7,43 @@ const marked = new Marked({
 	breaks: true,
 })
 
+// Only what marked emits for markdown: raw HTML in a message cannot add styles, classes, forms or embeds to the host page.
+const SANITIZE_CONFIG: Config = {
+	ALLOWED_TAGS: [
+		'a', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'img', 'input',
+		'li', 'ol', 'p', 'pre', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul',
+	],
+	ALLOWED_ATTR: ['align', 'alt', 'checked', 'disabled', 'href', 'src', 'start', 'title', 'type'],
+	ALLOW_ARIA_ATTR: false,
+	ALLOW_DATA_ATTR: false,
+}
+
+// A private instance, so the hook below does not change the host app's DOMPurify.
+const purify = DOMPurify()
+// Without a DOM the instance has no hook API (and sanitizes nothing; see renderMarkdown).
+if (purify.isSupported) {
+	// marked emits <input> only for task-list checkboxes; any other input (a password field) becomes one too.
+	purify.addHook('afterSanitizeAttributes', (node) => {
+		if (node.nodeName !== 'INPUT') return
+		node.setAttribute('type', 'checkbox')
+		node.setAttribute('disabled', '')
+		node.removeAttribute('src')
+	})
+}
+
+// Message content comes from the model or the user, so the HTML marked emits is untrusted.
+// Without a DOM (server rendering) DOMPurify returns its input unchanged, so there the message renders as plain text.
+function renderMarkdown(content: string): string | null {
+	if (!purify.isSupported) return null
+	return purify.sanitize(marked.parse(content, { async: false }), SANITIZE_CONFIG)
+}
+
 interface AgentMessageProps {
 	message: AgentChatMessage
 }
 
 export function AgentMessage({ message }: AgentMessageProps) {
-	const html = useMemo(() => marked.parse(message.content, { async: false }), [message.content])
+	const html = useMemo(() => renderMarkdown(message.content), [message.content])
 
 	return (
 		<div className="flex gap-3 pr-10">
@@ -21,11 +53,15 @@ export function AgentMessage({ message }: AgentMessageProps) {
 				</svg>
 			</div>
 			<div className="min-w-0 flex-1">
-				<div
-					className="prose-agent text-sm text-foreground/85"
-					// biome-ignore lint/security/noDangerouslySetInnerHtml: markdown rendering
-					dangerouslySetInnerHTML={{ __html: html }}
-				/>
+				{html === null
+					? <div className="prose-agent text-sm text-foreground/85 whitespace-pre-wrap">{message.content}</div>
+					: (
+						<div
+							className="prose-agent text-sm text-foreground/85"
+							// biome-ignore lint/security/noDangerouslySetInnerHtml: markdown output sanitized by DOMPurify
+							dangerouslySetInnerHTML={{ __html: html }}
+						/>
+					)}
 				<p className="text-[10px] text-muted-foreground/40 mt-2">
 					{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
 				</p>
