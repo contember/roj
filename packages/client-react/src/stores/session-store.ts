@@ -150,7 +150,7 @@ interface SessionState {
 	// Actions
 	loadSession: (sessionId: SessionId, projectId: string) => Promise<void>
 	sendMessage: (content: string) => Promise<void>
-	uploadFile: (file: File) => Promise<void>
+	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
 	setDraftAnswer: (questionId: string, answer: unknown) => void
@@ -166,6 +166,16 @@ interface SessionState {
 }
 
 let loadGeneration = 0
+
+/**
+ * The IDs `uploadFile` gives an upload, so a caller can track its own uploads in `pendingAttachments`: the temp ID
+ * synchronously, before the first `await`; the server's ID when the POST answers, before the attachment is re-keyed
+ * to it, and only while the attachment is still offered in the session it was posted to.
+ */
+export interface UploadFileCallbacks {
+	onTemporaryId?: (temporaryId: string) => void
+	onServerId?: (temporaryId: string, serverId: string) => void
+}
 
 type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: string }
 
@@ -447,7 +457,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		}
 	},
 
-	uploadFile: async (file) => {
+	uploadFile: async (file, callbacks) => {
 		const { sessionId } = get()
 		if (!sessionId) return
 
@@ -462,6 +472,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		})
 		set({ pendingAttachments: newAttachments })
 		inFlightUploads.set(tempId, { sessionId, filename: file.name })
+		callbacks?.onTemporaryId?.(tempId)
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
@@ -503,6 +514,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				status: known?.status ?? 'processing',
 				error: known?.error,
 			})
+			callbacks?.onServerId?.(tempId, result.uploadId)
 			set({ pendingAttachments: updatedAttachments })
 		} catch (error) {
 			console.error('Failed to upload file:', error)

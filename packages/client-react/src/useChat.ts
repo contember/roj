@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { configureApiBaseUrl, configureAuthToken } from '@roj-ai/client'
 import { buildApiBaseUrl, buildWsUrl } from '@roj-ai/client/platform'
 import { useConnectionStore, configureConnectionUrl } from './stores/connection-store.js'
-import { useSessionStore, type ServiceInfo } from './stores/session-store.js'
+import { useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
 
 /**
  * Auth token for a roj instance. Pass a plain string for a static (non-refreshing)
@@ -77,7 +77,7 @@ export interface ChatState {
 
 	// Actions
 	sendMessage: (content: string) => Promise<void>
-	uploadFile: (file: File) => Promise<void>
+	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
 	setDraftAnswer: (questionId: string, answer: unknown) => void
