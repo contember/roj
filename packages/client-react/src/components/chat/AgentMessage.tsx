@@ -1,19 +1,37 @@
 import type { AgentChatMessage } from '@roj-ai/shared'
 import DOMPurify, { type Config } from 'dompurify'
-import { Marked } from 'marked'
+import { Marked, type Token } from 'marked'
 import { useMemo } from 'react'
 
 const marked = new Marked({
 	breaks: true,
+	renderer: {
+		// An image would load from a host the model picked (a tracking pixel from an injected document), so it renders as a link the user may open.
+		image({ href, title, text, tokens, raw }) {
+			const label: Token[] = text.trim() === '' ? [{ type: 'text', raw: href, text: href }] : tokens
+			return this.link({ type: 'link', raw, href, title, text: text || href, tokens: label })
+		},
+		// Inside a link an image keeps only its alt text, so the link keeps its own target instead of nesting a link to the image.
+		link(token) {
+			const children = token.tokens.flatMap((child): Token[] => {
+				if (child.type !== 'image') return [child]
+				return child.text.trim() === '' ? [] : [{ type: 'text', raw: child.raw, text: child.text, tokens: child.tokens }]
+			})
+			token.tokens = children.length > 0 ? children : [{ type: 'text', raw: token.href, text: token.href }]
+			// false hands the token, now without images, to marked's own link renderer.
+			return false
+		},
+	},
 })
 
-// Only what marked emits for markdown: raw HTML in a message cannot add styles, classes, forms or embeds to the host page.
+// Only what marked emits for markdown: raw HTML in a message cannot add styles, classes, forms, embeds or images to the host page.
 const SANITIZE_CONFIG: Config = {
 	ALLOWED_TAGS: [
-		'a', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'img', 'input',
+		'a', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'input',
 		'li', 'ol', 'p', 'pre', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul',
 	],
-	ALLOWED_ATTR: ['align', 'alt', 'checked', 'disabled', 'href', 'src', 'start', 'title', 'type'],
+	// No src: nothing in a message loads a resource without a click.
+	ALLOWED_ATTR: ['align', 'checked', 'disabled', 'href', 'start', 'title', 'type'],
 	ALLOW_ARIA_ATTR: false,
 	ALLOW_DATA_ATTR: false,
 }
@@ -27,7 +45,6 @@ if (purify.isSupported) {
 		if (node.nodeName !== 'INPUT') return
 		node.setAttribute('type', 'checkbox')
 		node.setAttribute('disabled', '')
-		node.removeAttribute('src')
 	})
 }
 
