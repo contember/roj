@@ -613,6 +613,142 @@ describe('an attachment removed while its upload POST is in flight', () => {
 	})
 })
 
+// A caller that tracks its own uploads (e.g. a question's upload box) needs both IDs an upload goes by.
+describe('the IDs uploadFile reports', () => {
+	function postAnsweringWith(uploadId: string | 'network failure'): { answer: () => void; restore: () => void } {
+		const postAnswered = Promise.withResolvers<void>()
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (init?.body instanceof FormData) {
+				await postAnswered.promise
+				if (uploadId === 'network failure') throw new TypeError('Failed to fetch')
+				return Response.json({ uploadId, status: 'processing' }, { status: 202 })
+			}
+			return Response.json({ ok: true, value: {} })
+		})
+		return { answer: () => postAnswered.resolve(), restore: () => fetchSpy.mockRestore() }
+	}
+
+	it('reports the temp ID at once and the server ID before the attachment is keyed by it', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('upload-7')
+		const reported: string[] = []
+		let keysWhenServerIdReported: string[] = []
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onTemporaryId: (temporaryId) => reported.push(temporaryId),
+				onServerId: (temporaryId, serverId) => {
+					reported.push(`${temporaryId} -> ${serverId}`)
+					keysWhenServerIdReported = [...useSessionStore.getState().pendingAttachments.keys()]
+				},
+			})
+			const [tempId] = useSessionStore.getState().pendingAttachments.keys()
+			expect(reported).toEqual([tempId])
+			post.answer()
+			await upload
+			expect(reported).toEqual([tempId, `${tempId} -> upload-7`])
+			expect(keysWhenServerIdReported).toEqual([tempId])
+			expect([...useSessionStore.getState().pendingAttachments.keys()]).toEqual(['upload-7'])
+		} finally {
+			post.restore()
+		}
+	})
+
+	it('keeps a ready status that arrived before the POST answered', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('upload-7')
+		const serverIds: string[] = []
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onServerId: (_temporaryId, serverId) => serverIds.push(serverId),
+			})
+			useSessionStore.getState().handleServerMessage('uploadStatusChanged', { sessionId: 'session-1', uploadId: 'upload-7', status: 'ready' })
+			post.answer()
+			await upload
+			expect(serverIds).toEqual(['upload-7'])
+			expect(useSessionStore.getState().pendingAttachments.get('upload-7')?.status).toBe('ready')
+		} finally {
+			post.restore()
+		}
+	})
+
+	it('reports no server ID for an upload removed while posting, nor for one posted to another session', async () => {
+		const reported: string[] = []
+		const callbacks = { onServerId: (_temporaryId: string, serverId: string) => reported.push(serverId) }
+
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const removed = postAnsweringWith('upload-7')
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				...callbacks,
+				onTemporaryId: (temporaryId) => useSessionStore.getState().removeAttachment(temporaryId),
+			})
+			removed.answer()
+			await upload
+		} finally {
+			removed.restore()
+		}
+		expect(useSessionStore.getState().pendingAttachments.size).toBe(0)
+
+		const switched = postAnsweringWith('upload-8')
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), callbacks)
+			useSessionStore.setState({ sessionId: SessionId('session-2'), pendingAttachments: new Map() })
+			switched.answer()
+			await upload
+		} finally {
+			switched.restore()
+		}
+		expect(reported).toEqual([])
+		expect(useSessionStore.getState().pendingAttachments.size).toBe(0)
+	})
+
+	it('reports no server ID for a failed POST and keeps the failure under the temp ID', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('network failure')
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		const serverIds: string[] = []
+		let tempId = ''
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onTemporaryId: (temporaryId) => (tempId = temporaryId),
+				onServerId: (_temporaryId, serverId) => serverIds.push(serverId),
+			})
+			post.answer()
+			await upload
+		} finally {
+			post.restore()
+			consoleSpy.mockRestore()
+		}
+		expect(serverIds).toEqual([])
+		expect(useSessionStore.getState().pendingAttachments.get(tempId)).toMatchObject({ status: 'failed', error: 'Failed to fetch' })
+	})
+
+	it('settles the upload even when a callback throws', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('upload-7')
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onTemporaryId: () => {
+					throw new Error('caller bug')
+				},
+				onServerId: () => {
+					throw new Error('caller bug')
+				},
+			})
+			post.answer()
+			await upload
+		} finally {
+			post.restore()
+			consoleSpy.mockRestore()
+		}
+		expect([...useSessionStore.getState().pendingAttachments.values()]).toEqual([
+			{ uploadId: 'upload-7', filename: 'logo.png', status: 'processing', error: undefined },
+		])
+		expect(hasInFlightAttachments(useSessionStore.getState())).toBe(true)
+	})
+})
+
 // `useChat` reloads the session after a reconnect; the user may remove or send an attachment meanwhile.
 describe('an attachment that leaves while a reload of the session runs', () => {
 	/** Loads the session; `meanwhile` runs after the server listed `upload-1` as ready, before the load reads the list. */
