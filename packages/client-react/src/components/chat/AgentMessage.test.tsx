@@ -97,6 +97,10 @@ describe('AgentMessage', () => {
 				'<svg><image href="https://evil.example/svg.png"/></svg> <table background="https://evil.example/bg.png"><tr><td>cell</td></tr></table>',
 				'',
 				'<object data="https://evil.example/o.swf"></object> <p style="background:url(https://evil.example/css.png)">styled</p>',
+				'',
+				'<p href="https://evil.example/p">p with href</p>',
+				'',
+				'[call](tel:+100) [chat](xmpp:a@evil.example) [mail](mailto:a@example.com)',
 			].join('\n'),
 		)
 
@@ -112,6 +116,12 @@ describe('AgentMessage', () => {
 			]),
 		)
 		expect(container.textContent).toContain('cell')
+		expect(Array.from(container.querySelectorAll('[href]')).filter((element) => element.tagName !== 'A').map((element) => element.outerHTML)).toEqual([])
+		expect(Array.from(container.querySelectorAll('a')).filter((anchor) => ['call', 'chat', 'mail'].includes(anchor.textContent ?? '')).map((anchor) => anchor.getAttribute('href'))).toEqual([
+			null,
+			null,
+			'mailto:a@example.com',
+		])
 	})
 
 	it('does not let raw HTML in markdown put script into the DOM', () => {

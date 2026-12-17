@@ -32,6 +32,8 @@ const SANITIZE_CONFIG: Config = {
 	],
 	// No src: nothing in a message loads a resource without a click.
 	ALLOWED_ATTR: ['align', 'checked', 'disabled', 'href', 'start', 'title', 'type'],
+	// Web links, mail and relative URLs; DOMPurify's default also lets through tel:, sms:, xmpp: and other app handlers.
+	ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 	ALLOW_ARIA_ATTR: false,
 	ALLOW_DATA_ATTR: false,
 }
@@ -45,6 +47,10 @@ if (purify.isSupported) {
 		if (node.nodeName !== 'INPUT') return
 		node.setAttribute('type', 'checkbox')
 		node.setAttribute('disabled', '')
+	})
+	// marked puts href only on links.
+	purify.addHook('uponSanitizeAttribute', (node, data) => {
+		if (data.attrName === 'href' && node.nodeName !== 'A') data.keepAttr = false
 	})
 }
 
