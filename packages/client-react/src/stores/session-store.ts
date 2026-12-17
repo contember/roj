@@ -170,11 +170,21 @@ let loadGeneration = 0
 /**
  * The IDs `uploadFile` gives an upload, so a caller can track its own uploads in `pendingAttachments`: the temp ID
  * synchronously, before the first `await`; the server's ID when the POST answers, before the attachment is re-keyed
- * to it, and only while the attachment is still offered in the session it was posted to.
+ * to it, and only while the attachment is still offered in the session it was posted to. An attachment can leave
+ * without a callback (removal elsewhere, a send, a session switch), so filter tracked IDs by `pendingAttachments`.
  */
 export interface UploadFileCallbacks {
 	onTemporaryId?: (temporaryId: string) => void
 	onServerId?: (temporaryId: string, serverId: string) => void
+}
+
+/** Runs a caller's callback so that its exception cannot derail the upload's own bookkeeping. */
+function notifyCaller(callback: () => void): void {
+	try {
+		callback()
+	} catch (error) {
+		console.error('An uploadFile callback threw:', error)
+	}
 }
 
 type UploadStatusUpdate = { status: 'processing' | 'ready' | 'failed'; error?: string }
@@ -472,7 +482,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		})
 		set({ pendingAttachments: newAttachments })
 		inFlightUploads.set(tempId, { sessionId, filename: file.name })
-		callbacks?.onTemporaryId?.(tempId)
+		const { onTemporaryId, onServerId } = callbacks ?? {}
+		if (onTemporaryId) notifyCaller(() => onTemporaryId(tempId))
 
 		try {
 			const result = await api.uploadFileAsync(sessionId, file)
@@ -514,7 +525,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				status: known?.status ?? 'processing',
 				error: known?.error,
 			})
-			callbacks?.onServerId?.(tempId, result.uploadId)
+			if (onServerId) notifyCaller(() => onServerId(tempId, result.uploadId))
 			set({ pendingAttachments: updatedAttachments })
 		} catch (error) {
 			console.error('Failed to upload file:', error)

@@ -615,11 +615,12 @@ describe('an attachment removed while its upload POST is in flight', () => {
 
 // A caller that tracks its own uploads (e.g. a question's upload box) needs both IDs an upload goes by.
 describe('the IDs uploadFile reports', () => {
-	function postAnsweringWith(uploadId: string): { answer: () => void; restore: () => void } {
+	function postAnsweringWith(uploadId: string | 'network failure'): { answer: () => void; restore: () => void } {
 		const postAnswered = Promise.withResolvers<void>()
 		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 			if (init?.body instanceof FormData) {
 				await postAnswered.promise
+				if (uploadId === 'network failure') throw new TypeError('Failed to fetch')
 				return Response.json({ uploadId, status: 'processing' }, { status: 202 })
 			}
 			return Response.json({ ok: true, value: {} })
@@ -673,7 +674,6 @@ describe('the IDs uploadFile reports', () => {
 	it('reports no server ID for an upload removed while posting, nor for one posted to another session', async () => {
 		const reported: string[] = []
 		const callbacks = { onServerId: (_temporaryId: string, serverId: string) => reported.push(serverId) }
-		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
 
 		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
 		const removed = postAnsweringWith('upload-7')
@@ -697,10 +697,55 @@ describe('the IDs uploadFile reports', () => {
 			await upload
 		} finally {
 			switched.restore()
-			consoleSpy.mockRestore()
 		}
 		expect(reported).toEqual([])
 		expect(useSessionStore.getState().pendingAttachments.size).toBe(0)
+	})
+
+	it('reports no server ID for a failed POST and keeps the failure under the temp ID', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('network failure')
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		const serverIds: string[] = []
+		let tempId = ''
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onTemporaryId: (temporaryId) => (tempId = temporaryId),
+				onServerId: (_temporaryId, serverId) => serverIds.push(serverId),
+			})
+			post.answer()
+			await upload
+		} finally {
+			post.restore()
+			consoleSpy.mockRestore()
+		}
+		expect(serverIds).toEqual([])
+		expect(useSessionStore.getState().pendingAttachments.get(tempId)).toMatchObject({ status: 'failed', error: 'Failed to fetch' })
+	})
+
+	it('settles the upload even when a callback throws', async () => {
+		useSessionStore.setState({ sessionId: SessionId('session-1'), pendingAttachments: new Map() })
+		const post = postAnsweringWith('upload-7')
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const upload = useSessionStore.getState().uploadFile(new File(['png'], 'logo.png', { type: 'image/png' }), {
+				onTemporaryId: () => {
+					throw new Error('caller bug')
+				},
+				onServerId: () => {
+					throw new Error('caller bug')
+				},
+			})
+			post.answer()
+			await upload
+		} finally {
+			post.restore()
+			consoleSpy.mockRestore()
+		}
+		expect([...useSessionStore.getState().pendingAttachments.values()]).toEqual([
+			{ uploadId: 'upload-7', filename: 'logo.png', status: 'processing', error: undefined },
+		])
+		expect(hasInFlightAttachments(useSessionStore.getState())).toBe(true)
 	})
 })
 
