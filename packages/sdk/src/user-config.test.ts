@@ -3,7 +3,7 @@ import type { Preset } from '~/core/preset/index.js'
 import { filesystemPlugin } from '~/plugins/filesystem/index.js'
 import { shellPlugin } from '~/plugins/shell/index.js'
 import { createTestPreset } from '~/testing/preset-helpers.js'
-import { applySandboxSettings, describeSandboxPosture, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, parseUploadSettings, type RojConfig } from './user-config.js'
 
 const bind = { path: '/opt/tools', mode: 'ro' as const }
 const presetBind = { path: '/srv/preset', mode: 'rw' as const }
@@ -120,5 +120,30 @@ describe('describeSandboxPosture', () => {
 	it('names both sides when presets disagree', () => {
 		const presets = [preset('a', { sandboxed: true }), preset('b', { sandboxed: false })]
 		expect(describeSandboxPosture(presets)).toBe('on for a; off for b')
+	})
+})
+
+describe('parseUploadSettings', () => {
+	it('reads the limits of a config file', () => {
+		expect(parseUploadSettings({ maxFileSize: 1024, processingTimeoutMs: 600_000, archiveLimits: { maxEntries: 50 } }, 'roj.config.ts')).toEqual({
+			maxFileSize: 1024,
+			processingTimeoutMs: 600_000,
+			archiveLimits: { maxEntries: 50, maxTotalUncompressedSize: undefined },
+		})
+		expect(parseUploadSettings(undefined, 'roj.config.ts')).toBeUndefined()
+	})
+
+	it('refuses a value that is not a number', () => {
+		expect(() => parseUploadSettings('100MB', 'roj.config.ts')).toThrow("'uploads' must be an object")
+		expect(() => parseUploadSettings({ maxFileSize: '100MB' }, 'roj.config.ts')).toThrow("'uploads.maxFileSize' must be a number")
+		expect(() => parseUploadSettings({ processingTimeoutMs: '10m' }, 'roj.config.ts')).toThrow("'uploads.processingTimeoutMs' must be a number")
+		expect(() => parseUploadSettings([], 'roj.config.ts')).toThrow("'uploads' must be an object")
+		expect(() => parseUploadSettings({ maxFileSizeBytes: 1024 }, 'roj.config.ts')).toThrow("'uploads' has unknown keys maxFileSizeBytes")
+		expect(() => parseUploadSettings({ archiveLimits: { maxFiles: 5 } }, 'roj.config.ts')).toThrow(
+			"'uploads.archiveLimits' has unknown keys maxFiles",
+		)
+		expect(() => parseUploadSettings({ archiveLimits: { maxEntries: '5' } }, 'roj.config.ts')).toThrow(
+			"'uploads.archiveLimits.maxEntries' must be a number",
+		)
 	})
 })

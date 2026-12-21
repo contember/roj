@@ -7,6 +7,7 @@ import type { MockInferenceHandler } from './core/llm/mock.js'
 import { isValidWriteQueueTimeoutMs } from './core/sessions/session-store.js'
 import type { ArchiveLimitOverrides } from './lib/archive/index.js'
 import type { LogLevel } from './lib/logger/logger.js'
+import type { SessionDefaults } from './user-config.js'
 
 /**
  * Server configuration
@@ -177,11 +178,8 @@ export const validateConfig = (config: Config): string[] => {
 		}
 	}
 
-	validateArchiveLimitOverrides('uploadArchiveLimits', config.uploadArchiveLimits, errors)
+	errors.push(...uploadLimitErrors(config))
 	validateArchiveLimitOverrides('resourceArchiveLimits', config.resourceArchiveLimits, errors)
-	if (config.uploadMaxFileSize !== undefined && (!Number.isSafeInteger(config.uploadMaxFileSize) || config.uploadMaxFileSize <= 0)) {
-		errors.push(`Invalid uploadMaxFileSize: ${config.uploadMaxFileSize}`)
-	}
 	if (config.sessionIdleTimeoutMs !== undefined && (!Number.isSafeInteger(config.sessionIdleTimeoutMs) || config.sessionIdleTimeoutMs < 0)) {
 		errors.push(`Invalid sessionIdleTimeoutMs: ${config.sessionIdleTimeoutMs}`)
 	}
@@ -192,6 +190,51 @@ export const validateConfig = (config: Config): string[] => {
 	}
 
 	return errors
+}
+
+function uploadLimitErrors(config: Pick<Config, 'uploadMaxFileSize' | 'uploadArchiveLimits'>): string[] {
+	const errors: string[] = []
+	validateArchiveLimitOverrides('uploadArchiveLimits', config.uploadArchiveLimits, errors)
+	if (config.uploadMaxFileSize !== undefined && !isPositiveSafeInteger(config.uploadMaxFileSize)) {
+		errors.push(`Invalid uploadMaxFileSize: ${config.uploadMaxFileSize}`)
+	}
+	return errors
+}
+
+function isPositiveSafeInteger(value: number): boolean {
+	return Number.isSafeInteger(value) && value > 0
+}
+
+/**
+ * Fold the upload limits a user config declares into the host config. A limit
+ * the host sets itself (env or explicit config) wins over the declared one.
+ * Throws on a declared limit that is not a valid size, whether or not the host overrides it.
+ */
+export function applyUploadSettings(config: Config, userConfig: Pick<SessionDefaults, 'uploads'>): Config {
+	const declared = userConfig.uploads
+	if (declared === undefined) return config
+	const errors: string[] = []
+	if (declared.maxFileSize !== undefined && !isPositiveSafeInteger(declared.maxFileSize)) {
+		errors.push(`Invalid uploads.maxFileSize: ${declared.maxFileSize}`)
+	}
+	if (declared.processingTimeoutMs !== undefined && !isPositiveSafeInteger(declared.processingTimeoutMs)) {
+		errors.push(`Invalid uploads.processingTimeoutMs: ${declared.processingTimeoutMs}`)
+	}
+	validateArchiveLimitOverrides('uploads.archiveLimits', declared.archiveLimits, errors)
+	if (errors.length > 0) {
+		throw new Error(`Configuration errors:\n${errors.map(e => `  - ${e}`).join('\n')}`)
+	}
+	const archiveLimits = {
+		maxEntries: config.uploadArchiveLimits?.maxEntries ?? declared.archiveLimits?.maxEntries,
+		maxTotalUncompressedSize: config.uploadArchiveLimits?.maxTotalUncompressedSize ?? declared.archiveLimits?.maxTotalUncompressedSize,
+	}
+	return {
+		...config,
+		uploadMaxFileSize: config.uploadMaxFileSize ?? declared.maxFileSize,
+		uploadArchiveLimits: archiveLimits.maxEntries === undefined && archiveLimits.maxTotalUncompressedSize === undefined
+			? undefined
+			: archiveLimits,
+	}
 }
 
 function isHttpUrl(value: string): boolean {
@@ -276,7 +319,7 @@ function archiveLimitsFromEnv(prefix: 'UPLOAD_ARCHIVE' | 'RESOURCE_ARCHIVE'): Ar
 }
 
 function validateArchiveLimitOverrides(
-	name: 'uploadArchiveLimits' | 'resourceArchiveLimits',
+	name: 'uploadArchiveLimits' | 'resourceArchiveLimits' | 'uploads.archiveLimits',
 	limits: ArchiveLimitOverrides | undefined,
 	errors: string[],
 ): void {
