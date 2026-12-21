@@ -8,6 +8,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
 import type { Preset } from '~/core/preset/index.js'
+import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
 
 /**
@@ -53,6 +54,19 @@ export interface RojConfig extends SessionDefaults {
 	 * is user-controllable — major is always locked, patch always floats.
 	 */
 	runtime?: RuntimeConfig
+	/**
+	 * Upload limits of this agent, for one that takes larger attachments than the
+	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP). A limit
+	 * the host sets itself (env, server config) wins.
+	 */
+	uploads?: UploadSettings
+}
+
+export interface UploadSettings {
+	/** Largest accepted attachment in bytes. */
+	maxFileSize?: number
+	/** Aggregate limits across every ZIP nested in one attachment. */
+	archiveLimits?: ArchiveLimitOverrides
 }
 
 export interface RuntimeConfig {
@@ -103,6 +117,32 @@ export function describeSandboxPosture(presets: Preset[]): string {
 	if (on.length === 0) return 'off'
 	if (off.length === 0) return 'on'
 	return `on for ${on.join(', ')}; off for ${off.join(', ')}`
+}
+
+/** Read the `uploads` of a config file; `bootstrap` checks the values themselves. */
+export function parseUploadSettings(raw: unknown, configPath: string): UploadSettings | undefined {
+	if (raw === undefined) return undefined
+	if (typeof raw !== 'object' || raw === null) {
+		throw new Error(`'uploads' must be an object: ${configPath}`)
+	}
+	const maxFileSize = 'maxFileSize' in raw ? raw.maxFileSize : undefined
+	if (maxFileSize !== undefined && typeof maxFileSize !== 'number') {
+		throw new Error(`'uploads.maxFileSize' must be a number: ${configPath}`)
+	}
+	const archiveLimits = 'archiveLimits' in raw ? raw.archiveLimits : undefined
+	if (archiveLimits === undefined) return { maxFileSize }
+	if (typeof archiveLimits !== 'object' || archiveLimits === null) {
+		throw new Error(`'uploads.archiveLimits' must be an object: ${configPath}`)
+	}
+	const maxEntries = 'maxEntries' in archiveLimits ? archiveLimits.maxEntries : undefined
+	const maxTotalUncompressedSize = 'maxTotalUncompressedSize' in archiveLimits ? archiveLimits.maxTotalUncompressedSize : undefined
+	if (maxEntries !== undefined && typeof maxEntries !== 'number') {
+		throw new Error(`'uploads.archiveLimits.maxEntries' must be a number: ${configPath}`)
+	}
+	if (maxTotalUncompressedSize !== undefined && typeof maxTotalUncompressedSize !== 'number') {
+		throw new Error(`'uploads.archiveLimits.maxTotalUncompressedSize' must be a number: ${configPath}`)
+	}
+	return { maxFileSize, archiveLimits: { maxEntries, maxTotalUncompressedSize } }
 }
 
 /**

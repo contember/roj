@@ -7,6 +7,7 @@ import type { MockInferenceHandler } from './core/llm/mock.js'
 import { isValidWriteQueueTimeoutMs } from './core/sessions/session-store.js'
 import type { ArchiveLimitOverrides } from './lib/archive/index.js'
 import type { LogLevel } from './lib/logger/logger.js'
+import type { RojConfig } from './user-config.js'
 
 /**
  * Server configuration
@@ -177,11 +178,8 @@ export const validateConfig = (config: Config): string[] => {
 		}
 	}
 
-	validateArchiveLimitOverrides('uploadArchiveLimits', config.uploadArchiveLimits, errors)
+	errors.push(...uploadLimitErrors(config))
 	validateArchiveLimitOverrides('resourceArchiveLimits', config.resourceArchiveLimits, errors)
-	if (config.uploadMaxFileSize !== undefined && (!Number.isSafeInteger(config.uploadMaxFileSize) || config.uploadMaxFileSize <= 0)) {
-		errors.push(`Invalid uploadMaxFileSize: ${config.uploadMaxFileSize}`)
-	}
 	if (config.sessionIdleTimeoutMs !== undefined && (!Number.isSafeInteger(config.sessionIdleTimeoutMs) || config.sessionIdleTimeoutMs < 0)) {
 		errors.push(`Invalid sessionIdleTimeoutMs: ${config.sessionIdleTimeoutMs}`)
 	}
@@ -192,6 +190,41 @@ export const validateConfig = (config: Config): string[] => {
 	}
 
 	return errors
+}
+
+function uploadLimitErrors(config: Pick<Config, 'uploadMaxFileSize' | 'uploadArchiveLimits'>): string[] {
+	const errors: string[] = []
+	validateArchiveLimitOverrides('uploadArchiveLimits', config.uploadArchiveLimits, errors)
+	if (config.uploadMaxFileSize !== undefined && (!Number.isSafeInteger(config.uploadMaxFileSize) || config.uploadMaxFileSize <= 0)) {
+		errors.push(`Invalid uploadMaxFileSize: ${config.uploadMaxFileSize}`)
+	}
+	return errors
+}
+
+/**
+ * Fold the upload limits a user config declares into the host config. A limit
+ * the host sets itself (env or explicit config) wins over the declared one.
+ * Throws on a limit that is not a valid size.
+ */
+export function applyUploadSettings(config: Config, userConfig: Pick<RojConfig, 'uploads'>): Config {
+	const declared = userConfig.uploads
+	if (declared === undefined) return config
+	const archiveLimits = {
+		maxEntries: config.uploadArchiveLimits?.maxEntries ?? declared.archiveLimits?.maxEntries,
+		maxTotalUncompressedSize: config.uploadArchiveLimits?.maxTotalUncompressedSize ?? declared.archiveLimits?.maxTotalUncompressedSize,
+	}
+	const resolved: Config = {
+		...config,
+		uploadMaxFileSize: config.uploadMaxFileSize ?? declared.maxFileSize,
+		uploadArchiveLimits: archiveLimits.maxEntries === undefined && archiveLimits.maxTotalUncompressedSize === undefined
+			? undefined
+			: archiveLimits,
+	}
+	const errors = uploadLimitErrors(resolved)
+	if (errors.length > 0) {
+		throw new Error(`Configuration errors:\n${errors.map(e => `  - ${e}`).join('\n')}`)
+	}
+	return resolved
 }
 
 function isHttpUrl(value: string): boolean {

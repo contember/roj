@@ -6,7 +6,7 @@
  */
 
 import type { Preset, RojConfig } from '@roj-ai/sdk'
-import { parseExtraBinds, validatePreset } from '@roj-ai/sdk'
+import { parseExtraBinds, parseUploadSettings, validatePreset } from '@roj-ai/sdk'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
@@ -79,5 +79,6 @@ export async function loadUserConfig(configPath: string): Promise<RojConfig> {
 		sandboxed: typedConfig.sandboxed as boolean | undefined,
 		snapshotter: typedConfig.snapshotter as RojConfig['snapshotter'],
 		extraBinds: parseExtraBinds(typedConfig.extraBinds, dirname(absolutePath), absolutePath),
+		uploads: parseUploadSettings(typedConfig.uploads, absolutePath),
 	}
 }

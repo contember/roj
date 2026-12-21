@@ -22,7 +22,7 @@ import type { Platform } from '~/platform/index.js'
 import { type Preprocessor, PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import { ImageClassifierPreprocessor, MarkitdownPreprocessor, PdfPreprocessor, ZipPreprocessor } from '~/plugins/uploads/preprocessors/index.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
-import type { Config } from './config.js'
+import { applyUploadSettings, type Config } from './config.js'
 import { SessionFileStore } from './core/file-store/file-store.js'
 import type { InterruptedWorkHold, SessionManager } from './core/sessions/session-manager.js'
 import type { UserOutputCallback } from './core/sessions/session.js'
@@ -191,7 +191,8 @@ export function bootstrap<TProfile extends PluginProfile>(
 	options: BootstrapOptions<TProfile> & { pluginProfile: TProfile },
 ): Services<TProfile>
 export function bootstrap(config: Config, userConfig: RojConfig, platform: Platform, options?: BootstrapOptions): Services
-export function bootstrap(config: Config, userConfig: RojConfig, platform: Platform, options?: BootstrapOptions): Services<PluginProfile> {
+export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: Platform, options?: BootstrapOptions): Services<PluginProfile> {
+	const config = applyUploadSettings(hostConfig, userConfig)
 	const pluginProfile = options?.pluginProfile ?? 'full'
 	const logger = createLogger(config)
 	logger.info('Bootstrapping agent server', { persistence: config.persistence, logLevel: config.logLevel, pluginProfile })

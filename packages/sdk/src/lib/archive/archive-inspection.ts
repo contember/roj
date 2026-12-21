@@ -60,7 +60,11 @@ export interface InspectZipArchiveOptions {
 }
 
 export function resolveArchiveLimits(overrides: ArchiveLimitOverrides = {}): Readonly<ArchiveLimits> {
-	return { ...DEFAULT_ARCHIVE_LIMITS, ...overrides }
+	// Per field: an override object may carry a key set to undefined (one env var of the pair given).
+	return {
+		maxEntries: overrides.maxEntries ?? DEFAULT_ARCHIVE_LIMITS.maxEntries,
+		maxTotalUncompressedSize: overrides.maxTotalUncompressedSize ?? DEFAULT_ARCHIVE_LIMITS.maxTotalUncompressedSize,
+	}
 }
 
 /** Tracks one aggregate extraction budget across a top-level archive and every nested archive. */
