@@ -91,8 +91,15 @@ describe('upload limits declared in the user config', () => {
 	})
 
 	it('refuses a declared limit that is not a valid size', async () => {
-		await expect(bootWithUploads({ maxFileSize: 0 })).rejects.toThrow('Invalid uploadMaxFileSize: 0')
-		await expect(bootWithUploads({ archiveLimits: { maxEntries: 1.5 } })).rejects.toThrow('Invalid uploadArchiveLimits.maxEntries: 1.5')
+		await expect(bootWithUploads({ maxFileSize: 0 })).rejects.toThrow('Invalid uploads.maxFileSize: 0')
+		await expect(bootWithUploads({ archiveLimits: { maxEntries: 1.5 } })).rejects.toThrow('Invalid uploads.archiveLimits.maxEntries: 1.5')
 		await expect(bootWithUploads({ processingTimeoutMs: -1 })).rejects.toThrow('Invalid uploads.processingTimeoutMs: -1')
+	})
+
+	it('refuses an invalid declared limit even where the host overrides it', async () => {
+		await expect(bootWithUploads({ maxFileSize: -1 }, { uploadMaxFileSize: 20 * MiB })).rejects.toThrow('Invalid uploads.maxFileSize: -1')
+		await expect(
+			bootWithUploads({ archiveLimits: { maxEntries: -5 } }, { uploadArchiveLimits: { maxEntries: 800 } }),
+		).rejects.toThrow('Invalid uploads.archiveLimits.maxEntries: -5')
 	})
 })

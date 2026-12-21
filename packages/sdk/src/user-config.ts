@@ -26,6 +26,12 @@ export interface SessionDefaults {
 	 * plugin declares none. `path` is on the host, `destPath` inside the sandbox.
 	 */
 	extraBinds?: ExtraBind[]
+	/**
+	 * Upload limits of this agent, for one that takes larger attachments than the
+	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP; 120 s of
+	 * preprocessing). A limit the host sets itself (env, server config) wins.
+	 */
+	uploads?: UploadSettings
 }
 
 /**
@@ -54,13 +60,6 @@ export interface RojConfig extends SessionDefaults {
 	 * is user-controllable — major is always locked, patch always floats.
 	 */
 	runtime?: RuntimeConfig
-	/**
-	 * Upload limits of this agent, for one that takes larger attachments than the
-	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP; 120 s of
-	 * preprocessing). A limit
-	 * the host sets itself (env, server config) wins.
-	 */
-	uploads?: UploadSettings
 }
 
 export interface UploadSettings {
@@ -125,9 +124,10 @@ export function describeSandboxPosture(presets: Preset[]): string {
 /** Read the `uploads` of a config file; `bootstrap` checks the values themselves. */
 export function parseUploadSettings(raw: unknown, configPath: string): UploadSettings | undefined {
 	if (raw === undefined) return undefined
-	if (typeof raw !== 'object' || raw === null) {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
 		throw new Error(`'uploads' must be an object: ${configPath}`)
 	}
+	rejectUnknownKeys('uploads', raw, ['maxFileSize', 'archiveLimits', 'processingTimeoutMs'], configPath)
 	const maxFileSize = 'maxFileSize' in raw ? raw.maxFileSize : undefined
 	if (maxFileSize !== undefined && typeof maxFileSize !== 'number') {
 		throw new Error(`'uploads.maxFileSize' must be a number: ${configPath}`)
@@ -138,9 +138,10 @@ export function parseUploadSettings(raw: unknown, configPath: string): UploadSet
 	}
 	const archiveLimits = 'archiveLimits' in raw ? raw.archiveLimits : undefined
 	if (archiveLimits === undefined) return { maxFileSize, processingTimeoutMs }
-	if (typeof archiveLimits !== 'object' || archiveLimits === null) {
+	if (typeof archiveLimits !== 'object' || archiveLimits === null || Array.isArray(archiveLimits)) {
 		throw new Error(`'uploads.archiveLimits' must be an object: ${configPath}`)
 	}
+	rejectUnknownKeys('uploads.archiveLimits', archiveLimits, ['maxEntries', 'maxTotalUncompressedSize'], configPath)
 	const maxEntries = 'maxEntries' in archiveLimits ? archiveLimits.maxEntries : undefined
 	const maxTotalUncompressedSize = 'maxTotalUncompressedSize' in archiveLimits ? archiveLimits.maxTotalUncompressedSize : undefined
 	if (maxEntries !== undefined && typeof maxEntries !== 'number') {
@@ -150,6 +151,14 @@ export function parseUploadSettings(raw: unknown, configPath: string): UploadSet
 		throw new Error(`'uploads.archiveLimits.maxTotalUncompressedSize' must be a number: ${configPath}`)
 	}
 	return { maxFileSize, processingTimeoutMs, archiveLimits: { maxEntries, maxTotalUncompressedSize } }
+}
+
+/** A misspelt limit would otherwise leave the default in force without a word. */
+function rejectUnknownKeys(name: string, value: object, known: readonly string[], configPath: string): void {
+	const unknown = Object.keys(value).filter(key => !known.includes(key))
+	if (unknown.length > 0) {
+		throw new Error(`'${name}' has unknown keys ${unknown.join(', ')}: ${configPath}`)
+	}
 }
 
 /**

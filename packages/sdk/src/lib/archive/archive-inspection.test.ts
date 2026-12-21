@@ -5,6 +5,7 @@ import {
 	DEFAULT_ARCHIVE_LIMITS,
 	inspectZipArchive,
 	parseZipInfoVerbose,
+	resolveArchiveLimits,
 	validateArchiveEntries,
 	type ArchiveEntry,
 } from './archive-inspection.js'
@@ -277,5 +278,14 @@ describe('inspectZipArchive', () => {
 		if (result.ok) return
 		expect(result.error.code).toBe('aborted')
 		expect(result.error.cause).toBe(controller.signal.reason)
+	})
+})
+
+describe('resolveArchiveLimits', () => {
+	test('keeps the default for a key an override leaves undefined', () => {
+		expect(resolveArchiveLimits({ maxEntries: 5, maxTotalUncompressedSize: undefined })).toEqual({
+			maxEntries: 5,
+			maxTotalUncompressedSize: DEFAULT_ARCHIVE_LIMITS.maxTotalUncompressedSize,
+		})
 	})
 })

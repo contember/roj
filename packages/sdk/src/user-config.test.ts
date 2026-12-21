@@ -137,6 +137,11 @@ describe('parseUploadSettings', () => {
 		expect(() => parseUploadSettings('100MB', 'roj.config.ts')).toThrow("'uploads' must be an object")
 		expect(() => parseUploadSettings({ maxFileSize: '100MB' }, 'roj.config.ts')).toThrow("'uploads.maxFileSize' must be a number")
 		expect(() => parseUploadSettings({ processingTimeoutMs: '10m' }, 'roj.config.ts')).toThrow("'uploads.processingTimeoutMs' must be a number")
+		expect(() => parseUploadSettings([], 'roj.config.ts')).toThrow("'uploads' must be an object")
+		expect(() => parseUploadSettings({ maxFileSizeBytes: 1024 }, 'roj.config.ts')).toThrow("'uploads' has unknown keys maxFileSizeBytes")
+		expect(() => parseUploadSettings({ archiveLimits: { maxFiles: 5 } }, 'roj.config.ts')).toThrow(
+			"'uploads.archiveLimits' has unknown keys maxFiles",
+		)
 		expect(() => parseUploadSettings({ archiveLimits: { maxEntries: '5' } }, 'roj.config.ts')).toThrow(
 			"'uploads.archiveLimits.maxEntries' must be a number",
 		)
