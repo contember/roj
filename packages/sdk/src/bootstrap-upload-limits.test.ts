@@ -16,7 +16,7 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function bootWithUploads(uploads: UploadSettings | undefined, hostOverrides: Partial<Config> = {}) {
+async function bootWithUploads(uploads: UploadSettings | undefined, hostOverrides: Partial<Config> = {}, hostProcessingTimeoutMs?: number) {
 	const dataPath = await mkdtemp(join(tmpdir(), 'roj-bootstrap-uploads-'))
 	cleanups.push(() => rm(dataPath, { recursive: true, force: true }))
 	const preset = createTestPreset()
@@ -30,7 +30,7 @@ async function bootWithUploads(uploads: UploadSettings | undefined, hostOverride
 		llmMock: () => ({ content: 'Ok', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }),
 		...hostOverrides,
 	}
-	const services = bootstrap(config, { presets: [preset], uploads }, createBunPlatform())
+	const services = bootstrap(config, { presets: [preset], uploads }, createBunPlatform(), { uploads: { processingTimeoutMs: hostProcessingTimeoutMs } })
 	const system = createSystemFromServices(services)
 	cleanups.push(() => system.shutdown())
 	const created = await system.sessionManager.createSession(preset.id)
@@ -86,8 +86,9 @@ describe('upload limits declared in the user config', () => {
 		expect(host.services.config.uploadArchiveLimits).toEqual({ maxEntries: 800, maxTotalUncompressedSize: 500 * MiB })
 	})
 
-	it('a declared processing timeout replaces the 120 s default', async () => {
+	it('a declared processing timeout replaces the 120 s default unless the host sets one', async () => {
 		expect((await bootWithUploads({ processingTimeoutMs: 600_000 })).services.uploadProcessingTimeoutMs).toBe(600_000)
+		expect((await bootWithUploads({ processingTimeoutMs: 600_000 }, {}, 300_000)).services.uploadProcessingTimeoutMs).toBe(300_000)
 	})
 
 	it('refuses a declared limit that is not a valid size', async () => {
@@ -101,5 +102,6 @@ describe('upload limits declared in the user config', () => {
 		await expect(
 			bootWithUploads({ archiveLimits: { maxEntries: -5 } }, { uploadArchiveLimits: { maxEntries: 800 } }),
 		).rejects.toThrow('Invalid uploads.archiveLimits.maxEntries: -5')
+		await expect(bootWithUploads({ processingTimeoutMs: 0 }, {}, 600_000)).rejects.toThrow('Invalid uploads.processingTimeoutMs: 0')
 	})
 })
