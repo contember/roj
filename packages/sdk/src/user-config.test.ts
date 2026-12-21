@@ -125,8 +125,9 @@ describe('describeSandboxPosture', () => {
 
 describe('parseUploadSettings', () => {
 	it('reads the limits of a config file', () => {
-		expect(parseUploadSettings({ maxFileSize: 1024, archiveLimits: { maxEntries: 50 } }, 'roj.config.ts')).toEqual({
+		expect(parseUploadSettings({ maxFileSize: 1024, processingTimeoutMs: 600_000, archiveLimits: { maxEntries: 50 } }, 'roj.config.ts')).toEqual({
 			maxFileSize: 1024,
+			processingTimeoutMs: 600_000,
 			archiveLimits: { maxEntries: 50, maxTotalUncompressedSize: undefined },
 		})
 		expect(parseUploadSettings(undefined, 'roj.config.ts')).toBeUndefined()
@@ -135,6 +136,7 @@ describe('parseUploadSettings', () => {
 	it('refuses a value that is not a number', () => {
 		expect(() => parseUploadSettings('100MB', 'roj.config.ts')).toThrow("'uploads' must be an object")
 		expect(() => parseUploadSettings({ maxFileSize: '100MB' }, 'roj.config.ts')).toThrow("'uploads.maxFileSize' must be a number")
+		expect(() => parseUploadSettings({ processingTimeoutMs: '10m' }, 'roj.config.ts')).toThrow("'uploads.processingTimeoutMs' must be a number")
 		expect(() => parseUploadSettings({ archiveLimits: { maxEntries: '5' } }, 'roj.config.ts')).toThrow(
 			"'uploads.archiveLimits.maxEntries' must be a number",
 		)

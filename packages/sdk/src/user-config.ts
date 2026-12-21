@@ -56,7 +56,8 @@ export interface RojConfig extends SessionDefaults {
 	runtime?: RuntimeConfig
 	/**
 	 * Upload limits of this agent, for one that takes larger attachments than the
-	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP). A limit
+	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP; 120 s of
+	 * preprocessing). A limit
 	 * the host sets itself (env, server config) wins.
 	 */
 	uploads?: UploadSettings
@@ -67,6 +68,8 @@ export interface UploadSettings {
 	maxFileSize?: number
 	/** Aggregate limits across every ZIP nested in one attachment. */
 	archiveLimits?: ArchiveLimitOverrides
+	/** Bound on one preprocessing run (extraction, image classification) in ms; default 120 s. */
+	processingTimeoutMs?: number
 }
 
 export interface RuntimeConfig {
@@ -129,8 +132,12 @@ export function parseUploadSettings(raw: unknown, configPath: string): UploadSet
 	if (maxFileSize !== undefined && typeof maxFileSize !== 'number') {
 		throw new Error(`'uploads.maxFileSize' must be a number: ${configPath}`)
 	}
+	const processingTimeoutMs = 'processingTimeoutMs' in raw ? raw.processingTimeoutMs : undefined
+	if (processingTimeoutMs !== undefined && typeof processingTimeoutMs !== 'number') {
+		throw new Error(`'uploads.processingTimeoutMs' must be a number: ${configPath}`)
+	}
 	const archiveLimits = 'archiveLimits' in raw ? raw.archiveLimits : undefined
-	if (archiveLimits === undefined) return { maxFileSize }
+	if (archiveLimits === undefined) return { maxFileSize, processingTimeoutMs }
 	if (typeof archiveLimits !== 'object' || archiveLimits === null) {
 		throw new Error(`'uploads.archiveLimits' must be an object: ${configPath}`)
 	}
@@ -142,7 +149,7 @@ export function parseUploadSettings(raw: unknown, configPath: string): UploadSet
 	if (maxTotalUncompressedSize !== undefined && typeof maxTotalUncompressedSize !== 'number') {
 		throw new Error(`'uploads.archiveLimits.maxTotalUncompressedSize' must be a number: ${configPath}`)
 	}
-	return { maxFileSize, archiveLimits: { maxEntries, maxTotalUncompressedSize } }
+	return { maxFileSize, processingTimeoutMs, archiveLimits: { maxEntries, maxTotalUncompressedSize } }
 }
 
 /**

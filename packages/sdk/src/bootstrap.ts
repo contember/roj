@@ -231,7 +231,7 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 		new MarkitdownPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process }),
 		new ZipPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process }),
 	]
-	const uploadProcessingTimeoutMs = options?.uploads?.processingTimeoutMs
+	const uploadProcessingTimeoutMs = options?.uploads?.processingTimeoutMs ?? userConfig.uploads?.processingTimeoutMs
 	if (uploadProcessingTimeoutMs !== undefined && (!Number.isSafeInteger(uploadProcessingTimeoutMs) || uploadProcessingTimeoutMs <= 0)) {
 		throw new Error(`Invalid uploads.processingTimeoutMs: ${uploadProcessingTimeoutMs}`)
 	}

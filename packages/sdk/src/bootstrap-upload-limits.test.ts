@@ -86,8 +86,13 @@ describe('upload limits declared in the user config', () => {
 		expect(host.services.config.uploadArchiveLimits).toEqual({ maxEntries: 800, maxTotalUncompressedSize: 500 * MiB })
 	})
 
+	it('a declared processing timeout replaces the 120 s default', async () => {
+		expect((await bootWithUploads({ processingTimeoutMs: 600_000 })).services.uploadProcessingTimeoutMs).toBe(600_000)
+	})
+
 	it('refuses a declared limit that is not a valid size', async () => {
 		await expect(bootWithUploads({ maxFileSize: 0 })).rejects.toThrow('Invalid uploadMaxFileSize: 0')
 		await expect(bootWithUploads({ archiveLimits: { maxEntries: 1.5 } })).rejects.toThrow('Invalid uploadArchiveLimits.maxEntries: 1.5')
+		await expect(bootWithUploads({ processingTimeoutMs: -1 })).rejects.toThrow('Invalid uploads.processingTimeoutMs: -1')
 	})
 })
