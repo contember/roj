@@ -9,6 +9,7 @@ import { isAbsolute, resolve } from 'node:path'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
 import type { Preset } from '~/core/preset/index.js'
 import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
+import type { SandboxedPreset } from '~/lib/sandbox/layout.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
 
 /**
@@ -23,9 +24,15 @@ export interface SessionDefaults {
 	sandboxed?: boolean
 	/**
 	 * Extra paths to bind-mount inside the bwrap sandbox, for presets whose shell
-	 * plugin declares none. `path` is on the host, `destPath` inside the sandbox.
+	 * plugin declares none; services, post-inject commands and git polling get them too.
+	 * `path` is on the host, `destPath` inside the sandbox.
 	 */
 	extraBinds?: ExtraBind[]
+	/**
+	 * The directory that holds the workspaces of sandboxed sessions, each directly in it, when the host names a
+	 * workspace as it creates a session. A preset's own `workspaceDir` needs no entry here.
+	 */
+	workspacesDir?: string
 	/**
 	 * Upload limits of this agent, for one that takes larger attachments than the
 	 * defaults (10 MB per file; 500 entries and 100 MiB unpacked per ZIP; 120 s of
@@ -105,11 +112,14 @@ const SHELL_PLUGIN_NAME = 'shell'
  * point should forward its `SessionDefaults` rather than fold them itself.
  */
 export function applySandboxSettings(settings: SessionDefaults): Preset[] {
-	return settings.presets.map(preset => ({
-		...preset,
-		sandboxed: preset.sandboxed ?? settings.sandboxed ?? false,
-		plugins: settings.extraBinds !== undefined ? withExtraBinds(preset.plugins, settings.extraBinds) : preset.plugins,
-	}))
+	return settings.presets.map(preset => {
+		const plugins = settings.extraBinds !== undefined ? withExtraBinds(preset.plugins, settings.extraBinds) : preset.plugins
+		return {
+			...preset,
+			sandboxed: preset.sandboxed ?? settings.sandboxed ?? false,
+			plugins,
+		}
+	})
 }
 
 /** One-line summary of the resolved sandbox posture, for startup logging. */
@@ -119,6 +129,19 @@ export function describeSandboxPosture(presets: Preset[]): string {
 	if (on.length === 0) return 'off'
 	if (off.length === 0) return 'on'
 	return `on for ${on.join(', ')}; off for ${off.join(', ')}`
+}
+
+/**
+ * Presets whose shell plugin sets `sandbox.enabled: true` while nothing makes the session sandboxed.
+ * `sandbox` only tunes the confinement of a sandboxed session, so their commands run unconfined.
+ */
+export function findIneffectiveSandboxes(presets: Preset[]): string[] {
+	return presets.filter(preset => {
+		const config = shellConfigOf(preset.plugins)
+		if (preset.sandboxed || !config || ('sandboxed' in config && config.sandboxed === true)) return false
+		const sandbox = 'sandbox' in config ? config.sandbox : undefined
+		return typeof sandbox === 'object' && sandbox !== null && 'enabled' in sandbox && sandbox.enabled === true
+	}).map(preset => preset.id)
 }
 
 /** Read the `uploads` of a config file; `bootstrap` checks the values themselves. */
@@ -194,7 +217,50 @@ export function parseExtraBinds(raw: unknown, configDir: string, configPath: str
 	})
 }
 
-// The shell plugin is the only consumer of extraBinds — a preset without it has nothing to bind into.
+/** Validate the `workspacesDir` of a config file. A relative path resolves against the config directory. */
+export function parseWorkspacesDir(raw: unknown, configDir: string, configPath: string): string | undefined {
+	if (raw === undefined) return undefined
+	if (typeof raw !== 'string' || !raw) throw new Error(`'workspacesDir' must be a path: ${configPath}`)
+	return resolve(configDir, raw)
+}
+
+/** The presets whose sessions run confined commands, each with the one list of host paths that all of them reach. */
+export function sandboxedPresets(presets: readonly Preset[], defaultBinds: readonly ExtraBind[] | undefined): SandboxedPreset[] {
+	return presets.flatMap((preset) => {
+		const binds = sandboxBinds(preset, defaultBinds)
+		return binds ? [{ id: preset.id, workspaceDir: preset.workspaceDir, binds }] : []
+	})
+}
+
+/**
+ * The one list of host paths that every confined command of a preset's sessions reaches: the shell plugin's, else
+ * the host's default. Undefined when neither the preset nor its shell plugin is sandboxed.
+ */
+export function sandboxBinds(preset: Preset, defaultBinds: readonly ExtraBind[] | undefined): readonly ExtraBind[] | undefined {
+	const config = shellConfigOf(preset.plugins)
+	const sandboxed = preset.sandboxed || (config && 'sandboxed' in config && config.sandboxed === true)
+	if (!sandboxed) return undefined
+	const sandbox = config && 'sandbox' in config ? config.sandbox : undefined
+	const writable = typeof sandbox === 'object' && sandbox !== null && 'writablePaths' in sandbox ? sandbox.writablePaths : undefined
+	return [
+		// The shell resolves a relative path against the working directory when it runs, which not every host has.
+		...((config && 'extraBinds' in config ? parseExtraBinds(config.extraBinds, '.', 'shell plugin config') : undefined) ?? defaultBinds ?? []),
+		...parseWritablePaths(writable).map((path): ExtraBind => ({ path, mode: 'rw' })),
+	]
+}
+
+function parseWritablePaths(raw: unknown): string[] {
+	if (raw === undefined) return []
+	const entries: unknown[] | undefined = Array.isArray(raw) ? raw : undefined
+	if (!entries?.every(entry => typeof entry === 'string')) throw new Error(`'sandbox.writablePaths' must be an array of paths: shell plugin config`)
+	return entries
+}
+
+function shellConfigOf(plugins: SessionPluginConfig[] | undefined): object | undefined {
+	const config = plugins?.find(plugin => plugin.pluginName === SHELL_PLUGIN_NAME)?.config
+	return typeof config === 'object' && config !== null ? config : undefined
+}
+
 function withExtraBinds(
 	plugins: SessionPluginConfig[] | undefined,
 	extraBinds: ExtraBind[],

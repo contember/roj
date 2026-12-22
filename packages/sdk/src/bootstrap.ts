@@ -42,13 +42,14 @@ import { mailboxPlugin } from './plugins/mailbox/plugin.js'
 import { servicePlugin } from './plugins/services/plugin.js'
 import { ServicePidRegistry } from './plugins/services/pid-registry.js'
 import { PortPool } from './plugins/services/port-pool.js'
+import type { ExtraBind } from './plugins/shell/plugin.js'
 import { presetsPlugin, sessionLifecyclePlugin } from './plugins/session-lifecycle/index.js'
 import { sessionStatsPlugin } from './plugins/session-stats/index.js'
 import { sessionStatePlugin } from './plugins/session-state/plugin.js'
 import { resourcesPlugin } from './plugins/resources/plugin.js'
 import { uploadsPlugin } from './plugins/uploads/plugin.js'
 import { userChatPlugin } from './plugins/user-chat/plugin.js'
-import { applySandboxSettings, describeSandboxPosture, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, type RojConfig } from './user-config.js'
 
 /**
  * All built-in plugin definitions passed to createSystem for type inference.
@@ -173,6 +174,10 @@ export interface Services<TProfile extends PluginProfile = 'full'> {
 	uploadProcessingTimeoutMs?: number
 	/** Host-environment adapters (filesystem, process, scheduler). */
 	platform: Platform
+	/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none */
+	extraBinds?: readonly ExtraBind[]
+	/** Holds the workspaces that callers name when they create a session of a sandboxed preset. */
+	workspacesDir?: string
 	/** Built-in plugin set chosen at bootstrap — selects what createSystemFromServices registers. */
 	pluginProfile: TProfile
 }
@@ -212,6 +217,10 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 	const resolvedPresets = applySandboxSettings(userConfig)
 	const presets = new Map(resolvedPresets.map(p => [p.id, p]))
 	logger.info('Loaded presets', { count: presets.size, sandbox: describeSandboxPosture(resolvedPresets) })
+	const unconfined = findIneffectiveSandboxes(resolvedPresets)
+	if (unconfined.length > 0) {
+		logger.warn('SANDBOX IS OFF: the shell plugin sets sandbox.enabled, but the preset is not sandboxed, so its commands run unconfined. Set `sandboxed: true` on the preset or the config.', { presets: unconfined })
+	}
 
 	const toolExecutor = new ToolExecutorImpl(logger)
 	const dataFileStore = new SessionFileStore(config.dataPath, undefined, false, platform.fs, 'session')
@@ -261,6 +270,8 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 		uploadBlobStore: options?.uploads?.blobStore,
 		uploadProcessingTimeoutMs,
 		platform,
+		extraBinds: userConfig.extraBinds,
+		workspacesDir: userConfig.workspacesDir,
 		pluginProfile,
 	}
 }
@@ -371,6 +382,8 @@ function buildSystem(services: Services<PluginProfile>, options?: CreateSystemFr
 		portPool: services.portPool,
 		pidRegistry: services.pidRegistry,
 		platform: services.platform,
+		extraBinds: services.extraBinds,
+		workspacesDir: services.workspacesDir,
 		sessionIdleTimeoutMs: services.config.sessionIdleTimeoutMs,
 		writeQueueTimeoutMs: services.config.writeQueueTimeoutMs,
 	}

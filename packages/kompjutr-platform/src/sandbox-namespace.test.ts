@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { createGit, Workspace } from '@kompjutr/do'
 import { SessionFileStore } from '../../sdk/src/core/file-store/file-store.js'
 import { type RunCommandInput, ShellExecutor } from '../../sdk/src/plugins/shell/executor.js'
+import { createSandboxedEnvironment } from '../../sdk/src/testing/sandboxed-environment.js'
 import { createKompjutrPlatform } from './index.js'
 import { BunSqliteStorage } from './testing/storage.js'
 
@@ -31,15 +32,11 @@ function createFixture() {
 		git: createGit(),
 		defaultGitIdentity: { name: 'Roj', email: 'roj@example.com' },
 	})
-	for (const path of ['session/sub', 'workspace/sub', 'readonly', 'outside']) {
+	for (const path of ['sessions/session/sub', 'workspace/sub', 'readonly', 'outside']) {
 		workspace.filesystem.mkdir(`${ROOT}/${path}`, { recursive: true })
 	}
 	const platform = createKompjutrPlatform(workspace, { shellConfinement: 'paths' })
-	const environment = {
-		sessionDir: `${ROOT}/session`,
-		workspaceDir: `${ROOT}/workspace`,
-		sandboxed: true,
-	}
+	const environment = createSandboxedEnvironment(platform.fs, { dataDir: ROOT, sessionId: 'session', workspaceDir: `${ROOT}/workspace` })
 	const fileStore = new SessionFileStore(environment.sessionDir, environment.workspaceDir, true, platform.fs)
 	const executor = new ShellExecutor(
 		{
@@ -93,7 +90,7 @@ describe('kompjutr paths confinement virtual namespace compatibility', () => {
 		const outside = `${ROOT}/outside/marker.txt`
 		fixture.filesystem.writeFile(`${ROOT}/readonly/marker.txt`, new TextEncoder().encode('reference\n'))
 		fixture.filesystem.writeFile(outside, new TextEncoder().encode('outside\n'))
-		fixture.filesystem.symlink(`${ROOT}/outside`, `${ROOT}/session/escape`)
+		fixture.filesystem.symlink(`${ROOT}/outside`, `${ROOT}/sessions/session/escape`)
 
 		expect(await fixture.run({ command: `cat ${READONLY}/marker.txt` })).toMatchObject({ exitCode: 0, stdout: 'reference\n' })
 		const readonlyWrite = await fixture.run({ command: `printf changed > ${READONLY}/marker.txt` })

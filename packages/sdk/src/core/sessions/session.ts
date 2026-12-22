@@ -85,6 +85,8 @@ export interface SessionDependencies {
 	onUserOutput?: UserOutputCallback
 	/** Absolute path to session directory */
 	sessionDir: string
+	/** What a sandboxed session's commands reach */
+	sandbox?: SessionEnvironment['sandbox']
 	/** Configured plugins for this session */
 	plugins: ConfiguredPlugin[]
 	/** Event store for loading/querying events */
@@ -117,6 +119,7 @@ export class Session {
 	private readonly logger: Logger
 	private readonly onUserOutput?: UserOutputCallback
 	private readonly sessionDir: string
+	private readonly sandbox: SessionEnvironment['sandbox']
 	private readonly plugins: ConfiguredPlugin[]
 	private readonly eventStore: EventStore
 	private readonly llmLogger?: LLMLogger
@@ -153,6 +156,7 @@ export class Session {
 		this.logger = deps.logger
 		this.onUserOutput = deps.onUserOutput
 		this.sessionDir = deps.sessionDir
+		this.sandbox = deps.sandbox
 		this.plugins = deps.plugins
 		this.eventStore = deps.eventStore
 		this.llmLogger = deps.llmLogger
@@ -1294,6 +1298,7 @@ export class Session {
 			sessionDir: this.sessionDir,
 			workspaceDir: this.state.workspaceDir,
 			sandboxed: this.preset.sandboxed ?? false,
+			sandbox: this.sandbox,
 		}
 	}
 

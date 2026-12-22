@@ -1,3 +1,4 @@
+import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { rm } from 'node:fs/promises'
 import { fullPlugins } from '~/bootstrap.js'
 import type { AgentId } from '~/core/agents/schema.js'
@@ -60,6 +61,10 @@ export class TestHarness {
 		/** Resident session idle timeout. Zero or absent disables eviction. */
 		sessionIdleTimeoutMs?: number
 		uploadMaxFileSize?: number
+		/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none. */
+		extraBinds?: readonly ExtraBind[]
+		/** Holds the workspaces that a test names when it creates a session of a sandboxed preset. */
+		workspacesDir?: string
 		writeQueueTimeoutMs?: number
 		holdInterruptedWork?: InterruptedWorkHold
 		/** Stand in for a durable scheduler, so tests can fail a wake the way a real one does. */
@@ -123,6 +128,8 @@ export class TestHarness {
 			platform,
 			sessionIdleTimeoutMs: options.sessionIdleTimeoutMs,
 			uploadMaxFileSize: options.uploadMaxFileSize,
+			extraBinds: options.extraBinds,
+			workspacesDir: options.workspacesDir,
 			writeQueueTimeoutMs: options.writeQueueTimeoutMs,
 			holdInterruptedWork: options.holdInterruptedWork,
 			systemPlugins: mergeSystemPlugins([...fullPlugins, ...(options.systemPlugins ?? [])]),

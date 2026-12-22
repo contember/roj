@@ -50,6 +50,7 @@ export const myPreset = createPreset({
   id: 'app-builder',
   name: 'App Builder',
   workspaceDir: '/tmp/myapp/sessions/{sessionId}',
+  sandboxed: true, // needs bwrap on the host; tools installed under your home directory need `extraBinds`
   plugins: [shellPlugin.configure({ cwd: '/tmp', sandbox: { enabled: true, network: true } })],
   orchestrator: createOrchestrator(builder),
 })

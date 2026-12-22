@@ -13,6 +13,7 @@ import type { Preset } from './core/preset/index.js'
 import { selectPluginState } from './core/sessions/reducer.js'
 import type { SessionId } from './core/sessions/schema.js'
 import type { Session } from './core/sessions/session.js'
+import type { SessionEnvironment } from './core/sessions/session-environment.js'
 import type { Platform, ProcessRunner } from './platform/index.js'
 import { servicePlugin } from './plugins/services/plugin.js'
 import { PortPool } from './plugins/services/port-pool.js'
@@ -179,12 +180,14 @@ describe('bootstrap services executor selection', () => {
 			const trap = processTrap()
 			const executors: ServiceExecutor[] = []
 			const pools: PortPool[] = []
+			const environments: SessionEnvironment[] = []
 			const platform: Platform = {
 				...native,
 				process: trap.process,
-				createServiceExecutor(logger, pool) {
+				createServiceExecutor(logger, pool, environment) {
 					pools.push(pool)
-					const executor = new ServiceExecutor(logger, pool, native)
+					environments.push(environment)
+					const executor = new ServiceExecutor(logger, pool, { ...native, environment })
 					executors.push(executor)
 					return executor
 				},
@@ -196,6 +199,7 @@ describe('bootstrap services executor selection', () => {
 			expect(executors).toHaveLength(2)
 			expect(executors[0]).not.toBe(executors[1])
 			expect(pools).toEqual([host.services.portPool, host.services.portPool])
+			expect(environments).toEqual([first, second].map(session => session.environment))
 			store.arm()
 			try {
 				const started = await first.callPluginMethod('services.start', { serviceType: service.type, waitForReady: true })
@@ -270,8 +274,8 @@ describe('bootstrap services executor selection', () => {
 		const executors: ServiceExecutor[] = []
 		const platform: Platform = {
 			...native,
-			createServiceExecutor(logger, pool) {
-				const executor = new ServiceExecutor(logger, pool, native)
+			createServiceExecutor(logger, pool, environment) {
+				const executor = new ServiceExecutor(logger, pool, { ...native, environment })
 				executors.push(executor)
 				return executor
 			},

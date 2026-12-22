@@ -34,6 +34,7 @@ import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
+import { SandboxLayout, SandboxLayoutError } from '~/lib/sandbox/layout.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
 import { confineFs } from '~/platform/fs.js'
@@ -46,14 +47,17 @@ import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox
 import type { ServicePidRegistry } from '~/plugins/services/pid-registry.js'
 import type { PortPool } from '~/plugins/services/port-pool.js'
 import type { ServiceConfig } from '~/plugins/services/schema.js'
+import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { selectSessionStats, type SessionStatsState } from '~/plugins/session-stats/index.js'
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
+import { sandboxedPresets } from '~/user-config.js'
 import { EventStore, SessionOwnershipLostError } from '../events/event-store.js'
 import { createApplyEvent } from './apply-event.js'
 import { rewriteEventsForFork } from './fork-utils.js'
 import { isValidWriteQueueTimeoutMs, SessionStore } from './session-store.js'
 import type { SessionStoreOptions } from './session-store.js'
+import type { SessionEnvironment } from './session-environment.js'
 import { Session, type SessionReopenRegistration, type UserOutputCallback } from './session.js'
 import { SessionRuntimeActivityController, SessionRuntimeUnavailableError } from './runtime-activity.js'
 
@@ -100,6 +104,10 @@ export interface SessionManagerOptions {
 	pidRegistry?: ServicePidRegistry
 	/** Host-environment adapters (filesystem, process). */
 	platform: Platform
+	/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none. */
+	extraBinds?: readonly ExtraBind[]
+	/** Holds the workspaces that callers name when they create a session of a sandboxed preset. */
+	workspacesDir?: string
 	systemPlugins?: readonly PluginDefinition<string, any, any, any, any>[]
 	/** Evict resident runtimes after this idle period. Absent or zero disables eviction. */
 	sessionIdleTimeoutMs?: number
@@ -357,6 +365,8 @@ export class SessionManager {
 	private readonly presets: Map<string, Preset>
 	private readonly logger: Logger
 	private readonly basePath: string
+	/** Absent where the platform's shell confines commands without mounts, or cannot. */
+	private readonly sandboxLayout?: SandboxLayout
 	private readonly dataFileStore: FileStore
 	private readonly onUserOutput?: UserOutputCallback
 	private readonly preprocessorRegistry?: PreprocessorRegistry
@@ -414,6 +424,13 @@ export class SessionManager {
 		this.portPool = options.portPool
 		this.pidRegistry = options.pidRegistry
 		this.platform = options.platform
+		if (this.platform.shell?.confinement === 'paths') {
+			this.sandboxLayout = new SandboxLayout(this.platform.fs, {
+				dataDir: this.basePath,
+				workspacesDir: options.workspacesDir,
+				presets: sandboxedPresets([...this.presets.values()], options.extraBinds),
+			})
+		}
 		this.systemPlugins = options.systemPlugins ?? []
 		this.sessionIdleTimeoutMs = options.sessionIdleTimeoutMs ?? 0
 		this.storeOptions = { queueTimeoutMs: options.writeQueueTimeoutMs }
@@ -620,6 +637,8 @@ export class SessionManager {
 		const creationPromise = Promise.resolve().then(async () => {
 			this.assertAdmission(tenure)
 			if (await this.eventStore.exists(sessionId)) throw new SessionLoadError(SessionErrors.alreadyExists(String(sessionId)))
+			// Before the log exists, so that a refused session leaves nothing behind.
+			await this.assertSandboxUsable(sessionId, preset, workspaceDir)
 			this.assertAdmission(tenure)
 			await this.eventStore.appendBatch(sessionId, events)
 			this.assertAdmission(tenure)
@@ -735,6 +754,7 @@ export class SessionManager {
 		const activity = new SessionRuntimeActivityController(newSessionId)
 		let entry: SessionCacheEntry
 		const forkPromise = Promise.resolve().then(async () => {
+			await this.assertSandboxUsable(newSessionId, preset, newWorkspaceDir)
 			this.assertAdmission(tenure)
 			await this.eventStore.appendBatch(newSessionId, forkedEvents)
 			await this.copyStoredContent(sourceSessionId, newSessionId)
@@ -1497,6 +1517,7 @@ export class SessionManager {
 			logger: sessionLogger,
 			onUserOutput: this.onUserOutput,
 			sessionDir,
+			sandbox: this.sandboxFor(preset),
 			plugins,
 			eventStore: this.eventStore,
 			llmLogger: this.llmLogger,
@@ -1514,8 +1535,10 @@ export class SessionManager {
 			if (store.getState().status !== 'closed') {
 				this.registerSessionEventListener(store.sessionId, store, session, entry)
 			}
-			await this.platform.fs.mkdir(sessionDir, { recursive: true })
 			const workspaceDir = store.getState().workspaceDir
+			// A closed session runs no commands, and it stays readable whatever its directories look like.
+			if (store.getState().status !== 'closed') await this.assertSandboxUsable(store.sessionId, preset, workspaceDir)
+			await this.platform.fs.mkdir(sessionDir, { recursive: true })
 			if (workspaceDir) {
 				await this.platform.fs.mkdir(workspaceDir, { recursive: true })
 			}
@@ -1542,6 +1565,19 @@ export class SessionManager {
 		}
 
 		return session
+	}
+
+	private sandboxFor(preset: Preset): SessionEnvironment['sandbox'] {
+		return this.platform.shell?.confinement === 'host' ? 'host' : this.sandboxLayout?.forPreset(preset.id)
+	}
+
+	private async assertSandboxUsable(sessionId: SessionId, preset: Preset, workspaceDir: string | undefined): Promise<void> {
+		try {
+			await this.sandboxLayout?.forPreset(preset.id)?.assertUsable({ sessionDir: this.getSessionDir(sessionId), workspaceDir })
+		} catch (error) {
+			if (error instanceof SandboxLayoutError) throw new SessionLoadError(ValidationErrors.invalid(error.message))
+			throw error
+		}
 	}
 
 	/**

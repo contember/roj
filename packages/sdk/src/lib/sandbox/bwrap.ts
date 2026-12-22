@@ -16,20 +16,19 @@ export interface BwrapCommand {
 	masks?: readonly ShellMask[]
 	/** Allow network access (default: false) */
 	network?: boolean
+	/**
+	 * Kill the sandbox with bwrap itself (default: true). A long-running command that has to handle
+	 * SIGTERM needs false: bwrap dies of a signal to the process group at once and would take it along.
+	 */
+	dieWithParent?: boolean
+	/** Detach from the host's terminal. It also leaves the process group, so a group signal no longer arrives. */
+	newSession?: boolean
 }
 
 export interface BwrapInvocation {
 	args: string[]
 	env: Record<string, string>
-	/** How many descriptors, from {@link FIRST_EMPTY_FD} on, have to be open and read as empty. */
-	emptyFds: number
 }
-
-/**
- * bwrap takes the content of a masked file from a descriptor; the first ones are the command's own streams.
- * A file on the host would have a path that a writable grant can contain, and tools stop at a device.
- */
-export const FIRST_EMPTY_FD = 3
 
 /** Host directories every command finds empty, apart from the grants in them. */
 const EMPTIED_DIRECTORIES: readonly string[] = ['/tmp', '/home', '/root', '/run']
@@ -63,15 +62,16 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
 	}
 
-	let emptyFd = FIRST_EMPTY_FD
 	for (const mask of command.masks ?? []) {
 		if (mask.kind === 'directory') args.push('--tmpfs', mask.path, '--remount-ro', mask.path)
-		else args.push('--ro-bind-data', String(emptyFd++), mask.path)
+		else args.push('--ro-bind', mask.source, mask.path)
 	}
 
 	args.push('--unshare-all')
 	if (command.network) args.push('--share-net')
-	args.push('--cap-drop', 'ALL', '--die-with-parent')
+	args.push('--cap-drop', 'ALL')
+	if (command.dieWithParent !== false) args.push('--die-with-parent')
+	if (command.newSession) args.push('--new-session')
 	// Without the separator a program name that looks like an option would be one.
 	args.push('--chdir', command.cwd, '--', ...command.argv)
 	return args
@@ -92,6 +92,5 @@ export function bwrapInvocation(command: BwrapCommand, env: Record<string, strin
 	return {
 		args: [...forCommand, ...buildBwrapCommandArgs(command)],
 		env: launcherEnv,
-		emptyFds: (command.masks ?? []).filter(mask => mask.kind === 'file').length,
 	}
 }

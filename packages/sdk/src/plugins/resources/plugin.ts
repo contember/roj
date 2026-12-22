@@ -2,7 +2,10 @@ import { join, posix, resolve } from 'node:path'
 import { isUnder } from '~/core/file-store/containment.js'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { type ArchiveLimitOverrides, inspectZipArchive, removeUnpacked, unpackZip } from '~/lib/archive/index.js'
+import { SessionSandbox } from '~/lib/sandbox/layout.js'
+import { prepareWorkspaceCommand } from '~/lib/sandbox/workspace-command.js'
 import { Ok } from '~/lib/utils/result.js'
 import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
@@ -39,17 +42,22 @@ export interface ResourcesPluginConfig {
 	postInject?: PostInjectHook
 }
 
-function makeExec(processRunner: ProcessRunner) {
+function makeExec(processRunner: ProcessRunner, environment: SessionEnvironment) {
 	return async function exec(
 		cmd: string,
 		args: string[],
 		options?: PostInjectExecOptions,
 	): Promise<{ stdout: string; stderr: string }> {
-		return processRunner.execFile(cmd, args, {
+		// Hooks run scripts the resource brought along, over a tree the agent may have written.
+		const prepared = await prepareWorkspaceCommand(
+			{ file: cmd, args, cwd: options?.cwd, env: options?.env, network: true },
+			environment,
+		)
+		return processRunner.execFile(prepared.file, prepared.args, {
 			timeout: options?.timeout ?? ARCHIVE_TIMEOUT_MS,
 			maxBuffer: ARCHIVE_MAX_BUFFER,
 			cwd: options?.cwd,
-			env: options?.env ? { ...process.env, ...options.env } : undefined,
+			env: prepared.env,
 		})
 	}
 }
@@ -159,12 +167,17 @@ export const resourcesPlugin = definePlugin('resources')
 		}),
 		handler: async (ctx, input) => {
 			const fs = ctx.platform.fs
-			const exec = makeExec(ctx.platform.process)
 			const targetDir = await resolveTargetDir(ctx.pluginConfig?.targetDir, {
 				sessionId: String(ctx.sessionId),
 				sessionDir: ctx.environment.sessionDir,
 				workspaceDir: ctx.environment.workspaceDir,
 			})
+			// Refused before anything is written there.
+			const { sandbox } = ctx.environment
+			if (sandbox instanceof SessionSandbox && !sandbox.coversWriting(ctx.environment, targetDir)) {
+				throw new Error(`Cannot inject into ${targetDir}: commands of a sandboxed session cannot write there. Choose a directory in the session or the workspace, or list it in 'extraBinds' with mode 'rw'.`)
+			}
+			const exec = makeExec(ctx.platform.process, ctx.environment)
 			const resourceId = crypto.randomUUID()
 			const sessionRoots = [ctx.environment.sessionDir, ctx.environment.workspaceDir].filter((dir) => dir !== undefined)
 			// Agent commands can write around the target, so a link there must not lead the host elsewhere.

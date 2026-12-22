@@ -34,7 +34,7 @@ export interface PostInjectRule {
 	cwd?: 'target' | 'session'
 	/** Command + args. */
 	run: [string, ...string[]]
-	/** Environment overrides, merged into process.env. */
+	/** Variables on top of the basics (PATH, HOME, locale) the command gets from the host. */
 	env?: Record<string, string>
 	/** Command timeout in ms. Default 300000 (5 min). */
 	timeoutMs?: number

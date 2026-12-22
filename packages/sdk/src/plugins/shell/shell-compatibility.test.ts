@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ShellConfinement, ShellRunner, ShellRunOptions, ShellRunResult } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
+import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
 import { ShellExecutor } from './executor.js'
 
 const fs = createNodePlatform().fs
@@ -11,7 +12,7 @@ describe('legacy shell runner compatibility', () => {
 	let root = ''
 	beforeAll(async () => {
 		root = await mkdtemp('/tmp/roj-shell-compatibility-')
-		await Promise.all(['session/sub', 'workspace/sub', 'readonly/sub'].map((path) => mkdir(join(root, path), { recursive: true })))
+		await Promise.all(['sessions/session/sub', 'workspace/sub', 'readonly/sub'].map((path) => mkdir(join(root, path), { recursive: true })))
 	})
 	afterAll(async () => {
 		await rm(root, { recursive: true, force: true })
@@ -39,7 +40,7 @@ describe('legacy shell runner compatibility', () => {
 				},
 				{ fs, shell: runner },
 			)
-			const environment = { sessionDir: join(root, 'session'), workspaceDir: join(root, 'workspace'), sandboxed: true }
+			const environment = createSandboxedEnvironment(fs, { dataDir: root, sessionId: 'session', workspaceDir: join(root, 'workspace') })
 			for (const directory of ['session', 'workspace', 'readonly']) {
 				const result = await executor.execute({ command: 'cat', cwd: `/home/user/${directory}/sub`, stdin: 'input', timeout: 300 }, environment)
 				expect(result.ok).toBe(true)
@@ -48,7 +49,7 @@ describe('legacy shell runner compatibility', () => {
 				expect(result.value).not.toHaveProperty('truncated')
 			}
 			expect(calls.map((call) => call.cwd)).toEqual(
-				['session', 'workspace', 'readonly'].map((directory) => (confinement === 'paths' ? `/home/user/${directory}/sub` : join(root, directory, 'sub'))),
+				['session', 'workspace', 'readonly'].map((directory) => (confinement === 'paths' ? `/home/user/${directory}/sub` : join(directory === 'session' ? environment.sessionDir : join(root, directory), 'sub'))),
 			)
 			for (const call of calls) {
 				expect(call).toMatchObject({ command: 'cat', stdin: 'input', timeoutMs: 300, env: { COMPAT: 'value' } })

@@ -13,6 +13,7 @@ import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Platform } from '~/platform/index.js'
 import type { ServicePidRegistry } from '~/plugins/services/pid-registry.js'
 import type { PortPool } from '~/plugins/services/port-pool.js'
+import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
 import type { EventStore } from './events/event-store.js'
@@ -131,6 +132,10 @@ export interface CreateSystemOptions<TPlugins extends readonly PluginDefinition<
 	pidRegistry?: ServicePidRegistry
 	/** Host-environment adapters (filesystem, process). */
 	platform: Platform
+	/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none. */
+	extraBinds?: readonly ExtraBind[]
+	/** Holds the workspaces that callers name when they create a session of a sandboxed preset. */
+	workspacesDir?: string
 	/**
 	 * Evict a resident session runtime after this long idle. Absent or `0` keeps
 	 * every runtime resident, which is the default for programmatic SDK use.
@@ -174,6 +179,8 @@ export function createSystem<const TPlugins extends readonly PluginDefinition<st
 		portPool,
 		pidRegistry,
 		platform,
+		extraBinds,
+		workspacesDir,
 		sessionIdleTimeoutMs,
 		writeQueueTimeoutMs,
 		holdInterruptedWork,
@@ -205,6 +212,8 @@ export function createSystem<const TPlugins extends readonly PluginDefinition<st
 		portPool,
 		pidRegistry,
 		platform,
+		extraBinds,
+		workspacesDir,
 		sessionIdleTimeoutMs,
 		writeQueueTimeoutMs,
 		holdInterruptedWork,

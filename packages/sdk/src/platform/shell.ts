@@ -32,10 +32,10 @@ export interface ShellGrant {
 }
 
 /** A path inside the grants, as the command sees it, that the command finds empty and cannot change. A write to a file may seem to succeed. */
-export interface ShellMask {
-	path: string
-	kind: 'directory' | 'file'
-}
+export type ShellMask =
+	| { path: string; kind: 'directory' }
+	/** `source` is an empty file on the host that no command can write to: tools can read and copy it, unlike a device. */
+	| { path: string; kind: 'file'; source: string }
 
 export interface ShellRunOptions {
 	/** One command line, already assembled and escaped by the caller. */
