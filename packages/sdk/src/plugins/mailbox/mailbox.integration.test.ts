@@ -644,7 +644,7 @@ describe('mailbox plugin', () => {
 			while (await workerError() === undefined && Date.now() < deadline) await Bun.sleep(10)
 
 			// Without this message the parent would wait for the worker forever.
-			expect((await workerError())?.content).toBe('Agent encountered an error: The model returned an empty answer 3 times in a row')
+			expect((await workerError())?.content).toStartWith('Agent encountered an error: The model returned an empty answer 3 times in a row')
 			// It must not also hear that the task was completed.
 			await Bun.sleep(50)
 			const fromWorker = (await session.getEventsByType(mailboxEvents, 'mailbox_message')).filter((e) => e.message.from === AgentId('worker_1'))

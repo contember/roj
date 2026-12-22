@@ -11,7 +11,7 @@ import z4 from 'zod/v4'
 import { COMMUNICATOR_ROLE, ORCHESTRATOR_ROLE } from '~/core/agents/agent-roles.js'
 import { AgentId, generateAgentId } from '~/core/agents/schema.js'
 import type { AgentState } from '~/core/agents/state.js'
-import { agentEvents, getChildren } from '~/core/agents/state.js'
+import { agentEvents, getChildren, resumeRefusal } from '~/core/agents/state.js'
 import { AgentErrors, createDomainError, type DomainError, MethodErrors, SessionErrors, ValidationErrors } from '~/core/errors.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent } from '~/core/events/types.js'
@@ -365,6 +365,8 @@ export class Session {
 		if (!agentState || (agentState.status !== 'paused' && agentState.status !== 'errored')) {
 			return Err(ValidationErrors.invalid('Agent is not paused or errored'))
 		}
+		const refusal = resumeRefusal(agentState)
+		if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 		await this.store.emit(withSessionId(
 			this.id,
