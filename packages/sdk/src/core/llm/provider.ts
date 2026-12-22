@@ -15,7 +15,7 @@ import type { ToolCallId } from '~/core/tools/schema.js'
 import type { Result } from '~/lib/utils/result.js'
 import { ProviderMessageValidationError } from './message-sanitization.js'
 import z from 'zod/v4'
-import { type FinishReason, type LLMErrorType, ModelId, type ProviderErrorDetail } from './schema.js'
+import { type LLMErrorType, ModelId, type ProviderErrorDetail } from './schema.js'
 
 // Re-export LLMMessage types from agents/state for backwards compatibility
 export type { AssistantLLMMessage, LLMMessage, ReasoningDetails, SystemLLMMessage, ThinkingBlocks, ToolCall, ToolLLMMessage, UserLLMMessage }
@@ -188,7 +188,7 @@ export interface ProviderHttpRequest {
 export interface InferenceResponse {
 	content: string | null
 	toolCalls: ToolCall[]
-	finishReason: FinishReason
+	finishReason: 'stop' | 'tool_calls' | 'length' | 'error'
 	metrics: LLMMetrics
 	/** Provider-specific request ID (e.g., OpenRouter generation ID for fetching stats) */
 	providerRequestId?: string
@@ -237,7 +237,18 @@ export interface LLMError {
 	responseBody?: string
 	/** The provider's error response, parsed and truncated for the event log */
 	providerError?: ProviderErrorDetail
+	/** Usage of an answer that was billed but cannot be used */
+	metrics?: LLMMetrics
 	cause?: unknown
+}
+
+/**
+ * The error for an answer the model refused or the provider's filter stopped. An error, not a response, so that no
+ * caller takes the refusal's words or cut-off text for content; the call log keeps the whole answer.
+ */
+export function unusableAnswerError(type: 'refusal' | 'content_filter', answer: unknown, metrics: LLMMetrics, refusal?: string | null): LLMError {
+	const message = type === 'refusal' ? 'The model refused to answer' : "The provider's content filter stopped the answer"
+	return { type, message: refusal ? `${message}: ${refusal}` : message, responseBody: JSON.stringify(answer), metrics }
 }
 
 /**

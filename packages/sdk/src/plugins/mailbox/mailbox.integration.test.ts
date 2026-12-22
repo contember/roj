@@ -613,7 +613,7 @@ describe('mailbox plugin', () => {
 
 			const harness = new TestHarness({
 				presets: [createMultiAgentPreset([
-					{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] },
+					{ name: 'worker', system: 'Worker agent.', tools: [], agents: [], plugins: [{ pluginName: 'mailbox', config: { sendCompletionMessage: true } }] },
 				], { orchestratorSystem: 'Orchestrator agent.' })],
 				mockHandler: (request) => {
 					if (request.systemPrompt.includes('Orchestrator')) {
@@ -645,6 +645,10 @@ describe('mailbox plugin', () => {
 
 			// Without this message the parent would wait for the worker forever.
 			expect((await workerError())?.content).toBe('Agent encountered an error: The model returned an empty answer 3 times in a row')
+			// It must not also hear that the task was completed.
+			await Bun.sleep(50)
+			const fromWorker = (await session.getEventsByType(mailboxEvents, 'mailbox_message')).filter((e) => e.message.from === AgentId('worker_1'))
+			expect(fromWorker).toHaveLength(1)
 			// Initial + 2 retries = 3 worker LLM calls
 			expect(workerCalls).toBe(3)
 

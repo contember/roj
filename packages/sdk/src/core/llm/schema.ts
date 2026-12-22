@@ -55,15 +55,6 @@ export const isRetryableLLMErrorType = (type: LLMErrorType): boolean =>
 export const isUnusableAnswerErrorType = (type: LLMErrorType): boolean =>
 	type === 'empty_response' || type === 'refusal' || type === 'content_filter'
 
-// ============================================================================
-// Finish reason
-// ============================================================================
-
-/** Why the model stopped. `refusal` and `content_filter` answers may carry text that was cut off. */
-export const finishReasonSchema = z.enum(['stop', 'tool_calls', 'length', 'error', 'refusal', 'content_filter'])
-
-export type FinishReason = z.infer<typeof finishReasonSchema>
-
 /**
  * Why an inference failed, for a stop report: the model and the provider's answer. The request is never included, but
  * the provider's own message may quote part of it (e.g. the path of an invalid content block).

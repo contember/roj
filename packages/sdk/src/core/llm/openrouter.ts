@@ -18,7 +18,7 @@ import type {
 	ProviderHttpRequest,
 	RawInferenceRequest,
 } from './provider.js'
-import { mapProviderError, parseProviderErrorBody, retryAfterMs } from './provider.js'
+import { mapProviderError, parseProviderErrorBody, retryAfterMs, unusableAnswerError } from './provider.js'
 import { DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS, ProviderRequestAbortError, runProviderRequest } from './provider-request.js'
 import { limitDocumentBytes, omitDocumentData, resolveDocuments } from './document-content.js'
 import { sanitizeProviderMessages } from './message-sanitization.js'
@@ -255,13 +255,6 @@ export class OpenRouterProvider implements LLMProvider {
 					}),
 				)
 
-				const content = this.extractContent(choice.message.content)
-				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
-				if (choice.finish_reason === 'error' && !hasAnswer) {
-					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
-				}
-				const refusal = hasAnswer ? undefined : choice.message.refusal || undefined
-
 				const promptTokens = data.usage?.prompt_tokens ?? 0
 				const completionTokens = data.usage?.completion_tokens ?? 0
 				const cost = data.usage?.cost
@@ -279,11 +272,20 @@ export class OpenRouterProvider implements LLMProvider {
 					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
 				}
 
+				const content = this.extractContent(choice.message.content)
+				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
+				if (choice.native_finish_reason === 'refusal' || (!hasAnswer && choice.message.refusal)) {
+					return Err(unusableAnswerError('refusal', data, metrics, choice.message.refusal))
+				}
+				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, metrics))
+				if (choice.finish_reason === 'error' && !hasAnswer) {
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
+				}
+
 				return Ok({
-					// The refusal's words are kept for the call log; the agent does not use a refused answer.
-					content: refusal ?? content,
+					content,
 					toolCalls,
-					finishReason: refusal !== undefined || choice.native_finish_reason === 'refusal' ? 'refusal' : this.mapFinishReason(choice.finish_reason),
+					finishReason: this.mapFinishReason(choice.finish_reason),
 					metrics,
 					providerRequestId: data.id,
 					reasoning: choice.message.reasoning || undefined,
@@ -479,8 +481,6 @@ export class OpenRouterProvider implements LLMProvider {
 				return 'length'
 			case 'error':
 				return 'error'
-			case 'content_filter':
-				return 'content_filter'
 			default:
 				return 'stop'
 		}

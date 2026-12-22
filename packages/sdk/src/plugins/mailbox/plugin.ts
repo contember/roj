@@ -192,6 +192,8 @@ export const mailboxPlugin = definePlugin("mailbox")
 	.hook("onComplete", async (ctx) => {
 		if (!ctx.agentState.parentId) return null;
 		if (!ctx.pluginAgentConfig?.sendCompletionMessage) return null;
+		// A failed turn also ends here; the parent got its error from onError.
+		if (ctx.agentState.status === "errored") return null;
 
 		await ctx.self.send({
 			fromAgentId: ctx.agentId,

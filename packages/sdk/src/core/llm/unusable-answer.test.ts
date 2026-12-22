@@ -22,21 +22,24 @@ const anthropic = (stopReason: string, content: unknown[]) =>
 		fetch: respondWith({ id: 'msg-1', type: 'message', role: 'assistant', model: 'claude-test', content, stop_reason: stopReason, usage: { input_tokens: 10, output_tokens: 0 } }),
 	}).inference(request)
 
-describe('finish reasons of an answer that cannot be used', () => {
-	test('Anthropic: a refusal is not a normal stop', async () => {
-		expect(await anthropic('refusal', [])).toMatchObject({ ok: true, value: { content: null, finishReason: 'refusal' } })
+describe('answers that cannot be used', () => {
+	test('Anthropic: a refusal is an error that keeps the usage and the raw answer', async () => {
+		const refused = await anthropic('refusal', [{ type: 'text', text: 'The first half of' }])
+		expect(refused).toMatchObject({ ok: false, error: { type: 'refusal', metrics: { promptTokens: 10 } } })
+		expect(JSON.stringify(refused)).toContain('The first half of')
 		expect(await anthropic('end_turn', [])).toMatchObject({ ok: true, value: { content: null, finishReason: 'stop' } })
 	})
 
-	test('OpenRouter: a content filter stop is not a normal stop', async () => {
-		expect(await openRouter({ message: { content: '' }, finish_reason: 'content_filter' })).toMatchObject({ ok: true, value: { finishReason: 'content_filter' } })
+	test('OpenRouter: a content filter stop is an error, also when it cut off some text', async () => {
+		expect(await openRouter({ message: { content: 'The first half of' }, finish_reason: 'content_filter' }))
+			.toMatchObject({ ok: false, error: { type: 'content_filter', metrics: { promptTokens: 10 } } })
 	})
 
 	test('OpenRouter: a refusal is recognized by its message and by the native reason', async () => {
 		expect(await openRouter({ message: { content: null, refusal: 'I cannot help with that.' }, finish_reason: 'stop' }))
-			.toMatchObject({ ok: true, value: { content: 'I cannot help with that.', finishReason: 'refusal' } })
+			.toMatchObject({ ok: false, error: { type: 'refusal', message: 'The model refused to answer: I cannot help with that.' } })
 		expect(await openRouter({ message: { content: null }, finish_reason: 'stop', native_finish_reason: 'refusal' }))
-			.toMatchObject({ ok: true, value: { finishReason: 'refusal' } })
+			.toMatchObject({ ok: false, error: { type: 'refusal' } })
 		expect(await openRouter({ message: { content: 'Hi', refusal: null }, finish_reason: 'stop', native_finish_reason: 'end_turn' }))
 			.toMatchObject({ ok: true, value: { content: 'Hi', finishReason: 'stop' } })
 	})
