@@ -229,6 +229,9 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		for (const [source, dest] of [['dir/a', 'dir/a'], ['dir/a', 'link/a'], ['dir', 'dir/copy'], ['dir', 'dir'], ['dir', 'link/new/copy']]) {
 			expect(await outcome(fs.cp(join(root, source), join(root, dest), { recursive: true, force: true }))).toBe('EINVAL')
 		}
+		const nested = join(root, 'link/new')
+		const missingRoot = confineFs(createBunFileSystem(), [root, nested])
+		expect(await outcome(missingRoot.cp(join(root, 'dir'), nested, { recursive: true }))).toBe('EINVAL')
 		expect(await readdir(join(root, 'dir'))).toEqual(['a'])
 		expect(await readFile(join(root, 'dir/a'), 'utf-8')).toBe('kept')
 	})

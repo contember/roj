@@ -149,11 +149,7 @@ export class ZipPreprocessor implements Preprocessor {
 			await unpackZip(this.processRunner, filePath, staging.outputDir, { signal })
 		} catch (error) {
 			if (signal.aborted) return Err(preprocessingAbortError(signal))
-			const message = error instanceof Error ? error.message : String(error)
-			if (message.includes('ENOENT')) {
-				return Err(new Error('unzip not found'))
-			}
-			return Err(new Error(`unzip failed: ${message}`))
+			return Err(error instanceof Error ? error : new Error(String(error)))
 		}
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 

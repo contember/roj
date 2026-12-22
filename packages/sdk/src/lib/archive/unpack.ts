@@ -13,7 +13,12 @@ export async function unpackZip(
 ): Promise<void> {
 	const run = { timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBuffer: MAX_BUFFER, signal: options.signal }
 	const exclude = options.exclude?.length ? ['-x', ...options.exclude] : []
-	await process.execFile('unzip', ['-q', '-o', archive, '-d', dir, ...exclude], run)
+	try {
+		await process.execFile('unzip', ['-q', '-o', archive, '-d', dir, ...exclude], run)
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error)
+		throw new Error(message.includes('ENOENT') ? 'unzip not found' : `unzip failed: ${message}`, { cause: error })
+	}
 	try {
 		await process.execFile('chmod', ['-R', 'u+rX', dir], run)
 	} catch (error) {
@@ -26,7 +31,8 @@ export async function removeUnpacked(host: { fs: FileSystem; process: ProcessRun
 	try {
 		await host.fs.rm(dir, { recursive: true, force: true })
 	} catch {
-		await host.process.execFile('chmod', ['-R', 'u+rwX', dir], { timeout: DEFAULT_TIMEOUT_MS })
+		// When this fails too, the second attempt says why.
+		await host.process.execFile('chmod', ['-R', 'u+rwX', dir], { timeout: DEFAULT_TIMEOUT_MS }).catch(() => {})
 		await host.fs.rm(dir, { recursive: true, force: true })
 	}
 }

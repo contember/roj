@@ -286,7 +286,7 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		expect(await discovered(hostSkills)).toBe(1)
 
 		const skillPath = join(agentSkills, 'linked/SKILL.md')
-		expect((await loadSkillContent(skillFileSystem(fs, skillPath, [sessionDir]), skillPath)).ok).toBe(false)
+		expect((await loadSkillContent(await skillFileSystem(fs, skillPath, [sessionDir]), skillPath)).ok).toBe(false)
 	})
 
 	test('a skill in the workspace is confined also when the source is the directory above it', async () => {
@@ -297,9 +297,14 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		await writeFile(join(base, 'projects/shared/SKILL.md'), skill('shared'))
 		await writeFile(join(outside, 'SKILL.md'), skill('linked'))
 		await symlink(join(outside, 'SKILL.md'), join(workspace, 'SKILL.md'))
-		const result = await discoverSkills(fs, [join(base, 'projects')], base, [sessionDir, workspace])
-		if (!result.ok) throw new Error(result.error.message)
-		expect(result.value.map((found) => found.name)).toEqual(['shared'])
+		await symlink(join(base, 'projects'), join(base, 'alias'))
+		for (const source of ['projects', 'alias']) {
+			const result = await discoverSkills(fs, [join(base, source)], base, [sessionDir, workspace])
+			if (!result.ok) throw new Error(result.error.message)
+			expect(result.value.map((found) => found.name)).toEqual(['shared'])
+			const linked = join(base, source, 'workspace/SKILL.md')
+			expect((await loadSkillContent(await skillFileSystem(fs, linked, [sessionDir, workspace]), linked)).ok).toBe(false)
+		}
 	})
 
 	test('a skills directory that leads out of the workspace is skipped, and the session still opens', async () => {
@@ -345,7 +350,10 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 				tempRoot = dirname(args[2])
 				tempMode = (await stat(tempRoot)).mode & 0o777
 			}
-			return execFile(file, args, options)
+			const result = await execFile(file, args, options)
+			// As an archive can carry it: the owner alone may not read the file.
+			if (file === 'unzip' && args[0] === '-q') await chmod(join(args[args.indexOf('-d') + 1], 'fixed/run.sh'), 0o055)
+			return result
 		}
 		try {
 			const session = await harness.createSession('test')

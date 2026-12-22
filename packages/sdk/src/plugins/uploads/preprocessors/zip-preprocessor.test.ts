@@ -281,6 +281,19 @@ describe('ZipPreprocessor archive inspection', () => {
 		expect(await platform.fs.exists(dirname(staging))).toBe(false)
 	})
 
+	it('names the tool that failed', async () => {
+		const process: ProcessRunner = {
+			...platform.process,
+			async execFile(command, args) {
+				if (command === 'chmod') throw new Error('spawn chmod ENOENT')
+				return { stdout: args[0] === '-Z' ? zipListing([{ name: 'a.txt', size: 4 }]) : '', stderr: '' }
+			},
+		}
+		const preprocessor = new ZipPreprocessor({ registry: new PreprocessorRegistry(), logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir })
+		const result = await preprocessor.process(localZip('/a.zip'), 'application/zip', createContext())
+		expect(result).toMatchObject({ ok: false, error: { message: 'chmod of the extracted files failed' } })
+	})
+
 	it('stores a read-only entry as read-only', async () => {
 		const process: ProcessRunner = {
 			...platform.process,

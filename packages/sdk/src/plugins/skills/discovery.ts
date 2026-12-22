@@ -170,12 +170,21 @@ export function parseSkillFile(
  * The file system to read a skill with. In a directory agent commands can write to, a link must not lead out of
  * those directories; elsewhere the host's own layout decides.
  */
-export function skillFileSystem(fs: FileSystem, skillPath: string, agentDirs: readonly string[]): FileSystem {
-	return isInAgentDirectory(skillPath, agentDirs) ? confineFs(fs, agentDirs) : fs
+export async function skillFileSystem(fs: FileSystem, skillPath: string, agentDirs: readonly string[]): Promise<FileSystem> {
+	return await isInAgentDirectory(fs, skillPath, path.dirname(skillPath), agentDirs) ? confineFs(fs, agentDirs) : fs
 }
 
-function isInAgentDirectory(target: string, agentDirs: readonly string[]): boolean {
-	return agentDirs.some((dir) => isUnder(path.resolve(dir), path.resolve(target)))
+/** Also when `target` has a name elsewhere that leads there: `dir` is the part of its path the host may have linked. */
+async function isInAgentDirectory(fs: FileSystem, target: string, dir: string, agentDirs: readonly string[]): Promise<boolean> {
+	if (agentDirs.some((agentDir) => isUnder(path.resolve(agentDir), path.resolve(target)))) return true
+	const realDir = await realPathOf(fs, dir)
+	const realTarget = path.join(realDir, path.relative(dir, target))
+	for (const agentDir of agentDirs) if (isUnder(await realPathOf(fs, agentDir), realTarget)) return true
+	return false
+}
+
+async function realPathOf(fs: FileSystem, dir: string): Promise<string> {
+	return await fs.realpath(dir).catch(() => path.resolve(dir))
 }
 
 /**
@@ -197,7 +206,8 @@ export async function discoverSkills(
 		const sourcePath = path.isAbsolute(source)
 			? source
 			: path.resolve(basePath, source)
-		const fs = skillFileSystem(hostFs, sourcePath, agentDirs)
+		const agentSource = await isInAgentDirectory(hostFs, sourcePath, sourcePath, agentDirs)
+		const fs = agentSource ? confineFs(hostFs, agentDirs) : hostFs
 
 		let entries: Dirent[]
 		try {
@@ -206,6 +216,7 @@ export async function discoverSkills(
 
 			const stat = await fs.stat(sourcePath)
 			if (!stat.isDirectory()) {
+				if (agentSource) throw new Error(`not a directory: ${sourcePath}`)
 				return Err({
 					type: 'discovery_error',
 					message: `Skills source is not a directory`,
@@ -227,9 +238,11 @@ export async function discoverSkills(
 			.filter((entry) => entry.isDirectory())
 			.map((entry) => path.join(sourcePath, entry.name, 'SKILL.md'))
 		// Judged one by one: a source outside the agent's directories can still contain one of them.
+		const agentFiles = new Set<string>()
+		for (const file of candidates) if (await isInAgentDirectory(hostFs, file, sourcePath, agentDirs)) agentFiles.add(file)
 		const contents = new Map<string, string | undefined>()
 		for (const [reader, confined] of [[hostFs, false], [confineFs(hostFs, agentDirs), true]] as const) {
-			const files = candidates.filter((file) => isInAgentDirectory(file, agentDirs) === confined)
+			const files = candidates.filter((file) => agentFiles.has(file) === confined)
 			if (files.length === 0) continue
 			const read = await readTextFilesOrUndefined(reader, files)
 			for (const [index, file] of files.entries()) contents.set(file, read[index])

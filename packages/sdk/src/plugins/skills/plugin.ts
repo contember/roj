@@ -44,7 +44,7 @@ async function readSkillContent(
 	if (meta.source === 'inline') {
 		return Ok(meta.content)
 	}
-	const result = await loadSkillContent(skillFileSystem(ctx.platform.fs, meta.sourcePath, agentDirectories(ctx.environment)), meta.sourcePath)
+	const result = await loadSkillContent(await skillFileSystem(ctx.platform.fs, meta.sourcePath, agentDirectories(ctx.environment)), meta.sourcePath)
 	if (!result.ok) {
 		return Err({ message: result.error.message })
 	}

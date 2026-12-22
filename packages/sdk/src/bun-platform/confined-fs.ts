@@ -178,12 +178,11 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 	async function leadsInto(source: string, dest: string): Promise<boolean> {
 		if (isUnder(source, dest)) return true
 		if (!(await fs.lstat(source)).isDirectory()) return false
+		// Looked up outside the roots too: a root need not exist yet, and the answer can only refuse the copy.
 		let existing = dest
-		while (!(await fs.exists(existing))) {
-			if (isRoot(existing)) return false
-			existing = dirname(existing)
-		}
-		return isUnder(await fs.realpath(source), await fs.realpath(existing))
+		let real: string | undefined
+		while ((real = await fsp.realpath(existing).catch(() => undefined)) === undefined) existing = dirname(existing)
+		return isUnder(await fs.realpath(source), real)
 	}
 
 	async function copy(source: string, dest: string, options: { recursive?: boolean; force?: boolean }): Promise<void> {
