@@ -96,7 +96,10 @@ export interface ServiceConfig {
 	 * resolved the same way.
 	 */
 	cwd?: string | ((args: ServiceCwdArgs) => string | Promise<string>)
-	/** Additional environment variables, resolved after cwd and before spawn */
+	/**
+	 * Environment variables, resolved after cwd and before spawn. The service inherits only basics such as
+	 * PATH, HOME, locale and TMPDIR from the host process; anything else it reads has to be listed here.
+	 */
 	env?: Record<string, string> | ((args: ServiceCommandArgs) => Record<string, string> | Promise<Record<string, string>>)
 	/** Return false to make start/autoStart skip this service for the current workspace. */
 	availableWhen?: (args: ServiceAvailabilityArgs) => boolean | Promise<boolean>

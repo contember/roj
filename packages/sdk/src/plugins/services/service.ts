@@ -10,6 +10,7 @@ import { resolve } from 'node:path'
 import type { SessionCloseReason } from '~/core/plugins/plugin-builder.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import type { Result } from '~/lib/utils/result.js'
+import { inheritHostEnv } from '~/lib/utils/host-env.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ChildProcess, ProcessRunner } from '~/platform/process.js'
@@ -19,6 +20,9 @@ import type { ServiceConfig, ServiceStartArgs, ServiceStatus, ServiceStopSource 
 import type { ToolError } from '../../core/tools/executor.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import { RingBuffer } from '../../lib/logger/ring-buffer.js'
+
+/** Dev servers and package runners keep scratch files in the host's temp dir, which can be per-user. */
+const SERVICE_ENV_VARS = ['TMPDIR']
 
 // ============================================================================
 // PID start-time helper (Linux only)
@@ -533,7 +537,7 @@ export class ServiceExecutor {
 
 		const child = this.processRunner.spawn(shell, [shellFlag, command], {
 			cwd,
-			env: { ...process.env, ...serviceEnv, PORT: String(port) },
+			env: { ...inheritHostEnv(SERVICE_ENV_VARS), ...serviceEnv, PORT: String(port) },
 			detached: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		})

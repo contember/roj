@@ -75,7 +75,7 @@ const devService: ServiceConfig = {
   description: 'Development server',
   command: ({ port }) => `bunx vite --port ${port}`,
   cwd?: string,                                // default: workspace
-  env?: Record<string, string>,
+  env?: Record<string, string>,                // added to the few inherited variables, see below
   autoStart?: boolean,                         // default false
   readyPattern?: string,                       // regex to detect "ready" in stdout
   gracefulStopMs?: number,                     // SIGTERM→SIGKILL window (default 5000)
@@ -85,6 +85,7 @@ const devService: ServiceConfig = {
 ```
 
 - `command` as a function receives `{ port }` from a pool — pass it to the binary's `--port` flag.
+- From the host's environment the service inherits only `PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_ALL`, `TZ` and `TMPDIR`. Values in `env` win over those, and the allocated `PORT` wins over both. Declare anything else the service reads, proxy settings included: `env: { NAME: process.env.NAME! }`.
 - Wire by putting `services: [devService]` on the agent. SPA-side: `useChat({ services: ['dev'] })` + `usePreviewUrl()`.
 - `autoStart: true` ⇒ up on session create. Default = on-demand (preferable for expensive services).
 

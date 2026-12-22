@@ -937,6 +937,50 @@ describe('services plugin', () => {
 				await rm(workspaceDir, { recursive: true, force: true })
 			}
 		})
+
+		it('starts a service with an explicit environment instead of the host process environment', async () => {
+			const workspaceDir = await mkdtemp(join(tmpdir(), 'roj-svc-env-'))
+			const hostEnv = { ROJ_TEST_HOST_ONLY: 'host-value', LANG: 'C', TMPDIR: tmpdir() }
+			const originalEnv = Object.keys(hostEnv).map((name) => [name, process.env[name]] as const)
+			Object.assign(process.env, hostEnv)
+
+			const envService: ServiceConfig = {
+				type: 'env',
+				description: 'Service that records its environment',
+				command: 'env > env.txt && echo READY && sleep 60',
+				env: { ROJ_TEST_DECLARED: 'config-value', LANG: 'C.UTF-8', PORT: '1' },
+				readyPattern: 'READY',
+			}
+
+			try {
+				const harness = createServicesHarness({
+					presets: [createServicesPreset([envService], ['env'], new PortPool(), { workspaceDir })],
+					llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+				})
+				const session = await harness.createSession('test')
+				const startResult = await session.callPluginMethod('services.start', {
+					sessionId: String(session.sessionId),
+					agentId: String(session.getEntryAgentId()!),
+					serviceType: 'env',
+				})
+				expect(startResult.ok).toBe(true)
+				await waitForServiceStatus(session, 'env', 'ready')
+
+				const port = selectPluginState<Map<string, ServiceEntry>>(session.state, 'services')?.get('env')?.port
+				const lines = (await readFile(join(workspaceDir, 'env.txt'), 'utf-8')).split('\n')
+				expect(lines.filter((line) => line.startsWith('ROJ_TEST_HOST_ONLY='))).toEqual([])
+				for (const name of ['PATH', 'HOME', 'TMPDIR']) expect(lines).toContain(`${name}=${process.env[name]}`)
+				expect(lines).toContain('ROJ_TEST_DECLARED=config-value')
+				expect(lines).toContain('LANG=C.UTF-8')
+				expect(lines).toContain(`PORT=${port}`)
+			} finally {
+				for (const [name, value] of originalEnv) {
+					if (value === undefined) delete process.env[name]
+					else process.env[name] = value
+				}
+				await rm(workspaceDir, { recursive: true, force: true })
+			}
+		})
 	})
 
 	// =========================================================================

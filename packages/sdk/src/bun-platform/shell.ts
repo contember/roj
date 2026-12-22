@@ -7,6 +7,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { resolve } from 'node:path'
+import { inheritHostEnv } from '../lib/utils/host-env.js'
 import type { ProcessRunner, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
 import { createBunProcessRunner } from './process.js'
 
@@ -29,17 +30,6 @@ const reportedLimits = new Set<string>()
 
 /** Grace period before SIGKILL after SIGTERM (ms) */
 const GRACEFUL_KILL_DELAY_MS = 5000
-
-/** Host environment a command inherits; everything else stays out of it. */
-const SAFE_ENV_VARS = ['PATH', 'HOME', 'USER', 'SHELL', 'TERM', 'LANG', 'LC_ALL', 'TZ']
-
-function getSafeEnv(): Record<string, string> {
-	return Object.fromEntries(
-		SAFE_ENV_VARS
-			.filter(key => process.env[key])
-			.map(key => [key, process.env[key]!]),
-	)
-}
 
 /** A command the host could not run, carrying whatever it managed to observe. */
 class ShellRunFailure extends Error {
@@ -169,7 +159,7 @@ function runCommand(
 		let stdinError: Error | undefined
 		let settled = false
 
-		const env = { ...getSafeEnv(), ...options.env }
+		const env = { ...inheritHostEnv(), ...options.env }
 
 		let child: ChildProcess
 		if (confined) {
