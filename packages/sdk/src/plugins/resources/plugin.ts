@@ -180,6 +180,7 @@ export const resourcesPlugin = definePlugin('resources')
 				const stagingDir = join(tempRoot, 'staging')
 
 				try {
+					await fs.mkdir(tempRoot, { recursive: true, mode: 0o700 })
 					await fs.mkdir(stagingDir, { recursive: true })
 					await fs.writeFile(tempPath, input.fileBuffer)
 

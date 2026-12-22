@@ -21,10 +21,11 @@
  */
 
 import * as path from 'node:path'
+import { isUnder } from '~/core/file-store/containment.js'
 import { readTextFilesOrUndefined } from '~/lib/utils/fs-batch.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { SkillMetadata } from '~/plugins/skills/schema.js'
 import { SkillId } from '~/plugins/skills/schema.js'
 
@@ -166,13 +167,23 @@ export function parseSkillFile(
 // ============================================================================
 
 /**
+ * The file system to read a skill with. In a directory agent commands can write to, a link must not lead out of
+ * those directories; elsewhere the host's own layout decides.
+ */
+export function skillFileSystem(fs: FileSystem, skillPath: string, agentDirs: readonly string[]): FileSystem {
+	return agentDirs.some((dir) => isUnder(path.resolve(dir), path.resolve(skillPath))) ? confineFs(fs, agentDirs) : fs
+}
+
+/**
  * Discover skills from configured source directories.
  * Scans each source directory for subdirectories containing SKILL.md files.
+ * `agentDirs` are the directories agent commands can write to.
  */
 export async function discoverSkills(
-	fs: FileSystem,
+	hostFs: FileSystem,
 	sources: string[],
 	basePath: string,
+	agentDirs: readonly string[] = [],
 ): Promise<Result<SkillMetadata[], SkillDiscoveryError>> {
 	const skills: SkillMetadata[] = []
 	const seenIds = new Set<string>()
@@ -182,6 +193,7 @@ export async function discoverSkills(
 		const sourcePath = path.isAbsolute(source)
 			? source
 			: path.resolve(basePath, source)
+		const fs = skillFileSystem(hostFs, sourcePath, agentDirs)
 
 		// Check if source directory exists
 		if (!(await fs.exists(sourcePath))) {

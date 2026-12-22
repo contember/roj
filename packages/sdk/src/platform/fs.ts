@@ -26,7 +26,8 @@ export interface FileSystem {
 	readFile(path: string): Promise<Buffer>
 	readFile(path: string, encoding: 'utf-8' | 'utf8'): Promise<string>
 
-	writeFile(path: string, data: string | Uint8Array): Promise<void>
+	/** `mode` is for a file the write creates, subject to the umask; a platform without permissions ignores it. */
+	writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void>
 	appendFile(path: string, data: string | Uint8Array): Promise<void>
 	/**
 	 * FileEventStore requires atomic same-directory rename, including replacement of metadata files.
@@ -34,7 +35,8 @@ export interface FileSystem {
 	 */
 	rename?(source: string, dest: string): Promise<void>
 
-	mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+	/** `mode` is for the directories it creates; a platform without permissions ignores it. */
+	mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<void>
 	readdir(path: string): Promise<string[]>
 	readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>
 

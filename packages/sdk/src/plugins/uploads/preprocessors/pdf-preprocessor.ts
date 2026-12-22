@@ -118,7 +118,7 @@ export class PdfPreprocessor implements Preprocessor {
 			this.extractAndClassifyImages(filePath, imagesDir, ctx),
 		])
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
-		await storeOutput(staging.output, ctx.files)
+		await storeOutput(this.fs, staging, ctx.files)
 
 		const markdown = textResult.ok ? textResult.value : ''
 

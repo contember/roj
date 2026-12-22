@@ -164,7 +164,7 @@ export class MarkitdownPreprocessor implements Preprocessor {
 		const [markdownResult, images] = await Promise.all([markdownTask, imageTask])
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
-		await storeOutput(staging.output, ctx.files)
+		await storeOutput(this.fs, staging, ctx.files)
 
 		if (!markdownResult.ok) return markdownResult
 

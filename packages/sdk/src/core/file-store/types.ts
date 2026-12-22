@@ -20,6 +20,8 @@ export interface FileEntry {
 
 export interface WriteOptions {
 	atomic?: boolean
+	/** Permissions of a file the write creates, subject to the umask. Not applied with `atomic`. */
+	mode?: number
 }
 
 export interface ScopeOptions {

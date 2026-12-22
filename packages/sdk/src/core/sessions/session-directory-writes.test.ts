@@ -4,9 +4,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import z from 'zod/v4'
 import { createBunFileSystem, createBunPlatform } from '~/bun-platform/index.js'
 import { AgentId } from '~/core/agents/schema.js'
@@ -26,8 +26,10 @@ import { Ok } from '~/lib/utils/result.js'
 import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
 import { FileHistoryOffloader } from '~/plugins/context-compact/history-offloader.js'
+import { discoverSkills, loadSkillContent, skillFileSystem } from '~/plugins/skills/discovery.js'
 import { JjSnapshotter } from '~/plugins/snapshotting/jj-snapshotter.js'
 import { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
+import { withStaging } from '~/plugins/uploads/preprocessors/staging.js'
 import { ZipPreprocessor } from '~/plugins/uploads/preprocessors/zip-preprocessor.js'
 import { uploadsPlugin } from '~/plugins/uploads/plugin.js'
 import { fileUploadSource } from '~/plugins/uploads/source.js'
@@ -67,7 +69,8 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 			await offloader.offload(agentId, 'first', '/session/.history/')
 			await offloader.offload(agentId, 'second', '/session/.history/')
 			const history = await readFile(join(sessionDir, '.history', agentId, 'history.md'), 'utf-8')
-			expect(history.indexOf('first')).toBeLessThan(history.indexOf('second'))
+			expect(history).toContain('first')
+			expect(history.indexOf('second')).toBeGreaterThan(history.indexOf('first'))
 		})
 
 		test('does not follow a link in place of the history file', async () => {
@@ -155,7 +158,9 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		const platform = createBunPlatform()
 		const archive = join(sessionDir, 'upload.zip')
 		await writeFile(join(base, 'inside.txt'), 'content')
-		await platform.process.execFile('zip', ['-q', '-j', archive, join(base, 'inside.txt')])
+		await writeFile(join(base, 'run.sh'), 'content')
+		await chmod(join(base, 'run.sh'), 0o700)
+		await platform.process.execFile('zip', ['-q', '-j', archive, join(base, 'inside.txt'), join(base, 'run.sh')])
 		const preprocessor = new ZipPreprocessor({
 			registry: new PreprocessorRegistry(),
 			logger: silentLogger,
@@ -172,6 +177,7 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 
 		expect((await run()).ok).toBe(true)
 		expect(await readFile(join(sessionDir, 'extracted/inside.txt'), 'utf-8')).toBe('content')
+		expect((await stat(join(sessionDir, 'extracted/run.sh'))).mode & 0o777).toBe(0o700)
 
 		await rm(join(sessionDir, 'extracted'), { recursive: true })
 		await symlink(outside, join(sessionDir, 'extracted'))
@@ -250,6 +256,35 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		} finally {
 			await harness.shutdown()
 		}
+	})
+
+	test('tool files stay private while they are staged', async () => {
+		await writeFile(join(sessionDir, 'upload.txt'), 'content')
+		const source = await fileUploadSource(fs, join(sessionDir, 'upload.txt'))
+		if (!source.ok) throw source.error
+		const mode = await withStaging({ fs, tmpDir: base }, source.value, 'upload.txt', async ({ outputDir }) =>
+			(await stat(dirname(outputDir))).mode & 0o777)
+		expect(mode).toBe(0o700)
+	})
+
+	test('a skill in the session is not read through a link that leads out of it', async () => {
+		const skill = '---\nname: linked\ndescription: d\n---\nbody'
+		await writeFile(join(base, 'SKILL.md'), skill)
+		const agentSkills = join(sessionDir, 'skills')
+		const hostSkills = join(base, 'host-skills')
+		for (const dir of [agentSkills, hostSkills]) {
+			await mkdir(join(dir, 'linked'), { recursive: true })
+			await symlink(join(base, 'SKILL.md'), join(dir, 'linked/SKILL.md'))
+		}
+		const discovered = async (source: string) => {
+			const result = await discoverSkills(fs, [source], base, [sessionDir])
+			return result.ok ? result.value.length : result.error
+		}
+		expect(await discovered(agentSkills)).toBe(0)
+		expect(await discovered(hostSkills)).toBe(1)
+
+		const skillPath = join(agentSkills, 'linked/SKILL.md')
+		await expect(loadSkillContent(skillFileSystem(fs, skillPath, [sessionDir]), skillPath)).rejects.toThrow('EACCES')
 	})
 
 	test('uploads of one session do not reach the uploads of another through a link', async () => {

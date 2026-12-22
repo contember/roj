@@ -11,6 +11,7 @@ import { createTool, type ToolDefinition } from '~/core/tools/definition.js'
 import { getImageMimeType } from '~/lib/mime.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { Result } from '~/lib/utils/result.js'
+import { confineFs } from '~/platform/fs.js'
 import type { ToolError } from '../../core/tools/executor.js'
 import {
 	ALWAYS_IGNORED_NAMES,
@@ -413,7 +414,7 @@ export const filesystemPlugin = definePlugin('filesystem')
 		handler: async (ctx, input) => {
 			const baseDir = ctx.environment.sessionDir
 			try {
-				const entries = await listDirectory(ctx.platform.fs, baseDir, input.path ?? '')
+				const entries = await listDirectory(confineFs(ctx.platform.fs, [baseDir]), baseDir, input.path ?? '')
 				return Ok({ entries, path: input.path ?? '', root: 'session' })
 			} catch (e) {
 				if (e instanceof ListingError) {
@@ -439,15 +440,16 @@ export const filesystemPlugin = definePlugin('filesystem')
 			const subPath = input.path ?? ''
 
 			try {
+				const fs = confineFs(ctx.platform.fs, [resolvedWorkspace])
 				if (input.recursive) {
 					const targetDir = subPath ? preventTraversal(resolvedWorkspace, subPath) : resolvedWorkspace
-					if (!targetDir || (await containmentOf(ctx.platform.fs, [resolvedWorkspace], targetDir)) !== 'inside') {
+					if (!targetDir || (await containmentOf(fs, [resolvedWorkspace], targetDir)) !== 'inside') {
 						return Err(ValidationErrors.invalid('Path traversal not allowed'))
 					}
-					const entries = await listDirectoryRecursive(ctx.platform.fs, targetDir)
+					const entries = await listDirectoryRecursive(fs, targetDir)
 					return Ok({ entries, path: subPath, root: 'workspace' })
 				}
-				const entries = await listDirectory(ctx.platform.fs, resolvedWorkspace, subPath)
+				const entries = await listDirectory(fs, resolvedWorkspace, subPath)
 				return Ok({ entries, path: subPath, root: 'workspace' })
 			} catch (e) {
 				if (e instanceof ListingError) {

@@ -25,7 +25,7 @@ export function createBunFileSystem(): FileSystem {
 		readFile: ((path: string, encoding?: 'utf-8' | 'utf8') =>
 			encoding ? fsp.readFile(path, encoding) : fsp.readFile(path)) as FileSystem['readFile'],
 
-		writeFile: (path, data) => fsp.writeFile(path, data),
+		writeFile: (path, data, options) => fsp.writeFile(path, data, options),
 		appendFile: (path, data) => fsp.appendFile(path, data),
 		rename: (source, dest) => fsp.rename(source, dest),
 

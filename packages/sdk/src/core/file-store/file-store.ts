@@ -83,7 +83,7 @@ export class SessionFileStore implements FileStore {
 		try {
 			await this.confined.mkdir(dirname(resolved.value), { recursive: true })
 			if (options?.atomic === true) await this.replaceFile(resolved.value, content)
-			else await this.confined.writeFile(resolved.value, content)
+			else await this.confined.writeFile(resolved.value, content, { mode: options?.mode })
 		} catch {
 			return Err(`Failed to write: ${path}`)
 		}

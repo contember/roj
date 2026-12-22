@@ -13,10 +13,12 @@ import { ValidationErrors } from '~/core/errors.js'
 import { createEventsFactory as createEvents } from '~/core/events/types.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { SessionState } from '~/core/sessions/state.js'
 import { createTool } from '~/core/tools/definition.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
-import { discoverSkills, loadSkillContent } from './discovery.js'
+import type { Platform } from '~/platform/index.js'
+import { discoverSkills, loadSkillContent, skillFileSystem } from './discovery.js'
 import { buildLoadedSkillsMessage, formatLoadedSkills } from './prompts.js'
 import { type LoadedSkill, type LoadedSkillContent, SkillId, skillIdSchema, type SkillMetadata } from './schema.js'
 
@@ -31,14 +33,18 @@ export interface PresetSkill {
 	content: string
 }
 
+function agentDirectories({ sessionDir, workspaceDir }: SessionEnvironment): string[] {
+	return workspaceDir === undefined ? [sessionDir] : [sessionDir, workspaceDir]
+}
+
 async function readSkillContent(
-	fs: import('~/platform/fs.js').FileSystem,
+	ctx: { platform: Pick<Platform, 'fs'>; environment: SessionEnvironment },
 	meta: SkillMetadata,
 ): Promise<Result<string, { message: string }>> {
 	if (meta.source === 'inline') {
 		return Ok(meta.content)
 	}
-	const result = await loadSkillContent(fs, meta.sourcePath)
+	const result = await loadSkillContent(skillFileSystem(ctx.platform.fs, meta.sourcePath, agentDirectories(ctx.environment)), meta.sourcePath)
 	if (!result.ok) {
 		return Err({ message: result.error.message })
 	}
@@ -146,7 +152,7 @@ export const skillsPlugin = definePlugin('skills')
 			)
 		}
 
-		const fileSkillsResult = await discoverSkills(ctx.platform.fs, resolvedSources, '.')
+		const fileSkillsResult = await discoverSkills(ctx.platform.fs, resolvedSources, '.', agentDirectories(ctx.environment))
 		if (!fileSkillsResult.ok) {
 			console.warn(`[skills] Discovery failed: ${fileSkillsResult.error.message}`)
 			return { availableSkills: [] }
@@ -212,7 +218,7 @@ export const skillsPlugin = definePlugin('skills')
 			}
 
 			// Load skill content
-			const contentResult = await readSkillContent(ctx.platform.fs, skillMeta)
+			const contentResult = await readSkillContent(ctx, skillMeta)
 			if (!contentResult.ok) {
 				return Err(ValidationErrors.invalid(`Failed to load skill: ${contentResult.error.message}`))
 			}
@@ -298,7 +304,7 @@ export const skillsPlugin = definePlugin('skills')
 			}
 
 			// Load skill content
-			const contentResult = await readSkillContent(ctx.platform.fs, skillMeta)
+			const contentResult = await readSkillContent(ctx, skillMeta)
 			if (!contentResult.ok) {
 				console.warn(`[skills] Failed to load preload skill "${skillName}": ${contentResult.error.message}`)
 				continue

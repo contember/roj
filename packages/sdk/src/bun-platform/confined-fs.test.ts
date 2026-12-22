@@ -204,6 +204,7 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		await writeFile(join(source, 'linked'), 'new')
 		await writeFile(join(source, 'sub/deep'), 'deep')
 		await symlink('run.sh', join(source, 'alias'))
+		await chmod(join(source, 'sub'), 0o700)
 		const dest = join(root, 'dest')
 		await mkdir(dest)
 		await writeFile(join(dest, 'readonly'), 'old', { mode: 0o444 })
@@ -212,12 +213,38 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		await confineFs(createBunFileSystem(), [source, root]).cp(source, dest, { recursive: true, force: true })
 
 		expect((await stat(join(dest, 'run.sh'))).mode & 0o777).toBe(0o755)
+		expect((await stat(join(dest, 'sub'))).mode & 0o777).toBe(0o700)
 		expect(await readFile(join(dest, 'readonly'), 'utf-8')).toBe('new')
 		expect(await readFile(join(dest, 'linked'), 'utf-8')).toBe('new')
 		expect((await lstat(join(dest, 'linked'))).isSymbolicLink()).toBe(false)
 		expect(await readFile(join(dest, 'sub/deep'), 'utf-8')).toBe('deep')
 		expect(await readlink(join(dest, 'alias'))).toBe('run.sh')
 		await expectOutsideUntouched()
+	})
+
+	test('refuses to copy something onto itself or into itself', async () => {
+		await mkdir(join(root, 'dir'))
+		await writeFile(join(root, 'dir/a'), 'kept')
+		await symlink('dir', join(root, 'link'))
+		for (const [source, dest] of [['dir/a', 'dir/a'], ['dir/a', 'link/a'], ['dir', 'dir/copy'], ['dir', 'dir']]) {
+			expect(await outcome(fs.cp(join(root, source), join(root, dest), { recursive: true, force: true }))).toBe('EINVAL')
+		}
+		expect(await readdir(join(root, 'dir'))).toEqual(['a'])
+		expect(await readFile(join(root, 'dir/a'), 'utf-8')).toBe('kept')
+	})
+
+	test('does not remove a root', async () => {
+		await writeFile(join(root, 'a'), 'kept')
+		expect(await outcome(fs.rm(root, { recursive: true, force: true }))).toBe('EACCES')
+		expect(await readdir(root)).toEqual(['a'])
+	})
+
+	test('creates files and directories with the mode asked for', async () => {
+		await fs.mkdir(join(root, 'private/sub'), { recursive: true, mode: 0o700 })
+		await fs.writeFile(join(root, 'private/run.sh'), 'x', { mode: 0o700 })
+		for (const path of ['private', 'private/sub', 'private/run.sh']) {
+			expect((await stat(join(root, path))).mode & 0o777).toBe(0o700)
+		}
 	})
 
 	test('a copy without force keeps what is there, and a directory needs recursive', async () => {
@@ -239,7 +266,7 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		const dir = join(root, 'dir')
 		await mkdir(join(root, 'real'))
 		await symlink('real', dir)
-		// A rename changes the target in one step, so it can fall between a check and a use.
+		// A rename changes the target in one step.
 		const swap = `cd '${root}' && while :; do ln -s '${outside}' next; mv -T next dir; ln -s real next; mv -T next dir; done`
 		const swapper = Bun.spawn(['sh', '-c', swap], { stdout: 'ignore', stderr: 'ignore' })
 		const outcomes = new Set<string>()

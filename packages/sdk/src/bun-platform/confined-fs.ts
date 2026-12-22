@@ -30,6 +30,14 @@ class PathNotAllowedError extends Error {
 	}
 }
 
+class InvalidCopyError extends Error {
+	readonly code = 'EINVAL'
+	constructor(source: string, dest: string) {
+		super(`EINVAL: cannot copy ${source} to itself or into itself: ${dest}`)
+		this.name = 'InvalidCopyError'
+	}
+}
+
 class NotARegularFileError extends Error {
 	readonly code = 'EINVAL'
 	constructor(path: string) {
@@ -95,7 +103,7 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 		})
 	}
 
-	async function openForWriting(path: string, how: number): Promise<FileHandle> {
+	async function openForWriting(path: string, how: number, mode?: number): Promise<FileHandle> {
 		for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
 			try {
 				return await openExisting(path, constants.O_WRONLY | how)
@@ -104,7 +112,7 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 			}
 			try {
 				// O_EXCL never creates through a link, so a link without a target ends as EEXIST.
-				return await withEntry(path, (entry) => fsp.open(entry, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | how))
+				return await withEntry(path, (entry) => fsp.open(entry, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | how, mode))
 			} catch (error) {
 				if (!hasCode(error, 'EEXIST')) throw error
 			}
@@ -140,9 +148,9 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 
 	const assertDirectory = (path: string): Promise<void> => withHeld(path, constants.O_DIRECTORY, async () => {})
 
-	async function makeDirectories(path: string): Promise<void> {
+	async function makeDirectories(path: string, mode?: number): Promise<void> {
 		if (isRoot(path)) {
-			await fsp.mkdir(path, { recursive: true })
+			await fsp.mkdir(path, { recursive: true, mode })
 			return
 		}
 		try {
@@ -150,9 +158,9 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 		} catch (error) {
 			if (!hasCode(error, 'ENOENT')) throw error
 		}
-		await makeDirectories(dirname(path))
+		await makeDirectories(dirname(path), mode)
 		try {
-			await withEntry(path, (entry) => fsp.mkdir(entry))
+			await withEntry(path, (entry) => fsp.mkdir(entry, { mode }))
 		} catch (error) {
 			if (!hasCode(error, 'EEXIST')) throw error
 			await assertDirectory(path)
@@ -160,6 +168,7 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 	}
 
 	async function remove(path: string): Promise<void> {
+		if (isRoot(path)) throw new PathNotAllowedError(path)
 		if (!(await fs.lstat(path)).isDirectory()) return fs.unlink(path)
 		for (const name of await readdir(path)) await remove(join(path, name))
 		await withEntry(path, (entry) => fsp.rmdir(entry))
@@ -167,13 +176,20 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 
 	async function copy(source: string, dest: string, options: { recursive?: boolean; force?: boolean }): Promise<void> {
 		const stats = await fs.lstat(source)
+		const existing = await fs.lstat(dest).catch((error: unknown) => {
+			if (hasCode(error, 'ENOENT')) return null
+			throw error
+		})
+		if (existing !== null && existing.ino === stats.ino && existing.dev === stats.dev) throw new InvalidCopyError(source, dest)
 		if (stats.isDirectory()) {
 			if (!options.recursive) throw new NotARegularFileError(source)
 			await makeDirectories(dest)
 			for (const name of await readdir(source)) await copy(join(source, name), join(dest, name), options)
+			// Last, because the mode may not allow adding entries.
+			if (existing === null) await withHeld(dest, constants.O_DIRECTORY, (dir) => fsp.chmod(heldPath(dir), stats.mode & 0o777))
 			return
 		}
-		if (options.force === false && await fs.exists(dest)) return
+		if (options.force === false && existing !== null) return
 		// Replaces the entry, so a read-only file is overwritten and a link is not written through.
 		await fs.rm(dest, { force: true })
 		if (stats.isSymbolicLink()) {
@@ -182,7 +198,7 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 			return
 		}
 		await withFile(openExisting(source, 'r'), (from) =>
-			withFile(openForWriting(dest, 0), async (to) => {
+			withFile(openForWriting(dest, 0, 0o600), async (to) => {
 				await fsp.copyFile(heldPath(from), heldPath(to))
 				await to.chmod((await from.stat()).mode & 0o777)
 			}))
@@ -190,15 +206,16 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 
 	const fs: FileSystem = {
 		readFile,
-		writeFile: (path, data) => withFile(openForWriting(path, constants.O_TRUNC), (file) => file.writeFile(data)),
+		writeFile: (path, data, options) => withFile(openForWriting(path, constants.O_TRUNC, options?.mode), (file) => file.writeFile(data)),
 		appendFile: (path, data) => withFile(openForWriting(path, constants.O_APPEND), (file) => file.appendFile(data)),
 		rename: (source, dest) => withEntry(source, (from) => withEntry(dest, (to) => fsp.rename(from, to))),
 
 		mkdir: async (path, options) => {
 			const absolute = resolve(path)
-			if (options?.recursive) await makeDirectories(absolute)
-			else if (isRoot(absolute)) await fsp.mkdir(absolute)
-			else await withEntry(absolute, (entry) => fsp.mkdir(entry))
+			const mode = options?.mode
+			if (options?.recursive) await makeDirectories(absolute, mode)
+			else if (isRoot(absolute)) await fsp.mkdir(absolute, { mode })
+			else await withEntry(absolute, (entry) => fsp.mkdir(entry, { mode }))
 		},
 		readdir,
 
@@ -219,12 +236,16 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 		rm: async (path, options) => {
 			try {
 				if (options?.recursive) await remove(resolve(path))
-				else await withEntry(path, (entry) => fsp.rm(entry))
+				// Not `fsp.rm`: Node's works by path in several steps, and the entry can change between them.
+				else await withEntry(path, (entry) => fsp.unlink(entry))
 			} catch (error) {
 				if (!options?.force || !hasCode(error, 'ENOENT')) throw error
 			}
 		},
-		cp: (source, dest, options) => copy(resolve(source), resolve(dest), options ?? {}),
+		cp: async (source, dest, options) => {
+			if (isUnder(resolve(source), resolve(dest))) throw new InvalidCopyError(source, dest)
+			await copy(resolve(source), resolve(dest), options ?? {})
+		},
 
 		open: (path, flags) => openExisting(path, flags ?? 'r'),
 		realpath: (path) => withHeld(path, 0, (held) => fsp.readlink(heldPath(held))),

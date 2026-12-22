@@ -520,6 +520,24 @@ describe('filesystem plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('the listing methods leave out a link that leaves the root', async () => {
+			const link = path.join(fixtureDir, 'escape-entry.txt')
+			fs.symlinkSync(path.join(outsideDir, 'outside.txt'), link)
+			const harness = createFsHarness({
+				presets: [createFsPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Done', toolCalls: [] }),
+			})
+			const session = await harness.createSession('test')
+			for (const recursive of [false, true]) {
+				const result = await session.callPluginMethod('filesystem.listWorkspace', { recursive })
+				if (!result.ok) throw new Error('Expected a listing')
+				expect(JSON.stringify(result.value)).toContain('subdir')
+				expect(JSON.stringify(result.value)).not.toContain('escape-entry')
+			}
+			fs.unlinkSync(link)
+			await harness.shutdown()
+		})
+
 		it('the listing methods refuse a sub-path that leaves the root', async () => {
 			const linkDir = path.join(fixtureDir, 'escape-listing')
 			fs.symlinkSync(outsideDir, linkDir)

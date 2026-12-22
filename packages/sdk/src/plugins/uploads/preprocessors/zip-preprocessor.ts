@@ -153,6 +153,8 @@ export class ZipPreprocessor implements Preprocessor {
 
 		try {
 			await this.exec('unzip', ['-o', '-q', filePath, '-d', staging.outputDir], signal)
+			// An archive can carry permissions that keep its owner from reading what was extracted.
+			await this.exec('chmod', ['-R', 'u+rwX', staging.outputDir], signal)
 		} catch (error) {
 			if (signal.aborted) return Err(preprocessingAbortError(signal))
 			const message = error instanceof Error ? error.message : String(error)
@@ -163,7 +165,7 @@ export class ZipPreprocessor implements Preprocessor {
 		}
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
-		const extracted = await storeOutput(staging.output, extractStore)
+		const extracted = await storeOutput(this.fs, staging, extractStore)
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
 		const files = extracted

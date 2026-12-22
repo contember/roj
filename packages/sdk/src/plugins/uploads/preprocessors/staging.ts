@@ -30,6 +30,8 @@ export async function withStaging<T>(
 	const inputDir = join(root, 'input')
 	const outputDir = join(root, 'output')
 	try {
+		// Uploads are private, and other users of the machine can reach `tmpDir`.
+		await host.fs.mkdir(root, { recursive: true, mode: 0o700 })
 		await host.fs.mkdir(inputDir, { recursive: true })
 		await host.fs.mkdir(outputDir, { recursive: true })
 		const inputPath = join(inputDir, basename(filename))
@@ -40,15 +42,16 @@ export async function withStaging<T>(
 	}
 }
 
-/** Copies every regular file under `from`, and returns them. Throws when one cannot be stored. */
-export async function storeOutput(from: FileStore, to: FileStore): Promise<FileEntry[]> {
+/** Copies every regular file the tools wrote, with its permissions, and returns them. Throws when one cannot be stored. */
+export async function storeOutput(fs: FileSystem, { output: from, outputDir }: Staging, to: FileStore): Promise<FileEntry[]> {
 	const listed = await from.list('', { maxDepth: Number.MAX_SAFE_INTEGER })
 	if (!listed.ok) throw new Error(`Could not list the extracted files: ${listed.error}`)
 	const files = listed.value.filter((entry) => entry.type === 'file')
 	for (const file of files) {
 		const content = await from.read(file.name, { type: 'buffer' })
 		if (!content.ok) throw new Error(`Could not read an extracted file: ${content.error}`)
-		const written = await to.write(file.name, content.value)
+		const { mode } = await fs.stat(join(outputDir, file.name))
+		const written = await to.write(file.name, content.value, { mode: mode & 0o777 })
 		if (!written.ok) throw new Error(`Could not store an extracted file: ${written.error}`)
 	}
 	return files

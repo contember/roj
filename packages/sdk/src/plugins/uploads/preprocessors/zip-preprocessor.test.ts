@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
@@ -239,10 +239,33 @@ describe('ZipPreprocessor archive inspection', () => {
 		expect(await platform.fs.exists(join(workDir, 'extracted'))).toBe(false)
 	})
 
+	it('stores an entry whose permissions keep even its owner from reading it', async () => {
+		const stored: string[] = []
+		const process: ProcessRunner = {
+			...platform.process,
+			async execFile(command, args, options) {
+				if (command === 'chmod') return platform.process.execFile(command, args, options)
+				if (args[0] === '-Z') return { stdout: zipListing([{ name: 'closed.txt', size: 4 }]), stderr: '' }
+				const path = join(args[args.indexOf('-d') + 1], 'closed.txt')
+				await writeFile(path, 'text')
+				await chmod(path, 0)
+				return { stdout: '', stderr: '' }
+			},
+		}
+		const preprocessor = new ZipPreprocessor({ registry: new PreprocessorRegistry(), logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir })
+		const context = createContext()
+		const result = await preprocessor.process(localZip('/closed.zip'), 'application/zip', context)
+		if (!result.ok) throw result.error
+		const read = await context.files.read('extracted/closed.txt')
+		if (read.ok) stored.push(read.value)
+		expect(stored).toEqual(['text'])
+	})
+
 	it('inspects each nested archive before extracting that depth', async () => {
 		const calls: string[] = []
 		const process: ProcessRunner = {
 			async execFile(command, args) {
+				if (command === 'chmod') return { stdout: '', stderr: '' }
 				if (args[0] === '-Z') {
 					const archivePath = args[args.length - 1]
 					calls.push(`inspect:${archivePath}`)
@@ -294,7 +317,8 @@ describe('ZipPreprocessor archive inspection', () => {
 	it('shares one configured budget across nested archives', async () => {
 		const calls: string[] = []
 		const process: ProcessRunner = {
-			async execFile(_command, args) {
+			async execFile(command, args) {
+				if (command === 'chmod') return { stdout: '', stderr: '' }
 				if (args[0] === '-Z') {
 					const archivePath = args[args.length - 1]
 					calls.push(`inspect:${archivePath}`)
