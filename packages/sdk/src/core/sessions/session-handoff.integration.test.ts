@@ -309,6 +309,7 @@ describe('session activation handoff', () => {
 		const host = harness([plugin])
 		const fs = host.sessionManager.getPlatform().fs
 		const writeFile = fs.writeFile.bind(fs)
+		fs.confine = undefined
 		fs.writeFile = async (path, data) => {
 			if (path.endsWith('/held.txt')) { writeEntered.resolve(); await releaseWrite.promise }
 			await writeFile(path, data)

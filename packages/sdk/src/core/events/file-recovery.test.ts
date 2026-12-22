@@ -31,6 +31,7 @@ function instrument(inner: FileSystem, hooks: Hooks): FileSystem {
 	if (!move) throw new Error('Test adapter requires rename')
 	return {
 		...inner,
+		confine: undefined,
 		readFile,
 		async appendFile(path, data) {
 			const append = () => inner.appendFile(path, data)

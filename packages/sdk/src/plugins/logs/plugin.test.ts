@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryEventStore } from '~/core/events/memory.js'
@@ -237,4 +237,13 @@ describe('logs.tail on a host with a store', () => {
 		expect(removed).toBeGreaterThanOrEqual(ADDED.length)
 		expect((await tail(host.session)).lines).toEqual([])
 	})
+})
+
+test.skipIf(process.platform !== 'linux')('logs.tail does not read through a link in place of the log', async () => {
+	const host = await bootHost()
+	const other = `${host.logPath}.other`
+	await host.fs.writeFile(other, 'line\n')
+	await rm(host.logPath, { force: true })
+	await symlink(other, host.logPath)
+	expect(await tail(host.session)).toEqual({ lines: [], offset: 0 })
 })

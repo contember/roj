@@ -15,7 +15,7 @@
  * Full content is written to disk; extractedContent contains a structured manifest.
  */
 
-import { dirname } from 'node:path'
+import { join } from 'node:path'
 import { mapWithConcurrency } from '~/lib/utils/concurrency.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
@@ -34,6 +34,7 @@ import {
 	requireLocalPath,
 } from '../preprocessor.js'
 import { fileUploadSource, type UploadSource } from '../source.js'
+import { type Staging, storeOutput, withStaging } from './staging.js'
 
 const MAX_IMAGES = 20
 const IMAGE_CLASSIFY_CONCURRENCY = 10
@@ -97,6 +98,8 @@ export interface MarkitdownPreprocessorConfig {
 	logger: Logger
 	fs: FileSystem
 	process: ProcessRunner
+	/** Holds the tools' input and output while they run; must not be a directory agent commands can write to. */
+	tmpDir: string
 }
 
 export class MarkitdownPreprocessor implements Preprocessor {
@@ -107,6 +110,7 @@ export class MarkitdownPreprocessor implements Preprocessor {
 	private readonly logger: Logger
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
+	private readonly tmpDir: string
 	private readonly exec: (cmd: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<{ stdout: string; stderr: string }>
 
 	constructor(config: MarkitdownPreprocessorConfig) {
@@ -114,6 +118,7 @@ export class MarkitdownPreprocessor implements Preprocessor {
 		this.logger = config.logger
 		this.fs = config.fs
 		this.processRunner = config.process
+		this.tmpDir = config.tmpDir
 		this.exec = makeExec(config.process)
 	}
 
@@ -124,30 +129,42 @@ export class MarkitdownPreprocessor implements Preprocessor {
 	): Promise<Result<PreprocessorResult, Error>> {
 		const localPath = requireLocalPath(source, this.name)
 		if (!localPath.ok) return localPath
-		const filePath = localPath.value
 		const totalStart = Date.now()
 		const signal = getPreprocessingSignal(ctx)
 		throwIfPreprocessingAborted(signal)
 
-		this.logger.info('Markitdown processing started', { filePath, mimeType })
+		this.logger.info('Markitdown processing started', { filePath: localPath.value, mimeType })
 
 		const contentPathResult = await ctx.files.containedPath('content.md')
 		if (!contentPathResult.ok) {
 			return Err(new Error('Failed to resolve output path'))
 		}
-		await this.fs.mkdir(dirname(contentPathResult.value), { recursive: true })
+
+		return withStaging({ fs: this.fs, process: this.processRunner, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, mimeType, ctx, totalStart))
+	}
+
+	private async processStaged(
+		staging: Staging,
+		mimeType: string,
+		ctx: PreprocessorContext,
+		totalStart: number,
+	): Promise<Result<PreprocessorResult, Error>> {
+		const signal = getPreprocessingSignal(ctx)
+		const filePath = staging.inputPath
 
 		// Race markitdown text conversion and image extraction — they're
 		// independent, so there's no reason to serialize them. For documents
 		// where pandoc extraction isn't applicable, the image task resolves
 		// immediately.
-		const markdownTask = this.runMarkitdown(filePath, mimeType, contentPathResult.value, signal)
+		const markdownTask = this.runMarkitdown(filePath, mimeType, join(staging.outputDir, 'content.md'), signal)
 		const imageTask = PANDOC_EXTRACT_MIMES.has(mimeType)
-			? this.extractImagesWithPandoc(filePath, mimeType, ctx, signal)
+			? this.extractImagesWithPandoc(staging, mimeType, ctx, signal)
 			: Promise.resolve<Array<{ relativePath: string; description: string }>>([])
 
 		const [markdownResult, images] = await Promise.all([markdownTask, imageTask])
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
+
+		await storeOutput(this.fs, staging, ctx.files)
 
 		if (!markdownResult.ok) return markdownResult
 
@@ -220,15 +237,14 @@ export class MarkitdownPreprocessor implements Preprocessor {
 	}
 
 	private async extractImagesWithPandoc(
-		filePath: string,
+		staging: Staging,
 		mimeType: string,
 		ctx: PreprocessorContext,
 		signal: AbortSignal,
 	): Promise<Array<{ relativePath: string; description: string }>> {
 		if (signal.aborted) return []
-		const mediaStore = ctx.files.scoped('media')
-		const mediaDirResult = await mediaStore.containedPath('')
-		if (!mediaDirResult.ok) return []
+		const filePath = staging.inputPath
+		const mediaStore = staging.output.scoped('media')
 
 		const format = PANDOC_FORMAT_MAP[mimeType]
 		if (!format) return []
@@ -238,7 +254,7 @@ export class MarkitdownPreprocessor implements Preprocessor {
 		try {
 			await this.exec(
 				'pandoc',
-				['-f', format, '-t', 'gfm', filePath, '-o', '/dev/null', `--extract-media=${mediaDirResult.value}`],
+				['-f', format, '-t', 'gfm', filePath, '-o', '/dev/null', `--extract-media=${join(staging.outputDir, 'media')}`],
 				IMAGE_EXTRACT_TIMEOUT_MS,
 				signal,
 			)

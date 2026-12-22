@@ -10,6 +10,7 @@ import { type ChildProcess, execFile as execFileCb, spawn as nodeSpawn } from 'n
 import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
+import { canConfine, confineFileSystem } from '~/bun-platform/confined-fs.js'
 import { pathExists } from '~/bun-platform/fs.js'
 import { createBunShellRunner } from '~/bun-platform/shell.js'
 import { JsImageResizer } from '~/core/image/js-resizer.js'
@@ -24,7 +25,7 @@ export function createNodeFileSystem(): FileSystem {
 		readFile: ((path: string, encoding?: 'utf-8' | 'utf8') =>
 			encoding ? fsp.readFile(path, encoding) : fsp.readFile(path)) as FileSystem['readFile'],
 
-		writeFile: (path, data) => fsp.writeFile(path, data),
+		writeFile: (path, data, options) => fsp.writeFile(path, data, options),
 		appendFile: (path, data) => fsp.appendFile(path, data),
 		rename: (source, dest) => fsp.rename(source, dest),
 
@@ -52,6 +53,8 @@ export function createNodeFileSystem(): FileSystem {
 		exists: pathExists,
 
 		realpath: (path) => fsp.realpath(path),
+
+		...(canConfine ? { confine: confineFileSystem } : {}),
 	}
 }
 

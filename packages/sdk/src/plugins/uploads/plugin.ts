@@ -15,7 +15,7 @@ import { hasPendingUserInput, userChatEvents } from '~/plugins/user-chat/plugin.
 import { ArchiveBudget, type ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { PreprocessorRegistry, PreprocessorResult, UploadArtifact, UploadCapabilities } from './preprocessor.js'
 import {
 	generateUploadId,
@@ -444,7 +444,7 @@ async function prepareUpload(args: {
 	let prepared: PreparedUpload | undefined
 	try {
 		if (lifecycle.controller.signal.aborted) return Err(sessionClosingError())
-		const uploadStore = args.dataFileStore.scoped(`sessions/${args.input.sessionId}/uploads/${uploadId}`)
+		const uploadStore = scopeToSession(args.dataFileStore, args.input.sessionId).scoped(`uploads/${uploadId}`)
 		const writeResult = await uploadStore.write(filename, args.input.fileBuffer)
 		if (!writeResult.ok) {
 			args.logger.error('Could not write upload file', undefined, { uploadId: uploadIdStr, filename, error: writeResult.error })
@@ -500,7 +500,7 @@ function prepareStoredUpload(args: {
 
 	const uploadId = generateUploadId()
 	const uploadIdStr = String(uploadId)
-	const uploadStore = args.dataFileStore.scoped(`sessions/${args.input.sessionId}/uploads/${uploadId}`)
+	const uploadStore = scopeToSession(args.dataFileStore, args.input.sessionId).scoped(`uploads/${uploadId}`)
 	const filePath = uploadStore.realPath('')
 	if (!filePath.ok) return Err(uploadStartError())
 	return Ok({
@@ -516,16 +516,26 @@ function prepareStoredUpload(args: {
 	})
 }
 
+/** Agent commands can write to a session directory, so links in one must not lead into another session. */
+function scopeToSession(dataFileStore: FileStore, sessionId: string): FileStore {
+	return dataFileStore.scoped(`sessions/${sessionId}`, { ownRoot: true })
+}
+
 async function openUploadSource(args: {
 	prepared: PreparedUpload
 	upload: UploadDescriptor
 	sessionId: string
 	fs: FileSystem
+	dataFileStore: FileStore
 	blobStore?: UploadBlobStore
 	maxFileSize: number
 }): Promise<Result<UploadSource, Error>> {
 	const { source } = args.prepared
-	if (source.kind === 'file') return fileUploadSource(args.fs, args.prepared.filePath)
+	if (source.kind === 'file') {
+		const sessionDir = scopeToSession(args.dataFileStore, args.sessionId).realPath('')
+		if (!sessionDir.ok) return Err(new Error(sessionDir.error))
+		return fileUploadSource(confineFs(args.fs, [sessionDir.value]), args.prepared.filePath)
+	}
 	if (!args.blobStore) return Err(new Error('No upload blob store is configured'))
 	const opened = await args.blobStore.open(source.blobRef, { sessionId: args.sessionId, uploadId: args.prepared.uploadIdStr })
 	if (!opened.ok) return opened
@@ -812,6 +822,7 @@ async function processUpload(args: {
 				upload: args.upload,
 				sessionId: String(args.sessionId),
 				fs: args.fs,
+				dataFileStore: args.config.dataFileStore,
 				blobStore: args.config.blobStore,
 				maxFileSize: args.config.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
 			})
@@ -1062,7 +1073,7 @@ async function beginAsyncUpload(args: {
 	} catch (error) {
 		// An unknown outcome keeps the metadata: if the event landed, the next load must still run the upload.
 		if (error instanceof EventAppendError) {
-			const uploadStore = host.pluginConfig.dataFileStore.scoped(`sessions/${args.requestSessionId}/uploads/${prepared.uploadIdStr}`)
+			const uploadStore = scopeToSession(host.pluginConfig.dataFileStore, args.requestSessionId).scoped(`uploads/${prepared.uploadIdStr}`)
 			await discardUnrecordedUpload(uploadStore, prepared, host.logger)
 		}
 		return abandonStart(host, prepared, error)
@@ -1334,7 +1345,7 @@ export const uploadsPlugin = definePlugin('uploads')
 
 						const dataFileStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity)
 						for (const uploadIdStr of token.uploadIds) {
-							const uploadStore = dataFileStore.scoped(`sessions/${ctx.sessionId}/uploads/${uploadIdStr}`)
+							const uploadStore = scopeToSession(dataFileStore, ctx.sessionId).scoped(`uploads/${uploadIdStr}`)
 							const metaResult = await uploadStore.read('meta.json')
 							if (!metaResult.ok) continue
 							const meta: UploadMetadata = JSON.parse(metaResult.value)
@@ -1381,11 +1392,11 @@ export const uploadsPlugin = definePlugin('uploads')
 			const dataFileStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity)
 			const sessionId = input.sessionId
 
-			const uploadsPath = `sessions/${sessionId}/uploads`
-			const listResult = await dataFileStore.list(uploadsPath)
+			const sessionStore = scopeToSession(dataFileStore, sessionId)
+			const listResult = await sessionStore.list('uploads')
 			if (!listResult.ok) {
 				// list() fails alike for a missing directory and a storage failure; only the first means no uploads.
-				const dirExists = await dataFileStore.exists(uploadsPath)
+				const dirExists = await sessionStore.exists('uploads')
 				if (dirExists.ok && !dirExists.value) return Ok({ uploads: [] })
 				ctx.logger.error('Could not list uploads', undefined, { sessionId, error: listResult.error })
 				return Err(uploadListError())
@@ -1402,7 +1413,7 @@ export const uploadsPlugin = definePlugin('uploads')
 
 			for (const entry of listResult.value) {
 				if (entry.type !== 'directory') continue
-				const metaResult = await dataFileStore.read(`${uploadsPath}/${entry.name}/meta.json`)
+				const metaResult = await sessionStore.read(`uploads/${entry.name}/meta.json`)
 				if (!metaResult.ok) continue
 
 				const meta: UploadMetadata = JSON.parse(metaResult.value)
@@ -1448,7 +1459,7 @@ export const uploadsPlugin = definePlugin('uploads')
 		output: z.object({}),
 		handler: async (ctx, input) => {
 			const dataFileStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity)
-			const uploadStore = dataFileStore.scoped(`sessions/${input.sessionId}/uploads/${input.uploadId}`)
+			const uploadStore = scopeToSession(dataFileStore, input.sessionId).scoped(`uploads/${input.uploadId}`)
 			try {
 				return await runTrackedMutation({
 					pluginContext: ctx.pluginContext,
@@ -1527,7 +1538,7 @@ export const uploadsPlugin = definePlugin('uploads')
 			const attachments: MessageAttachment[] = []
 
 			for (const uploadIdStr of input.uploadIds) {
-				const metaResult = await dataFileStore.read(`sessions/${input.sessionId}/uploads/${uploadIdStr}/meta.json`)
+				const metaResult = await scopeToSession(dataFileStore, input.sessionId).read(`uploads/${uploadIdStr}/meta.json`)
 
 				if (!metaResult.ok) {
 					return Err(ValidationErrors.invalid(`Upload not found: ${uploadIdStr}`))
@@ -1587,7 +1598,7 @@ export const uploadsPlugin = definePlugin('uploads')
 							let result: Result<Record<string, never>, ReturnType<typeof ValidationErrors.invalid>>
 							try {
 								result = await withUploadLock(ctx.pluginContext, uploadIdStr, async () => {
-									const uploadStore = dataFileStore.scoped(`sessions/${input.sessionId}/uploads/${uploadIdStr}`)
+									const uploadStore = scopeToSession(dataFileStore, input.sessionId).scoped(`uploads/${uploadIdStr}`)
 									const metaResult = await uploadStore.read('meta.json')
 									if (!metaResult.ok || ctx.pluginContext.deletedUploads.has(uploadIdStr)) {
 										return Err(ValidationErrors.invalid(`Upload not found: ${uploadIdStr}`))
@@ -1750,8 +1761,8 @@ export const uploadsPlugin = definePlugin('uploads')
 		},
 	})
 	.sessionHook('onSessionReady', async (ctx) => {
-		const uploadsPath = `sessions/${ctx.sessionId}/uploads`
-		const listResult = await ctx.pluginConfig.dataFileStore.list(uploadsPath)
+		const sessionStore = scopeToSession(ctx.pluginConfig.dataFileStore, ctx.sessionId)
+		const listResult = await sessionStore.list('uploads')
 		if (!listResult.ok) return
 		const seenUploadIds = new Set<string>()
 		/** Ends a deletion a crash cut short, or one whose upload dir is gone: the log learns of it and the host gets its blobs back. */
@@ -1769,7 +1780,7 @@ export const uploadsPlugin = definePlugin('uploads')
 		for (const entry of listResult.value) {
 			if (entry.type !== 'directory') continue
 			seenUploadIds.add(entry.name)
-			const uploadStore = new RuntimeFileStore(ctx.pluginConfig.dataFileStore, ctx.runtimeActivity).scoped(`${uploadsPath}/${entry.name}`)
+			const uploadStore = new RuntimeFileStore(sessionStore, ctx.runtimeActivity).scoped(`uploads/${entry.name}`)
 			try {
 				const metaResult = await uploadStore.read('meta.json')
 				if (!metaResult.ok) continue

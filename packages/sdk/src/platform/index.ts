@@ -21,7 +21,9 @@ import type { Logger } from '../lib/logger/logger.js'
 import type { PortPool } from '../plugins/services/port-pool.js'
 import type { ServiceExecutorPort } from '../plugins/services/service.js'
 
+export { confineFs } from './fs.js'
 export type {
+	ConfineOptions,
 	Dirent,
 	FileHandle,
 	FileSystem,

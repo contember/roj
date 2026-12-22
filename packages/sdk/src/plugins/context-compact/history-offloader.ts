@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { AgentId } from '~/core/agents/schema.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { HistoryOffloader } from './context-compactor.js'
 
 /**
@@ -8,11 +8,15 @@ import type { HistoryOffloader } from './context-compactor.js'
  * Writes conversation history to files in the session directory.
  */
 export class FileHistoryOffloader implements HistoryOffloader {
+	private readonly fs: FileSystem
+
 	constructor(
 		/** Absolute path to the session directory */
 		private readonly sessionDir: string,
-		private readonly fs: FileSystem,
-	) {}
+		fs: FileSystem,
+	) {
+		this.fs = confineFs(fs, [sessionDir], { links: 'refuse' })
+	}
 
 	async offload(agentId: AgentId, content: string, pathPrefix: string): Promise<string> {
 		// pathPrefix is virtual (e.g., /session/.history/)

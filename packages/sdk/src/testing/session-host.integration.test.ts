@@ -548,6 +548,7 @@ describe('cross-host file-backed handoff', () => {
 			let rollingBack = false
 			const faultFs: FileSystem = {
 				...fs,
+				confine: undefined,
 				appendFile: async (path, data) => {
 					if (armed && path.endsWith(join('.events', 'events.jsonl'))) {
 						armed = false

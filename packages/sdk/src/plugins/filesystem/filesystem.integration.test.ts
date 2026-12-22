@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import { contentToString } from '~/core/llm/llm-log-types.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import { ToolCallId } from '~/core/tools/schema.js'
-import { createTestPreset, TestHarness } from '~/testing/index.js'
+import { createNodePlatform, createTestPreset, TestHarness } from '~/testing/index.js'
 import { filesystemPlugin } from './index.js'
 import type { FilesystemPresetConfig } from './plugin.js'
 
@@ -517,6 +517,31 @@ describe('filesystem plugin', () => {
 			expect(fs.existsSync(path.join(outsideDir, 'planted.txt'))).toBe(false)
 
 			fs.unlinkSync(linkDir)
+			await harness.shutdown()
+		})
+
+		it.skipIf(createNodePlatform().fs.confine === undefined)('the listing methods leave out a link that leaves the root', async () => {
+			const link = path.join(fixtureDir, 'escape-entry.txt')
+			fs.symlinkSync(path.join(outsideDir, 'outside.txt'), link)
+			const harness = createFsHarness({
+				presets: [createFsPreset()],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Done', toolCalls: [] }),
+			})
+			const session = await harness.createSession('test')
+			for (const recursive of [false, true]) {
+				const result = await session.callPluginMethod('filesystem.listWorkspace', { recursive })
+				if (!result.ok) throw new Error('Expected a listing')
+				expect(JSON.stringify(result.value)).toContain('subdir')
+				expect(JSON.stringify(result.value)).not.toContain('escape-entry')
+			}
+			const opened = await harness.sessionManager.getSession(session.sessionId)
+			if (!opened.ok) throw new Error('Expected the session')
+			const inSession = path.join(opened.value.environment.sessionDir, 'escape-entry.txt')
+			fs.symlinkSync(path.join(outsideDir, 'outside.txt'), inSession)
+			const listed = await session.callPluginMethod('filesystem.listSession', {})
+			expect(listed.ok).toBe(true)
+			expect(JSON.stringify(listed)).not.toContain('escape-entry')
+			fs.unlinkSync(link)
 			await harness.shutdown()
 		})
 

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import z from 'zod/v4'
 import type { DomainEvent } from '~/core/events/types.js'
 import { silentLogger, type Logger } from '~/lib/logger/logger.js'
-import type { Dirent, FileSystem } from '~/platform/fs.js'
+import { confineFs, type Dirent, type FileSystem } from '~/platform/fs.js'
 import { replaceViaRename } from '~/platform/replace-file.js'
 import { domainEventSchema, isValidSessionId, SessionId, sessionMetadataSchema } from '~/core/sessions/schema.js'
 import type { SessionMetadata } from '~/core/sessions/schema.js'
@@ -139,8 +139,6 @@ function copyMetadata(metadata: SessionMetadata | null): SessionMetadata | null 
  * so a host that takes a session back must load it before appending.
  */
 export class FileEventStore extends BaseEventStore {
-	private readonly rename: (source: string, dest: string) => Promise<void>
-
 	/** Byte length of the complete lines in events.jsonl, where the next append starts. */
 	private readonly committedSizes = new Map<SessionId, number>()
 
@@ -170,9 +168,12 @@ export class FileEventStore extends BaseEventStore {
 		private readonly logger: Logger = silentLogger,
 	) {
 		super()
-		const rename = fs.rename
-		if (typeof rename !== 'function') throw new FileEventStoreCapabilityError()
-		this.rename = rename.bind(fs)
+		if (typeof fs.rename !== 'function') throw new FileEventStoreCapabilityError()
+	}
+
+	/** Agent commands can write to the session directory, so a link in it must not redirect the log. */
+	private sessionFs(sessionId: SessionId): FileSystem {
+		return confineFs(this.fs, [this.getSessionDir(sessionId)], { links: 'refuse' })
 	}
 
 	private getSessionDir(sessionId: SessionId): string {
@@ -202,9 +203,9 @@ export class FileEventStore extends BaseEventStore {
 		const content = Buffer.from(events.map((event) => `${JSON.stringify(event)}\n`).join(''), 'utf8')
 		let committed: number | undefined
 		try {
-			await this.fs.mkdir(dirname(path), { recursive: true })
+			await this.sessionFs(sessionId).mkdir(dirname(path), { recursive: true })
 			committed = await this.committedSize(sessionId)
-			await this.fs.appendFile(path, content)
+			await this.sessionFs(sessionId).appendFile(path, content)
 		} catch (cause) {
 			if (committed === undefined) throw new EventAppendError(sessionId, cause)
 			await this.rollBack(sessionId, committed, content, cause)
@@ -246,7 +247,7 @@ export class FileEventStore extends BaseEventStore {
 
 		let bytes: Buffer
 		try {
-			bytes = await this.fs.readFile(this.getEventsPath(sessionId))
+			bytes = await this.sessionFs(sessionId).readFile(this.getEventsPath(sessionId))
 		} catch (error) {
 			if (!isNotFound(error)) throw error
 			this.committedSizes.set(sessionId, 0)
@@ -282,7 +283,7 @@ export class FileEventStore extends BaseEventStore {
 
 	private async readLogOrEmpty(sessionId: SessionId): Promise<Buffer> {
 		try {
-			return await this.fs.readFile(this.getEventsPath(sessionId))
+			return await this.sessionFs(sessionId).readFile(this.getEventsPath(sessionId))
 		} catch (error) {
 			if (isNotFound(error)) return Buffer.alloc(0)
 			throw error
@@ -292,7 +293,9 @@ export class FileEventStore extends BaseEventStore {
 	/** Swap in a whole new log in one rename, so a crash leaves either the old bytes or the new ones. */
 	private async replaceLog(sessionId: SessionId, content: Buffer): Promise<void> {
 		const pending = join(this.getEventsDir(sessionId), `.pending-${randomUUID()}`)
-		await replaceViaRename(this.fs, this.rename, pending, this.getEventsPath(sessionId), content)
+		const fs = this.sessionFs(sessionId)
+		if (fs.rename === undefined) throw new FileEventStoreCapabilityError()
+		await replaceViaRename(fs, fs.rename.bind(fs), pending, this.getEventsPath(sessionId), content)
 	}
 
 	async load(sessionId: SessionId): Promise<DomainEvent[]> {
@@ -304,7 +307,7 @@ export class FileEventStore extends BaseEventStore {
 
 		let bytes: Buffer
 		try {
-			bytes = await this.fs.readFile(path)
+			bytes = await this.sessionFs(sessionId).readFile(path)
 		} catch (error) {
 			if (isNotFound(error)) return []
 			throw new EventStoreError('Failed to load events', sessionId, error)
@@ -330,7 +333,7 @@ export class FileEventStore extends BaseEventStore {
 	}
 
 	async exists(sessionId: SessionId): Promise<boolean> {
-		return this.fs.exists(this.getEventsPath(sessionId))
+		return this.sessionFs(sessionId).exists(this.getEventsPath(sessionId))
 	}
 
 	async listSessions(): Promise<SessionId[]> {
@@ -401,7 +404,7 @@ export class FileEventStore extends BaseEventStore {
 		// Read last N lines from file
 		const path = this.getEventsPath(sessionId)
 		try {
-			const lines = await readLastLines(this.fs, path, neededCount)
+			const lines = await readLastLines(this.sessionFs(sessionId), path, neededCount)
 
 			// Parse events
 			const events: DomainEvent[] = []
@@ -438,11 +441,11 @@ export class FileEventStore extends BaseEventStore {
 
 		try {
 			// Stat before the read, so a verdict is never keyed to bytes newer than the ones it judged.
-			const source = await this.readMetadataSource(path)
+			const source = await this.readMetadataSource(sessionId, path)
 			// A rejected record stays rejected only for the bytes that were rejected, so a repair is picked up.
 			if (cached && isSameSource(cached.source, source)) return null
 
-			const content = await this.fs.readFile(path, 'utf-8')
+			const content = await this.sessionFs(sessionId).readFile(path, 'utf-8')
 			const record = this.parseMetadata(sessionId, content)
 			this.reportedReadFailures.delete(sessionId)
 
@@ -477,8 +480,8 @@ export class FileEventStore extends BaseEventStore {
 		return entry.kind === 'record' ? entry.record : null
 	}
 
-	private async readMetadataSource(path: string): Promise<MetadataSource> {
-		const stats = await this.fs.stat(path)
+	private async readMetadataSource(sessionId: SessionId, path: string): Promise<MetadataSource> {
+		const stats = await this.sessionFs(sessionId).stat(path)
 		return { mtimeMs: stats.mtimeMs, size: stats.size }
 	}
 
@@ -521,8 +524,8 @@ export class FileEventStore extends BaseEventStore {
 
 	protected async writeMetadata(sessionId: SessionId, metadata: SessionMetadata): Promise<void> {
 		const path = this.getMetaPath(sessionId)
-		await this.fs.mkdir(dirname(path), { recursive: true })
-		await this.fs.writeFile(path, JSON.stringify(metadata, null, 2))
+		await this.sessionFs(sessionId).mkdir(dirname(path), { recursive: true })
+		await this.sessionFs(sessionId).writeFile(path, JSON.stringify(metadata, null, 2))
 
 		// The cache may only hold what a read would return, so the record goes in through the same schema.
 		const parsed = sessionMetadataSchema.safeParse(metadata)

@@ -1,9 +1,10 @@
 import { join, posix, resolve } from 'node:path'
+import { isUnder } from '~/core/file-store/containment.js'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
-import { type ArchiveLimitOverrides, inspectZipArchive } from '~/lib/archive/index.js'
+import { type ArchiveLimitOverrides, inspectZipArchive, removeUnpacked, unpackZip } from '~/lib/archive/index.js'
 import { Ok } from '~/lib/utils/result.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
 import { ResourceBasenameSchema } from './filename.js'
 import { RESOURCE_MANIFEST_FILENAME, type ResourceManifest, ResourceManifestSchema } from './manifest.js'
@@ -165,15 +166,21 @@ export const resourcesPlugin = definePlugin('resources')
 				workspaceDir: ctx.environment.workspaceDir,
 			})
 			const resourceId = crypto.randomUUID()
+			const sessionRoots = [ctx.environment.sessionDir, ctx.environment.workspaceDir].filter((dir) => dir !== undefined)
+			// Agent commands can write around the target, so a link there must not lead the host elsewhere.
+			const targetRoots = sessionRoots.some((root) => isUnder(resolve(root), targetDir)) ? sessionRoots : [...sessionRoots, targetDir]
+			const targetFs = confineFs(fs, targetRoots)
 			let paths: string[]
 			let manifest: ResourceManifest | null = null
 
 			if (input.mimeType === 'application/zip') {
-				const tempRoot = join(ctx.environment.sessionDir, `_tmp_resource_${resourceId}`)
+				// Outside the session directory: `unzip` works by path, and agent commands could change that path under it.
+				const tempRoot = join(ctx.platform.tmpDir, `roj-resource-${resourceId}`)
 				const tempPath = join(tempRoot, 'resource.zip')
 				const stagingDir = join(tempRoot, 'staging')
 
 				try {
+					await fs.mkdir(tempRoot, { recursive: true, mode: 0o700 })
 					await fs.mkdir(stagingDir, { recursive: true })
 					await fs.writeFile(tempPath, input.fileBuffer)
 
@@ -188,7 +195,7 @@ export const resourcesPlugin = definePlugin('resources')
 					// `-x .git .git/*` so a stray .git entry in the ZIP can't overwrite the
 					// worktree's gitdir pointer (which silently breaks every subsequent git
 					// command in the workspace).
-					await exec('unzip', ['-q', tempPath, '-d', stagingDir, '-x', '.git', '.git/*'])
+					await unpackZip(ctx.platform.process, tempPath, stagingDir, { exclude: ['.git', '.git/*'], timeoutMs: ARCHIVE_TIMEOUT_MS })
 
 					paths = await verifiedExtractedPaths(
 						fs,
@@ -220,16 +227,16 @@ export const resourcesPlugin = definePlugin('resources')
 					paths = paths.filter(path => normalizeArchiveEntryPath(path) !== RESOURCE_MANIFEST_FILENAME)
 					// Exclude every root .git spelling before promoting the complete staging tree.
 					await fs.rm(join(stagingDir, '.git'), { recursive: true, force: true })
-					await fs.cp(stagingDir, targetDir, { recursive: true, force: true })
+					await confineFs(fs, [stagingDir, ...targetRoots]).cp(stagingDir, targetDir, { recursive: true, force: true })
 				} finally {
-					await fs.rm(tempRoot, { recursive: true, force: true })
+					await removeUnpacked(ctx.platform, tempRoot)
 				}
 			} else {
 				// Keep this check adjacent to the filesystem write as defense in depth.
 				ResourceBasenameSchema.parse(input.filename)
-				await fs.mkdir(targetDir, { recursive: true })
+				await targetFs.mkdir(targetDir, { recursive: true })
 				const filePath = join(targetDir, input.filename)
-				await fs.writeFile(filePath, input.fileBuffer)
+				await targetFs.writeFile(filePath, input.fileBuffer)
 				paths = [input.filename]
 			}
 
@@ -241,7 +248,7 @@ export const resourcesPlugin = definePlugin('resources')
 				mimeType: input.mimeType,
 				logger: ctx.logger,
 				exec,
-				fs,
+				fs: targetFs,
 			}
 
 			if (ctx.pluginConfig?.postInject) {

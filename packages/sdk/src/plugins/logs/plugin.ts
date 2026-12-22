@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import { Ok } from '~/lib/utils/result.js'
+import { confineFs } from '~/platform/fs.js'
 
 export const logsPlugin = definePlugin('logs')
 	.order(120)
@@ -19,10 +20,11 @@ export const logsPlugin = definePlugin('logs')
 			}
 
 			const logPath = resolve(ctx.environment.sessionDir, 'session.log')
+			const fs = confineFs(ctx.platform.fs, [ctx.environment.sessionDir], { links: 'refuse' })
 
 			let fileSize: number
 			try {
-				const st = await ctx.platform.fs.stat(logPath)
+				const st = await fs.stat(logPath)
 				fileSize = st.size
 			} catch {
 				return Ok({ lines: [], offset: 0 })
@@ -32,7 +34,7 @@ export const logsPlugin = definePlugin('logs')
 				return Ok({ lines: [], offset: fileSize })
 			}
 
-			const fh = await ctx.platform.fs.open(logPath, 'r')
+			const fh = await fs.open(logPath, 'r')
 			try {
 				const length = fileSize - since
 				const buf = Buffer.alloc(length)

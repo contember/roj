@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { IMAGE_CACHE_DIR } from '~/core/image/resize-cache.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import type { ForkSnapshotOptions, SnapshotRefs, Snapshotter } from './snapshotter.js'
@@ -59,17 +59,24 @@ export class JjSnapshotter implements Snapshotter {
 		this.process = deps.process
 	}
 
+	/** Agent commands can write to these directories, so a link in one must not lead the host elsewhere. */
+	private confinedFs(source?: ForkSnapshotOptions): FileSystem {
+		const dirs = [this.sessionDir, this.workspaceDir, source?.sourceSessionDir, source?.sourceWorkspaceDir]
+		return confineFs(this.fs, dirs.filter((dir) => dir !== undefined))
+	}
+
 	async init(): Promise<void> {
+		const fs = this.confinedFs()
 		// Session dir: always init + create .jjignore
-		await this.fs.mkdir(this.sessionDir, { recursive: true })
+		await fs.mkdir(this.sessionDir, { recursive: true })
 		await runCommand(this.process, 'jj', ['git', 'init'], this.sessionDir)
-		await this.fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
+		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
 		this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
 
 		// Workspace dir: only init if .jj/ doesn't exist yet
 		if (this.workspaceDir) {
-			if (!(await this.fs.exists(join(this.workspaceDir, '.jj')))) {
-				await this.fs.mkdir(this.workspaceDir, { recursive: true })
+			if (!(await fs.exists(join(this.workspaceDir, '.jj')))) {
+				await fs.mkdir(this.workspaceDir, { recursive: true })
 				await runCommand(this.process, 'jj', ['git', 'init'], this.workspaceDir)
 				this.logger.debug('JJ repo initialized for workspace dir', { dir: this.workspaceDir })
 			} else {
@@ -79,10 +86,11 @@ export class JjSnapshotter implements Snapshotter {
 	}
 
 	async initFromFork(options: ForkSnapshotOptions): Promise<void> {
+		const fs = this.confinedFs(options)
 		// Session dir: copy .jj/ from source, write .jjignore, restore working copy
-		await this.fs.mkdir(this.sessionDir, { recursive: true })
-		await this.fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
-		await this.fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
+		await fs.mkdir(this.sessionDir, { recursive: true })
+		await fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
+		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
 
 		if (options.sessionRef) {
 			await runCommand(this.process, 'jj', ['edit', options.sessionRef], this.sessionDir)
@@ -93,8 +101,8 @@ export class JjSnapshotter implements Snapshotter {
 
 		// Workspace dir: copy .jj/ from source workspace, restore working copy
 		if (this.workspaceDir && options.sourceWorkspaceDir) {
-			await this.fs.mkdir(this.workspaceDir, { recursive: true })
-			await this.fs.cp(join(options.sourceWorkspaceDir, '.jj'), join(this.workspaceDir, '.jj'), { recursive: true })
+			await fs.mkdir(this.workspaceDir, { recursive: true })
+			await fs.cp(join(options.sourceWorkspaceDir, '.jj'), join(this.workspaceDir, '.jj'), { recursive: true })
 
 			if (options.workspaceRef) {
 				await runCommand(this.process, 'jj', ['edit', options.workspaceRef], this.workspaceDir)

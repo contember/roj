@@ -21,7 +21,7 @@
  */
 
 import { sleep } from '../../../lib/utils/sleep.js'
-import { dirname } from 'node:path'
+import { join } from 'node:path'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
@@ -38,6 +38,7 @@ import {
 	requireLocalPath,
 } from '../preprocessor.js'
 import { fileUploadSource, type UploadSource } from '../source.js'
+import { type Staging, storeOutput, withStaging } from './staging.js'
 import {
 	getImageDimensions,
 	guessImageMime,
@@ -61,6 +62,8 @@ export interface PdfPreprocessorConfig {
 	logger: Logger
 	fs: FileSystem
 	process: ProcessRunner
+	/** Holds the tools' input and output while they run; must not be a directory agent commands can write to. */
+	tmpDir: string
 }
 
 export class PdfPreprocessor implements Preprocessor {
@@ -71,12 +74,14 @@ export class PdfPreprocessor implements Preprocessor {
 	private readonly logger: Logger
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
+	private readonly tmpDir: string
 
 	constructor(config: PdfPreprocessorConfig) {
 		this.registry = config.registry
 		this.logger = config.logger
 		this.fs = config.fs
 		this.processRunner = config.process
+		this.tmpDir = config.tmpDir
 	}
 
 	async process(
@@ -86,11 +91,10 @@ export class PdfPreprocessor implements Preprocessor {
 	): Promise<Result<PreprocessorResult, Error>> {
 		const localPath = requireLocalPath(source, this.name)
 		if (!localPath.ok) return localPath
-		const filePath = localPath.value
 		const totalStart = Date.now()
 		const signal = getPreprocessingSignal(ctx)
 		throwIfPreprocessingAborted(signal)
-		this.logger.info('PDF processing started', { filePath })
+		this.logger.info('PDF processing started', { filePath: localPath.value })
 
 		const contentPathResult = await ctx.files.containedPath('content.md')
 		if (!contentPathResult.ok) return Err(new Error('Failed to resolve content output path'))
@@ -98,16 +102,23 @@ export class PdfPreprocessor implements Preprocessor {
 		const imagesDirResult = await ctx.files.scoped('images').containedPath('')
 		if (!imagesDirResult.ok) return Err(new Error('Failed to resolve images output path'))
 
-		await this.fs.mkdir(dirname(contentPathResult.value), { recursive: true })
-		await this.fs.mkdir(imagesDirResult.value, { recursive: true })
+		return withStaging({ fs: this.fs, process: this.processRunner, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, totalStart))
+	}
+
+	private async processStaged(staging: Staging, ctx: PreprocessorContext, totalStart: number): Promise<Result<PreprocessorResult, Error>> {
+		const signal = getPreprocessingSignal(ctx)
+		const filePath = staging.inputPath
+		const imagesDir = join(staging.outputDir, 'images')
+		await this.fs.mkdir(imagesDir)
 
 		// Run text extraction and image extraction (with streaming classification)
 		// in parallel. They share no state and don't block each other.
 		const [textResult, images] = await Promise.all([
-			this.extractText(filePath, contentPathResult.value, signal),
-			this.extractAndClassifyImages(filePath, imagesDirResult.value, ctx),
+			this.extractText(filePath, join(staging.outputDir, 'content.md'), signal),
+			this.extractAndClassifyImages(filePath, imagesDir, ctx),
 		])
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
+		await storeOutput(this.fs, staging, ctx.files)
 
 		const markdown = textResult.ok ? textResult.value : ''
 

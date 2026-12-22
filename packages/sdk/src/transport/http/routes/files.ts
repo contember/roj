@@ -8,6 +8,7 @@
 import { Hono } from 'hono'
 import { resolve } from 'node:path'
 import { getMimeType, preventTraversal } from '~/plugins/filesystem/listing.js'
+import { confineFs } from '~/platform/fs.js'
 import { parseSessionId, type SessionId } from '~/core/sessions/schema.js'
 import { type AppContext, type AppEnv, getServices } from '../context.js'
 import { resolveCanonicalPath } from '../path-containment.js'
@@ -33,11 +34,11 @@ function extractWildcardPath(c: AppContext, marker: string): string {
 	}
 }
 
-async function serveFile(c: AppContext, filePath: string, mimePath: string): Promise<Response> {
+async function serveFile(c: AppContext, rootDir: string, filePath: string, mimePath: string): Promise<Response> {
 	const { platform } = getServices(c)
 	let data: Buffer
 	try {
-		data = await platform.fs.readFile(filePath)
+		data = await confineFs(platform.fs, [rootDir]).readFile(filePath)
 	} catch {
 		return c.json(
 			{ error: { type: 'not_found', message: 'File not found' } },
@@ -131,7 +132,7 @@ export function createFileRoutes(): Hono<AppEnv> {
 			)
 		}
 
-		return serveFile(c, canonicalPath.path, resolvedPath)
+		return serveFile(c, sessionDir, canonicalPath.path, resolvedPath)
 	})
 
 	// --- Serve workspace file ---
@@ -177,7 +178,7 @@ export function createFileRoutes(): Hono<AppEnv> {
 			)
 		}
 
-		return serveFile(c, canonicalPath.path, resolvedPath)
+		return serveFile(c, workspaceDir, canonicalPath.path, resolvedPath)
 	})
 
 	return app

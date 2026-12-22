@@ -111,6 +111,12 @@ shellPlugin.configure(shell)
 | Credential helper for `git push` | `/home/user/.git-credential-helper` ro (if it exists at session start) |
 | Custom toolchain installed outside session | the binary's directory rw or ro |
 
+### Links in session and workspace directories
+
+Keep the data path (session directories) and the workspaces apart: the rules below hold while neither contains the other.
+
+The file tools follow a link only while its target stays in the session or workspace directory; a path that leads into an extra bind is refused, so commands can use it and file tools cannot. The files the host keeps for itself (`calls/`, `.history/`, `.events/`, `session.log`) must not be links at all. A plugin that writes to these directories by path does it through `ctx.files`, or through `confineFs(ctx.platform.fs, [ctx.environment.sessionDir])` from `@roj-ai/sdk/platform`.
+
 ### Per-call cwd
 
 When the agent calls `run_command`, it passes a virtual `cwd` (in sandboxed mode):

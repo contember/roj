@@ -26,7 +26,8 @@ export interface FileSystem {
 	readFile(path: string): Promise<Buffer>
 	readFile(path: string, encoding: 'utf-8' | 'utf8'): Promise<string>
 
-	writeFile(path: string, data: string | Uint8Array): Promise<void>
+	/** `mode` is for a file the write creates, subject to the umask; a platform without permissions ignores it. */
+	writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void>
 	appendFile(path: string, data: string | Uint8Array): Promise<void>
 	/**
 	 * FileEventStore requires atomic same-directory rename, including replacement of metadata files.
@@ -34,7 +35,8 @@ export interface FileSystem {
 	 */
 	rename?(source: string, dest: string): Promise<void>
 
-	mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+	/** `mode` is for the directories it creates; a platform without permissions ignores it. */
+	mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<void>
 	readdir(path: string): Promise<string[]>
 	readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>
 
@@ -60,6 +62,14 @@ export interface FileSystem {
 
 	/** Resolves symlinks and returns the canonical pathname. */
 	realpath(path: string): Promise<string>
+
+	/**
+	 * Optional. The same files, limited to `roots`: an operation whose real target is elsewhere rejects, also when the
+	 * tree changes while it runs. The roots themselves are trusted. For directories that agent commands can write to;
+	 * use it through `confineFs`. Absent where those commands cannot redirect a host path. A wrapper that changes other
+	 * operations must replace this one too, or its changes are skipped.
+	 */
+	confine?(roots: readonly string[], options?: ConfineOptions): FileSystem
 
 	/**
 	 * Optional. Every entry under `dir`, with the metadata a stat would return.
@@ -102,6 +112,19 @@ export interface FileSystem {
 	 * a wrapper can.
 	 */
 	scopeReads?<T>(fn: () => Promise<T>): Promise<T>
+}
+
+export interface ConfineOptions {
+	/**
+	 * What a link below a root means. `inside` (default) follows it while its target stays in a root. `refuse` rejects
+	 * it, for files only the host writes: following one could redirect the write to another file in the same root.
+	 */
+	links?: 'inside' | 'refuse'
+}
+
+/** `fs` limited to `roots`, or `fs` itself on a platform that needs no such limit. */
+export function confineFs(fs: FileSystem, roots: readonly string[], options?: ConfineOptions): FileSystem {
+	return fs.confine?.(roots, options) ?? fs
 }
 
 /** One entry under a walked directory. */

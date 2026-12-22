@@ -37,7 +37,7 @@ export async function containmentOf(
 	return 'outside'
 }
 
-function isUnder(root: string, target: string): boolean {
+export function isUnder(root: string, target: string): boolean {
 	const rel = relative(root, target)
 	return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }

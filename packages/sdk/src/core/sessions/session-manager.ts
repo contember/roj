@@ -35,6 +35,7 @@ import type { Logger } from '~/lib/logger/logger.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
+import { confineFs } from '~/platform/fs.js'
 import type { Platform } from '~/platform/index.js'
 import { isLiveScheduler } from '~/platform/scheduler.js'
 import type { Result } from '~/lib/utils/result.js'
@@ -1717,11 +1718,12 @@ export class SessionManager {
 	/** The forked history refers to documents and images in the source's store; they are content-addressed, so a copy never conflicts. */
 	private async copyStoredContent(sourceSessionId: SessionId, targetSessionId: SessionId): Promise<void> {
 		const targetSessionDir = this.getSessionDir(targetSessionId)
+		const fs = confineFs(this.platform.fs, [this.getSessionDir(sourceSessionId), targetSessionDir], { links: 'refuse' })
 		for (const dir of [DOCUMENTS_DIR, IMAGES_DIR]) {
 			const sourceDir = join(this.getSessionDir(sourceSessionId), dir)
-			if (!(await this.platform.fs.exists(sourceDir))) continue
-			await this.platform.fs.mkdir(targetSessionDir, { recursive: true })
-			await this.platform.fs.cp(sourceDir, join(targetSessionDir, dir), { recursive: true })
+			if (!(await fs.exists(sourceDir))) continue
+			await fs.mkdir(targetSessionDir, { recursive: true })
+			await fs.cp(sourceDir, join(targetSessionDir, dir), { recursive: true })
 		}
 	}
 

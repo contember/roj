@@ -21,10 +21,11 @@
  */
 
 import * as path from 'node:path'
+import { isUnder } from '~/core/file-store/containment.js'
 import { readTextFilesOrUndefined } from '~/lib/utils/fs-batch.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type Dirent, type FileSystem } from '~/platform/fs.js'
 import type { SkillMetadata } from '~/plugins/skills/schema.js'
 import { SkillId } from '~/plugins/skills/schema.js'
 
@@ -166,13 +167,37 @@ export function parseSkillFile(
 // ============================================================================
 
 /**
+ * The file system to read a skill with. In a directory agent commands can write to, a link must not lead out of
+ * those directories; elsewhere the host's own layout decides.
+ */
+export async function skillFileSystem(fs: FileSystem, skillPath: string, agentDirs: readonly string[]): Promise<FileSystem> {
+	const isAgentPath = await agentPathCheck(fs, path.dirname(skillPath), agentDirs)
+	return isAgentPath(skillPath) ? confineFs(fs, agentDirs) : fs
+}
+
+/** Tells which paths in `dir` lie in an agent directory, also when `dir` or a directory above it is a link to one. */
+async function agentPathCheck(fs: FileSystem, dir: string, agentDirs: readonly string[]): Promise<(target: string) => boolean> {
+	const realDir = await realPathOf(fs, dir)
+	const realAgentDirs = await Promise.all(agentDirs.map((agentDir) => realPathOf(fs, agentDir)))
+	return (target) =>
+		agentDirs.some((agentDir) => isUnder(path.resolve(agentDir), path.resolve(target)))
+		|| realAgentDirs.some((agentDir) => isUnder(agentDir, path.join(realDir, path.relative(dir, target))))
+}
+
+async function realPathOf(fs: FileSystem, dir: string): Promise<string> {
+	return await fs.realpath(dir).catch(() => path.resolve(dir))
+}
+
+/**
  * Discover skills from configured source directories.
  * Scans each source directory for subdirectories containing SKILL.md files.
+ * `agentDirs` are the directories agent commands can write to.
  */
 export async function discoverSkills(
-	fs: FileSystem,
+	hostFs: FileSystem,
 	sources: string[],
 	basePath: string,
+	agentDirs: readonly string[] = [],
 ): Promise<Result<SkillMetadata[], SkillDiscoveryError>> {
 	const skills: SkillMetadata[] = []
 	const seenIds = new Set<string>()
@@ -182,34 +207,49 @@ export async function discoverSkills(
 		const sourcePath = path.isAbsolute(source)
 			? source
 			: path.resolve(basePath, source)
+		const isAgentPath = await agentPathCheck(hostFs, sourcePath, agentDirs)
+		const agentSource = isAgentPath(sourcePath)
+		const fs = agentSource ? confineFs(hostFs, agentDirs) : hostFs
 
-		// Check if source directory exists
-		if (!(await fs.exists(sourcePath))) {
+		let entries: Dirent[]
+		try {
 			// Skip non-existent directories (not an error)
+			if (!(await fs.exists(sourcePath))) continue
+
+			const stat = await fs.stat(sourcePath)
+			if (!stat.isDirectory()) {
+				if (agentSource) throw new Error(`not a directory: ${sourcePath}`)
+				return Err({
+					type: 'discovery_error',
+					message: `Skills source is not a directory`,
+					path: sourcePath,
+				})
+			}
+
+			// Scan for subdirectories containing SKILL.md
+			entries = await fs.readdir(sourcePath, { withFileTypes: true })
+		} catch (error) {
+			// Agent commands can cause this, so it must not keep the session from opening.
+			console.warn(`[skills] Skipping a source that cannot be read: ${error instanceof Error ? error.message : String(error)}`)
 			continue
 		}
-
-		const stat = await fs.stat(sourcePath)
-		if (!stat.isDirectory()) {
-			return Err({
-				type: 'discovery_error',
-				message: `Skills source is not a directory`,
-				path: sourcePath,
-			})
-		}
-
-		// Scan for subdirectories containing SKILL.md
-		const entries = await fs.readdir(sourcePath, { withFileTypes: true })
 
 		// One read for every candidate, and no separate probe: a directory with no
 		// SKILL.md comes back with nothing rather than being asked about twice.
 		const candidates = entries
 			.filter((entry) => entry.isDirectory())
 			.map((entry) => path.join(sourcePath, entry.name, 'SKILL.md'))
-		const contents = await readTextFilesOrUndefined(fs, candidates)
+		// Judged one by one: a source outside the agent's directories can still contain one of them.
+		const contents = new Map<string, string | undefined>()
+		for (const [reader, confined] of [[hostFs, false], [confineFs(hostFs, agentDirs), true]] as const) {
+			const files = candidates.filter((file) => isAgentPath(file) === confined)
+			if (files.length === 0) continue
+			const read = await readTextFilesOrUndefined(reader, files)
+			for (const [index, file] of files.entries()) contents.set(file, read[index])
+		}
 
-		for (const [index, skillFile] of candidates.entries()) {
-			const content = contents[index]
+		for (const skillFile of candidates) {
+			const content = contents.get(skillFile)
 			if (content === undefined) continue
 
 			const parseResult = parseSkillFrontmatter(content)
@@ -255,15 +295,23 @@ export async function loadSkillContent(
 	fs: FileSystem,
 	skillPath: string,
 ): Promise<Result<string, SkillDiscoveryError>> {
-	if (!(await fs.exists(skillPath))) {
+	let content: string
+	try {
+		if (!(await fs.exists(skillPath))) {
+			return Err({
+				type: 'discovery_error',
+				message: 'Skill file not found',
+				path: skillPath,
+			})
+		}
+		content = await fs.readFile(skillPath, 'utf-8')
+	} catch {
 		return Err({
 			type: 'discovery_error',
-			message: 'Skill file not found',
+			message: 'Skill file cannot be read',
 			path: skillPath,
 		})
 	}
-
-	const content = await fs.readFile(skillPath, 'utf-8')
 	const parseResult = parseSkillFile(content)
 
 	if (!parseResult.ok) {

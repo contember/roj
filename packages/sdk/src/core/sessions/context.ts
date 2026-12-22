@@ -4,7 +4,7 @@ import type { LLMLogger } from '~/core/llm/logger'
 import type { LLMProvider } from '~/core/llm/provider'
 import type { Logger } from '~/lib/logger/logger'
 import type { Platform } from '~/platform/index.js'
-import type { FileStore, WriteOptions } from '../file-store/types.js'
+import type { FileStore, ScopeOptions, WriteOptions } from '../file-store/types.js'
 import type { SessionId } from './schema.js'
 import type { SessionEnvironment } from './session-environment.js'
 import type { SessionRuntimeActivity } from './runtime-activity.js'
@@ -39,7 +39,7 @@ export class RuntimeFileStore implements FileStore {
 	realPath(path: string) { return this.source.realPath(path) }
 	containedPath(path: string) { return this.source.containedPath(path) }
 	getRoots() { return this.source.getRoots() }
-	scoped(path: string): FileStore { return new RuntimeFileStore(this.source.scoped(path), this.activity) }
+	scoped(path: string, options?: ScopeOptions): FileStore { return new RuntimeFileStore(this.source.scoped(path, options), this.activity) }
 	get session(): FileStore { return new RuntimeFileStore(this.source.session, this.activity) }
 	get workspace(): FileStore | undefined {
 		return this.source.workspace ? new RuntimeFileStore(this.source.workspace, this.activity) : undefined

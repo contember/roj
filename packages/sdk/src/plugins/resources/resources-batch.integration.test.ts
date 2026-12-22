@@ -35,7 +35,7 @@ function watchStagingReads(fs: FileSystem, withScopeReads: boolean): ScopeReport
 	let depth = 0
 	const stat = fs.stat.bind(fs)
 	fs.stat = (path) => {
-		if (path.includes('_tmp_resource_')) {
+		if (path.includes('roj-resource-')) {
 			if (depth > 0) report.statsInsideScope++
 			else report.statsOutsideScope++
 		}
@@ -68,7 +68,7 @@ async function injectZip(workspaceDir: string, withScopeReads: boolean) {
 	platform.process.execFile = async (file, args, options) => {
 		if (file === 'unzip' && args[0] === '-Z') return { stdout: SAFE_INFO_ZIP_6_FIXTURE, stderr: '' }
 		if (file === 'unzip' && args[0] === '-q') {
-			const stagingDir = args[3] ?? ''
+			const stagingDir = args[args.indexOf('-d') + 1]
 			for (const name of EXTRACTED) await writeFile(join(stagingDir, name), name)
 			return { stdout: '', stderr: '' }
 		}

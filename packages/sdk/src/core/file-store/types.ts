@@ -20,6 +20,12 @@ export interface FileEntry {
 
 export interface WriteOptions {
 	atomic?: boolean
+	/** Permissions of a file the write creates, subject to the umask. Not applied with `atomic`. */
+	mode?: number
+}
+
+export interface ScopeOptions {
+	ownRoot?: boolean
 }
 
 export interface FileStore {
@@ -65,7 +71,11 @@ export interface FileStore {
 	/** Get the agent-visible root paths (virtual when sandboxed, real otherwise) */
 	getRoots(): { session: string; workspace?: string }
 
-	scoped(subPath: string): FileStore
+	/**
+	 * A store of the paths under `subPath`. Links in it may lead anywhere this store may touch, or with `ownRoot` only
+	 * under `subPath` itself, which nothing but the host may then be able to replace.
+	 */
+	scoped(subPath: string, options?: ScopeOptions): FileStore
 
 	session: FileStore
 	workspace?: FileStore

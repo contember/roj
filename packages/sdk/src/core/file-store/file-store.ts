@@ -19,8 +19,8 @@
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { containmentOf } from '~/core/file-store/containment.js'
-import type { FileEntry, FileStore, WriteOptions } from '~/core/file-store/types.js'
-import type { FileSystem, WalkEntry } from '~/platform/fs.js'
+import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
+import { confineFs, type FileSystem, type WalkEntry } from '~/platform/fs.js'
 import { replaceViaRename } from '~/platform/replace-file.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { Result } from '~/lib/utils/result.js'
@@ -45,6 +45,9 @@ interface ResolvedPath {
 type ContainmentMode = 'follow' | 'create' | 'entry'
 
 export class SessionFileStore implements FileStore {
+	/** Holds the roots while an operation runs; the checks before it name the path in their error. */
+	private readonly confined: FileSystem
+
 	constructor(
 		private readonly sessionDir: string,
 		private readonly workspaceDir: string | undefined,
@@ -53,7 +56,9 @@ export class SessionFileStore implements FileStore {
 		private readonly scope: FileStoreScope = 'full',
 		/** Set by `scoped()` so a sub-store cannot escape the roots it was carved out of. */
 		private readonly containmentRoots?: readonly string[],
-	) {}
+	) {
+		this.confined = confineFs(fs, this.allowedRoots())
+	}
 
 	/** Create a session-scoped FileStore (relative paths → sessionDir) */
 	get session(): SessionFileStore {
@@ -76,9 +81,9 @@ export class SessionFileStore implements FileStore {
 		}
 
 		try {
-			await this.fs.mkdir(dirname(resolved.value), { recursive: true })
+			await this.confined.mkdir(dirname(resolved.value), { recursive: true })
 			if (options?.atomic === true) await this.replaceFile(resolved.value, content)
-			else await this.fs.writeFile(resolved.value, content)
+			else await this.confined.writeFile(resolved.value, content, { mode: options?.mode })
 		} catch {
 			return Err(`Failed to write: ${path}`)
 		}
@@ -88,14 +93,14 @@ export class SessionFileStore implements FileStore {
 
 	/** Writes beside the file and renames over it, so a reader never sees a partial write. */
 	private async replaceFile(absolute: string, content: string | Buffer): Promise<void> {
-		const rename = this.fs.rename
+		const rename = this.confined.rename
 		// A platform without rename must have a writeFile no reader can interleave with (`FileSystem.rename`).
 		if (rename === undefined) {
-			await this.fs.writeFile(absolute, content)
+			await this.confined.writeFile(absolute, content)
 			return
 		}
 		const pending = join(dirname(absolute), `.${basename(absolute)}.pending-${randomUUID()}`)
-		await replaceViaRename(this.fs, rename.bind(this.fs), pending, absolute, content)
+		await replaceViaRename(this.confined, rename.bind(this.confined), pending, absolute, content)
 	}
 
 	async read(path: string): Promise<Result<string, string>>
@@ -106,9 +111,9 @@ export class SessionFileStore implements FileStore {
 
 		try {
 			if (opts?.type === 'buffer') {
-				return Ok(await this.fs.readFile(resolved.value))
+				return Ok(await this.confined.readFile(resolved.value))
 			}
-			return Ok(await this.fs.readFile(resolved.value, 'utf-8'))
+			return Ok(await this.confined.readFile(resolved.value, 'utf-8'))
 		} catch {
 			return Err(`File not found: ${path}`)
 		}
@@ -119,7 +124,7 @@ export class SessionFileStore implements FileStore {
 		if (!resolved.ok) return resolved
 
 		try {
-			return Ok(await this.fs.exists(resolved.value))
+			return Ok(await this.confined.exists(resolved.value))
 		} catch {
 			return Err(`Failed to check: ${path}`)
 		}
@@ -131,7 +136,7 @@ export class SessionFileStore implements FileStore {
 
 		try {
 			// `stat` follows links on purpose — a link to a file inside the root is a file here.
-			const s = await this.fs.stat(resolved.value)
+			const s = await this.confined.stat(resolved.value)
 			return Ok({
 				size: s.size,
 				type: s.isFile() ? 'file' : s.isDirectory() ? 'directory' : 'other',
@@ -155,15 +160,15 @@ export class SessionFileStore implements FileStore {
 		try {
 			// A readdir plus a stat per file is one question asked in pieces. Where
 			// the platform takes it whole, ask it whole.
-			if (this.fs.walk) {
+			if (this.confined.walk) {
 				const base = resolved.value
-				const found = await this.fs.walk(base, { depth: maxDepth })
+				const found = await this.confined.walk(base, { depth: maxDepth })
 				return Ok(found.map((entry) => toFileEntry(entry, base)))
 			}
 
 			const entries: FileEntry[] = []
 			const readAll = (): Promise<void> => this.walkInto(resolved.value, '', maxDepth, entries)
-			await (this.fs.scopeReads ? this.fs.scopeReads(readAll) : readAll())
+			await (this.confined.scopeReads ? this.confined.scopeReads(readAll) : readAll())
 			return Ok(entries)
 		} catch {
 			return Err(`Directory not found: ${path}`)
@@ -176,14 +181,14 @@ export class SessionFileStore implements FileStore {
 		remainingDepth: number,
 		out: FileEntry[],
 	): Promise<void> {
-		const items = await this.fs.readdir(absDir, { withFileTypes: true })
+		const items = await this.confined.readdir(absDir, { withFileTypes: true })
 		for (const item of items) {
 			const relName = relPrefix ? `${relPrefix}/${item.name}` : item.name
 			let type: FileEntry['type']
 			let size: number | undefined
 			if (item.isFile()) {
 				type = 'file'
-				const s = await this.fs.stat(join(absDir, item.name))
+				const s = await this.confined.stat(join(absDir, item.name))
 				size = s.size
 			} else if (item.isDirectory()) {
 				type = 'directory'
@@ -205,7 +210,7 @@ export class SessionFileStore implements FileStore {
 		if (!resolved.ok) return resolved
 
 		try {
-			await this.fs.unlink(resolved.value)
+			await this.confined.unlink(resolved.value)
 			return Ok(undefined)
 		} catch {
 			return Err(`Failed to remove: ${path}`)
@@ -237,13 +242,14 @@ export class SessionFileStore implements FileStore {
 	}
 
 	/** Throws on a path it cannot resolve — never hand it unvalidated request data; use `realPath` there. */
-	scoped(basePath: string): SessionFileStore {
+	scoped(basePath: string, options?: ScopeOptions): SessionFileStore {
 		// Resolve basePath relative to current scope
 		const resolved = this.resolveScoped(basePath)
 		if (!resolved.ok) {
 			throw new Error(`Cannot scope to invalid path: ${basePath}`)
 		}
-		return new SessionFileStore(resolved.value.absolute, undefined, false, this.fs, 'session', resolved.value.roots)
+		const { absolute, roots } = resolved.value
+		return new SessionFileStore(absolute, undefined, false, this.fs, 'session', options?.ownRoot ? [absolute] : roots)
 	}
 
 	// ============================================================================
