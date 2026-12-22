@@ -1408,7 +1408,9 @@ export class SessionManager {
 
 		// Process preset-only plugins (not registered as system plugins)
 		const registeredNames = new Set(plugins.map(p => p.name))
-		for (const pluginConfig of preset.plugins ?? []) {
+		// Of two entries with one name the last counts, as it does above; the sandbox takes its binds from the same one.
+		const lastEntries = new Map((preset.plugins ?? []).map(entry => [entry.pluginName, entry]))
+		for (const pluginConfig of lastEntries.values()) {
 			if (registeredNames.has(pluginConfig.pluginName)) continue
 
 			const configured = pluginConfig.definition.create(pluginConfig.config)

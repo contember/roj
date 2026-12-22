@@ -149,7 +149,7 @@ export interface PlannedLLMCall {
 export interface InferenceContext {
 	sessionId: string
 	agentId: string
-	/** Gets the call-log id of each request before it is sent. The log has no such entry when it could not be written. */
+	/** Gets the call-log id of each request before it is sent. The entry is missing or stays `running` when the log could not be written. */
 	onLLMCallCreated?: (callId: string) => void
 	/**
 	 * Hands over the call-log id the caller recorded before sending, once: middleware may call

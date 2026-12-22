@@ -141,7 +141,7 @@ describe('applySandboxSettings', () => {
 			expect(resolved({ plugins })).toEqual([bind, { path: '/srv/out', mode: 'rw' }])
 		})
 
-		it('follow the last of two shell plugins, the one whose configuration the session runs with', () => {
+		it('follow the last of two shell plugins', () => {
 			const plugins = [
 				shellPlugin.configure({ cwd: '/tmp', extraBinds: [bind] }),
 				shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] }),

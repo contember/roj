@@ -24,7 +24,7 @@ import type {
  */
 export class LoggingLLMProvider implements LLMProvider {
 	readonly name: string
-	/** Sessions whose first failed write was reported; the rest would only repeat it for every call. */
+	/** Sessions whose first failed write this process reported; the rest would only repeat it for every call. */
 	private readonly reported = new Set<SessionId>()
 
 	constructor(
@@ -73,7 +73,7 @@ export class LoggingLLMProvider implements LLMProvider {
 			if (this.reported.has(sessionId)) return
 			this.reported.add(sessionId)
 			this.runtimeLogger?.error(
-				'The LLM call log cannot be written; the session goes on, but its log misses calls. Further failures of this session are not reported.',
+				'The LLM call log cannot be written; the session goes on, but its log misses calls or shows them as running. This process does not report further failures of the session.',
 				error instanceof Error ? error : new Error(String(error)),
 				{ sessionId },
 			)
