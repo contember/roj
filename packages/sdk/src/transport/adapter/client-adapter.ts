@@ -5,8 +5,8 @@
  * Simplified for broadcast-only communication (agent -> DO -> SPA).
  * User messages and answers are handled via REST API.
  *
- * Authentication: Token is passed in the WebSocket URL as query parameter
- * and Authorization header (handled by DO before upgrade).
+ * Authentication: the WebSocket factory sends the token in the Authorization header
+ * (handled by DO before upgrade).
  */
 
 import type { IWebSocketFactory, ProtocolDef, ReconnectOptions } from '@roj-ai/transport'

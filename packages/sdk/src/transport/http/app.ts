@@ -11,6 +11,7 @@ import type { AppEnv, AppServices } from './context.js'
 import { getServices } from './context.js'
 import { createBearerAuth } from './middleware/bearer-auth.js'
 import { errorHandler } from './middleware/error-handler.js'
+import { createConnectionRoutes } from './routes/connection.js'
 import { createFileRoutes } from './routes/files.js'
 import { createResourceRoutes } from './routes/resources.js'
 import { createRpcRoutes } from './routes/rpc.js'
@@ -88,6 +89,11 @@ export function createApp(services: AppServices): Hono<AppEnv> {
 	app.route('/sessions', uploadRoutes)
 	app.route('/sessions', resourceRoutes)
 	app.route('/sessions', fileRoutes)
+
+	if (services.connectionConfirmation) {
+		app.use('/connections/*', bearerAuth)
+		app.route('/connections', createConnectionRoutes(services.connectionConfirmation))
+	}
 
 	// 404 handler
 	app.notFound((c) => {

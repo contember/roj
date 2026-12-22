@@ -72,6 +72,7 @@ Lifecycle hooks: `onStart`, `beforeInference`, `afterInference`, `beforeToolCall
 - `POST /rpc` — all plugin methods routed here (single or batch: `{ batch: [...] }`)
 - WebSocket for ephemeral notifications only (not persisted)
 - Two modes: standalone (ServerAdapter) or worker-connected (ClientAdapter via WS to Durable Object)
+- Worker mode: each connection carries the token and a one-time id in headers; `POST /connections/confirm` tells the host whether this agent opened it (`ConnectionConfirmation`)
 
 ## Testing
 

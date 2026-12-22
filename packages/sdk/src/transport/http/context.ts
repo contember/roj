@@ -11,6 +11,7 @@
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { PluginProfile, Services } from '../../bootstrap.js'
 import type { SessionManager } from '../../core/sessions/session-manager.js'
+import type { ConnectionConfirmation } from '../adapter/connection-confirmation.js'
 
 /**
  * Extended services with SessionManager for HTTP routes.
@@ -19,6 +20,8 @@ export type AppServices = Services<PluginProfile> & {
 	sessionRuntime: SessionManager
 	/** Bearer token for authenticating HTTP requests. Optional - only used in worker mode. */
 	agentToken?: string
+	/** Confirms the agent's own WebSocket connections to the host. Optional - only used in worker mode. */
+	connectionConfirmation?: ConnectionConfirmation
 	/** File preprocessor registry for upload routes. Optional - only available when uploads plugin is configured. */
 	preprocessorRegistry?: PreprocessorRegistry
 }
