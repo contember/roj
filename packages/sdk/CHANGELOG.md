@@ -12,7 +12,7 @@
   - The data path's `sessions`, workspaces and writable binds must not contain one another, no bind may lie inside one of them, and none, not even a read-only one, may contain the sessions. Otherwise the host does not start, and the error names both paths.
   - A session whose directories are reached through a link is not opened. Configure real paths, and use `destPath` to keep another name inside the sandbox. Closed sessions stay readable.
 - The shell tool's sandbox no longer shows the host's data path, or its home outside `/home` and `/root`.
-- A sandboxed session's `environment` carries its `sandbox`, and `ShellExecutor` refuses a sandboxed command without it. Pass on the `environment` of a plugin context; a test can build one with `createSandboxedEnvironment` from `@roj-ai/sdk/testing`.
+- A sandboxed session's `environment` carries its `sandbox`, and `ShellExecutor` refuses a sandboxed command without it, or with a bind that the preset's configuration does not have. Pass on the `environment` of a plugin context; a test can build one with `createSandboxedEnvironment` from `@roj-ai/sdk/testing`.
 - `ServiceExecutor` requires the session's `environment`, and `Platform.createServiceExecutor` receives it as a third argument.
 - `ShellMask` of the kind `file` has a `source`: an empty file on the host that a custom `ShellRunner` can mount over the path.
 - **Breaking, for every preset: post-inject commands start with the same explicit environment as services**, not with all variables of the host. A rule or hook that needs another host variable passes it in `env`. Git status polling inherits those basics too, and outside a sandbox also `XDG_CONFIG_HOME` and `GIT_*`.

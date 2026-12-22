@@ -30,6 +30,7 @@ describe('sandbox layout of a configuration', () => {
 		['a read-only bind around the workspaces, under its own path', { binds: [ro('/srv/projects')] }, { workspacesDir: '/srv/projects/work' }],
 		['a read-only bind around a shared workspace, under its own path', { workspaceDir: '/srv/projects/one', binds: [ro('/srv/projects')] }, {}],
 		['a read-only bind around the virtual paths that nobody writes to', { binds: [ro('/srv/files', '/home')] }, {}],
+		['a read-only bind of the host directory with the name of the virtual paths', { binds: [ro('/home')] }, {}],
 		['a workspace that is also a bind', { workspaceDir: '/srv/project', binds: [rw('/srv/project')] }, {}],
 	])('accepts %s', (_name, preset, options) => {
 		expect(layout(preset, options).forPreset('a')).toBeDefined()
@@ -59,6 +60,7 @@ describe('sandbox layout of a configuration', () => {
 		['workspaces mounted directly in a writable bind of another preset', {}, { workspacesDir: '/srv/p/work', presets: [{ id: 'a', binds: [rw('/srv/a/work')] }, { id: 'b', binds: [ro('/srv/a', '/srv/p')] }] }, 'commands can write to /srv/a/work'],
 		['the sessions mounted in a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/a', '/srv/data')] }] }, 'shows /srv/a/sessions/{sessionId}'],
 		['the virtual paths mounted in a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/a', '/home')] }] }, 'shows /srv/a/user/session where /home/user/session is mounted'],
+		['the virtual paths in a directory of the host with their name that another preset writes to', {}, { presets: [{ id: 'a', binds: [rw('/home', '/tmp/homes')] }, { id: 'b', binds: [ro('/home')] }] }, 'shows /home/user/session where /home/user/session is mounted'],
 		['workspaces mounted in a writable bind of the same preset', { binds: [rw('/srv/a'), ro('/srv/a', '/srv/p')] }, { workspacesDir: '/srv/p/work' }, 'shows /srv/a/work/{sessionId}'],
 		['a bind over a shared workspace', { workspaceDir: '/srv/project', binds: [ro('/srv/tools', '/srv/project')] }, {}, 'which overlaps /srv/project'],
 	])('refuses %s', (_name, preset, options, message) => {
@@ -72,14 +74,12 @@ describe('sandbox layout of a configuration', () => {
 		expect(await layout({}, { dataDir: '/' }).forPreset('a')?.hidden()).not.toContain('/')
 	})
 
-	it('applies the rule to binds that a plugin adds', async () => {
-		const configured = layout({ workspaceDir: '/srv/project', binds: [ro('/srv/tools')] })
-		expect(() => configured.assertBinds([ro('/srv/tools')])).not.toThrow()
-		expect(() => configured.assertBinds([ro('/srv/other')])).not.toThrow()
-		expect(() => configured.assertBinds([rw('/srv')])).toThrow('lies inside the bind /srv')
-		expect(() => configured.assertBinds([ro('/srv/project/.git')])).toThrow('lies inside the workspace')
-		const directories = { sessionDir: '/srv/data/sessions/one', workspaceDir: '/srv/project' }
-		await expect(configured.forPreset('a')?.virtualMounts(directories, [ro('/srv/project/.git')])).rejects.toThrow('lies inside the workspace')
+	it('refuses binds that a plugin adds to the configured ones of its preset', async () => {
+		const configured = layout({}, { presets: [{ id: 'a', binds: [ro('/srv/tools')] }, { id: 'b', binds: [rw('/srv/cache')] }] })
+		const directories = { sessionDir: '/srv/data/sessions/one' }
+		for (const bind of [ro('/srv/other'), rw('/srv/cache'), rw('/srv/tools'), ro('/srv/tools', '/mnt')]) {
+			await expect(configured.forPreset('a')?.virtualMounts(directories, [bind])).rejects.toThrow(`the bind ${bind.path} is not in the configuration of the preset`)
+		}
 	})
 
 	it('accepts only sessions and workspaces directly in the configured directories', () => {

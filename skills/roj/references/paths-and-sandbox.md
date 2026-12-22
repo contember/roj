@@ -74,7 +74,8 @@ A sandbox is assembled from host paths each time a command starts, so none of th
 | Bind (`extraBinds`, `sandbox.writablePaths`) | Anywhere outside the directories that commands write to |
 
 - **No nesting.** The directory of the sessions, the directories of the workspaces, shared workspaces and writable binds must not contain one another, and no bind may lie inside one of them. The same goes for the places binds are mounted at (`destPath`). A read-only bind around workspaces or other binds is fine (under another name only if no command can write to what it shows there), and so is naming the very same directory twice; no bind may contain the sessions, not even a read-only one.
-- **No links.** Configure real paths. To keep another name inside the sandbox, use `destPath`.
+- **No links.** Configure real paths, and no `destPath` that leads through a link of the host. To keep another name inside the sandbox, use `destPath`.
+- **Only configured binds.** A plugin that runs its own `ShellExecutor` can pass on binds of its preset's configuration, not others.
 
 A configuration that breaks the first rule keeps the host from starting. A session whose workspace is not where the configuration places workspaces, or whose directories are reached through a link, is neither created nor opened. Each error names the paths and says what to change; nothing falls back to running without a sandbox. Closed sessions stay readable, and presets without `sandboxed` are not checked.
 

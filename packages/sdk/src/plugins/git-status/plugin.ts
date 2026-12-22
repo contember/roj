@@ -32,7 +32,7 @@ import { sessionIdSchema } from '~/core/sessions/schema.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { SandboxError } from '~/lib/sandbox/layout.js'
-import { prepareWorkspaceCommand } from '~/lib/sandbox/workspace-command.js'
+import { prepareWorkspaceCommand, probeSandbox, stderrOf } from '~/lib/sandbox/workspace-command.js'
 import { inheritHostEnv } from '~/lib/utils/host-env.js'
 import { Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
@@ -307,9 +307,9 @@ function workspaceGitRunner(ctx: GitStatusCallContext): GitRunner {
 		try {
 			return await ctx.platform.process.execFile(prepared.file, prepared.args, { ...options, cwd: ctx.sessionState.workspaceDir, env: prepared.env })
 		} catch (error) {
-			const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : ''
-			if (!prepared.confined || !stderr.startsWith('bwrap: ')) throw error
-			throw new SandboxError(`the sandbox cannot start: ${stderr.split('\n', 1)[0]?.slice(0, 500)}`)
+			// A program of the workspace can print the same, so only the probe, which runs none, says whether it is true.
+			if (prepared.probe && stderrOf(error).startsWith('bwrap: ')) await probeSandbox(ctx.platform.process, prepared.probe, ctx.sessionState.workspaceDir)
+			throw error
 		}
 	}
 }

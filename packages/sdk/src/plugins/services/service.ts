@@ -11,7 +11,7 @@ import type { SessionCloseReason } from '~/core/plugins/plugin-builder.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import type { Result } from '~/lib/utils/result.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
-import { prepareWorkspaceCommand, type PreparedCommand } from '~/lib/sandbox/workspace-command.js'
+import { prepareWorkspaceCommand, type PreparedCommand, probeSandbox } from '~/lib/sandbox/workspace-command.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ChildProcess, ProcessRunner } from '~/platform/process.js'
@@ -147,7 +147,6 @@ const MAX_PORT_CONFLICT_RETRIES = 3
  * 30 s — the deadline only turns "wedged" into "failed".
  */
 const DEFAULT_SERVICE_HOOK_TIMEOUT_MS = 30_000
-const SANDBOX_PROBE_TIMEOUT_MS = 10_000
 
 /** `restartPolicy` defaults — see ServiceConfig.restartPolicy for the rationale. */
 const DEFAULT_MAX_RESTART_RETRIES = 3
@@ -525,7 +524,8 @@ export class ServiceExecutor {
 				{ file: shell, args: [shellFlag, command], cwd, env: { ...serviceEnv, PORT: String(port) }, network: true, longRunning: true },
 				{ ...this.environment, workspaceDir },
 			)
-			if (prepared.probe) await this.probeSandbox(prepared.probe, cwd)
+			// A live launcher is no sign of a live service: one that cannot set its sandbox up would look ready.
+			if (prepared.probe) await probeSandbox(this.processRunner, prepared.probe, cwd)
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error)
 			const errorMessage = `Service '${config.type}' start resolver failed: ${message}`
@@ -961,19 +961,6 @@ export class ServiceExecutor {
 		}
 
 		return Ok(undefined)
-	}
-
-	/** A live launcher is no sign of a live service: without this, one that cannot set its sandbox up would look ready. */
-	private async probeSandbox(probe: NonNullable<PreparedCommand['probe']>, cwd: string | undefined): Promise<void> {
-		try {
-			await this.processRunner.execFile(probe.file, probe.args, { cwd, env: probe.env, timeout: SANDBOX_PROBE_TIMEOUT_MS })
-		} catch (error) {
-			// The message of a failed execFile repeats the whole command line.
-			const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
-			const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : ''
-			const reason = missing ? `${probe.file} is not on the host's PATH, or the working directory is missing` : stderr
-			throw new Error(`the sandbox cannot start${reason ? `: ${reason}` : ''}`, { cause: error })
-		}
 	}
 
 	/**

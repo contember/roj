@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createGit, Workspace } from '@kompjutr/do'
 import { SessionFileStore } from '../../sdk/src/core/file-store/file-store.js'
-import { type RunCommandInput, ShellExecutor } from '../../sdk/src/plugins/shell/executor.js'
+import { type ExtraBind, type RunCommandInput, ShellExecutor } from '../../sdk/src/plugins/shell/executor.js'
 import { createSandboxedEnvironment } from '../../sdk/src/testing/sandboxed-environment.js'
 import { createKompjutrPlatform } from './index.js'
 import { BunSqliteStorage } from './testing/storage.js'
@@ -36,14 +36,15 @@ function createFixture() {
 		workspace.filesystem.mkdir(`${ROOT}/${path}`, { recursive: true })
 	}
 	const platform = createKompjutrPlatform(workspace, { shellConfinement: 'paths' })
-	const environment = createSandboxedEnvironment(platform.fs, { dataDir: ROOT, sessionId: 'session', workspaceDir: `${ROOT}/workspace` })
+	const extraBinds: ExtraBind[] = [{ path: `${ROOT}/readonly`, destPath: READONLY, mode: 'ro' }]
+	const environment = createSandboxedEnvironment(platform.fs, { dataDir: ROOT, sessionId: 'session', workspaceDir: `${ROOT}/workspace`, binds: extraBinds })
 	const fileStore = new SessionFileStore(environment.sessionDir, environment.workspaceDir, true, platform.fs)
 	const executor = new ShellExecutor(
 		{
 			cwd: environment.sessionDir,
 			sandboxed: true,
 			timeout: 5000,
-			extraBinds: [{ path: `${ROOT}/readonly`, destPath: READONLY, mode: 'ro' }],
+			extraBinds,
 		},
 		platform,
 	)

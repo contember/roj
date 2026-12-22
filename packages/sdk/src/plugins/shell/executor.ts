@@ -270,7 +270,7 @@ export class ShellExecutor {
 				Object.assign(runOptions, await sandbox.virtualMounts(environment, this.binds()))
 			} catch {
 				// The error can name a host path, which the agent must not see; opening the session reports it to the host.
-				return Err({ message: 'The sandbox cannot be prepared: the directories of this session do not allow it.', recoverable: false })
+				return Err({ message: 'The sandbox cannot be prepared: its directories or binds do not allow it.', recoverable: false })
 			}
 			runOptions.network = this.config.sandbox?.network
 			runOptions.limits = this.config.sandbox?.limits

@@ -7,7 +7,7 @@ import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ShellConfinement, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
-import { type ShellConfig, ShellExecutor } from './executor.js'
+import { type ExtraBind, type ShellConfig, ShellExecutor } from './executor.js'
 
 const testPlatform = createNodePlatform()
 const testExecutorDeps = { fs: testPlatform.fs, shell: createBunShellRunner() }
@@ -272,7 +272,7 @@ describe('ShellExecutor', () => {
 		afterAll(async () => {
 			await rm(root, { recursive: true, force: true })
 		})
-		const environment = (workspaceDir?: string) => createSandboxedEnvironment(testPlatform.fs, { dataDir: root, sessionId: 'session', workspaceDir })
+		const environment = (workspaceDir?: string, binds?: ExtraBind[]) => createSandboxedEnvironment(testPlatform.fs, { dataDir: root, sessionId: 'session', workspaceDir, binds })
 
 		it('refuses a hidden host directory as a working directory only where the sandbox hides it', async () => {
 			const run = async (confinement: ShellConfinement, cwd: string) =>
@@ -311,7 +311,7 @@ describe('ShellExecutor', () => {
 
 			const result = await executor.execute(
 				{ command: 'echo hi' },
-				environment(join(root, 'workspace')),
+				environment(join(root, 'workspace'), [{ path: join(root, 'project'), mode: 'rw' }, { path: join(root, 'shared'), mode: 'ro' }]),
 			)
 
 			expect(result.ok).toBe(true)
@@ -332,7 +332,8 @@ describe('ShellExecutor', () => {
 				sandbox: { enabled: true, writablePaths: [join(root, 'shared')] },
 			}, { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'echo hi' }, environment())
+			const binds: ExtraBind[] = [{ path: join(root, 'shared'), mode: 'ro' }, { path: join(root, 'shared'), mode: 'rw' }]
+			const result = await executor.execute({ command: 'echo hi' }, environment(undefined, binds))
 
 			expect(result.ok).toBe(true)
 			expect(calls[0].grants).toEqual([
@@ -352,7 +353,7 @@ describe('ShellExecutor', () => {
 			...sandboxedConfig,
 			extraBinds: [{ path: projectDir, mode: 'rw', destPath: '/home/user/project' }],
 		})
-		const environment = (): SessionEnvironment => createSandboxedEnvironment(testPlatform.fs, { dataDir: root, sessionId: 'session' })
+		const environment = (): SessionEnvironment => createSandboxedEnvironment(testPlatform.fs, { dataDir: root, sessionId: 'session', binds: containedConfig().extraBinds })
 
 		beforeAll(async () => {
 			root = await mkdtemp(join(tmpdir(), 'roj-cwd-'))

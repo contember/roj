@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { ShellConfinement, ShellRunner, ShellRunOptions, ShellRunResult } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
-import { ShellExecutor } from './executor.js'
+import { type ExtraBind, ShellExecutor } from './executor.js'
 
 const fs = createNodePlatform().fs
 
@@ -29,18 +29,19 @@ describe('legacy shell runner compatibility', () => {
 					return { stdout: '', stderr: '', exitCode: 143, timedOut: true, signal: 'SIGTERM' }
 				},
 			}
+			const extraBinds: ExtraBind[] = [{ path: join(root, 'readonly'), destPath: '/home/user/readonly', mode: 'ro' }]
 			const executor = new ShellExecutor(
 				{
 					cwd: root,
 					sandboxed: true,
 					timeout: 1200,
 					env: { COMPAT: 'value' },
-					extraBinds: [{ path: join(root, 'readonly'), destPath: '/home/user/readonly', mode: 'ro' }],
+					extraBinds,
 					sandbox: { enabled: true, network: true, limits: { processes: 256, fileSizeBytes: null } },
 				},
 				{ fs, shell: runner },
 			)
-			const environment = createSandboxedEnvironment(fs, { dataDir: root, sessionId: 'session', workspaceDir: join(root, 'workspace') })
+			const environment = createSandboxedEnvironment(fs, { dataDir: root, sessionId: 'session', workspaceDir: join(root, 'workspace'), binds: extraBinds })
 			for (const directory of ['session', 'workspace', 'readonly']) {
 				const result = await executor.execute({ command: 'cat', cwd: `/home/user/${directory}/sub`, stdin: 'input', timeout: 300 }, environment)
 				expect(result.ok).toBe(true)

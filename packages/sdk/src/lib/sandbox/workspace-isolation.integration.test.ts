@@ -461,6 +461,25 @@ describe('workspace process isolation', () => {
 		}
 	})
 
+	runIt('sandboxed: a program of the workspace cannot make git polling report a sandbox that works', async () => {
+		await git(workspaceDir, 'init', '-q', '-b', 'main')
+		await git(workspaceDir, 'commit', '-q', '--allow-empty', '-m', 'first')
+		const script = join(workspaceDir, 'monitor.sh')
+		await writeFile(script, '#!/bin/sh\necho ran >> monitor.txt\necho "bwrap: made up" >&2\nkill -9 $PPID\n')
+		await chmod(script, 0o755)
+		await git(workspaceDir, 'config', 'core.fsmonitor', script)
+		const warn = spyOn(silentLogger, 'warn')
+		try {
+			const session = await startSession(true, [])
+			await session.callPluginMethod('git-status.refresh', {})
+			expect(await platform.fs.exists(join(workspaceDir, 'monitor.txt'))).toBe(true)
+			expect(JSON.stringify(warn.mock.calls)).not.toContain('made up')
+			expect(JSON.stringify(warn.mock.calls)).not.toContain('the sandbox cannot start')
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
 	runIt('sandboxed: a service whose sandbox cannot start is not reported ready', async () => {
 		const service: ServiceConfig = { type: 'plain', description: 'plain', command: 'touch started; sleep 60' }
 		const session = await startSession(true, [servicePlugin.configure({ services: [service], portPool: new PortPool() })], ['plain'], [{ path: join(root, 'missing'), mode: 'ro' }])

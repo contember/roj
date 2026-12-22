@@ -8,8 +8,11 @@
 import { resolve } from 'node:path'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { inheritHostEnv } from '~/lib/utils/host-env.js'
+import type { ProcessRunner } from '~/platform/process.js'
 import { bwrapInvocation } from './bwrap.js'
 import { SandboxError } from './layout.js'
+
+const PROBE_TIMEOUT_MS = 10_000
 
 export interface WorkspaceCommand {
 	file: string
@@ -52,6 +55,23 @@ export async function prepareWorkspaceCommand(command: WorkspaceCommand, environ
 	Object.assign(env, command.env)
 	const invoke = (argv: readonly string[]) => ({ file: 'bwrap', ...bwrapInvocation({ ...sandboxed, argv }, env) })
 	return { ...invoke([command.file, ...command.args]), confined: true, probe: invoke(['/bin/sh', '-c', ':']) }
+}
+
+/** Throws {@link SandboxError} with the reason when the sandbox cannot be set up. */
+export async function probeSandbox(processRunner: ProcessRunner, probe: NonNullable<PreparedCommand['probe']>, cwd: string | undefined): Promise<void> {
+	try {
+		await processRunner.execFile(probe.file, probe.args, { cwd, env: probe.env, timeout: PROBE_TIMEOUT_MS })
+	} catch (error) {
+		// The message of a failed execFile repeats the whole command line.
+		const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+		const reason = missing ? `${probe.file} is not on the host's PATH, or the working directory is missing` : stderrOf(error).trim()
+		throw new SandboxError(`the sandbox cannot start${reason ? `: ${reason}` : ''}`, { cause: error })
+	}
+}
+
+/** What a failed `execFile` printed. */
+export function stderrOf(error: unknown): string {
+	return error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : ''
 }
 
 function unconfined(command: WorkspaceCommand): PreparedCommand {

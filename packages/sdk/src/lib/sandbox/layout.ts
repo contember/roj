@@ -110,14 +110,6 @@ export class SandboxLayout {
 		return path
 	}
 
-	/** Accepts binds beyond the configured ones, which a plugin can bring, by the same rule. */
-	assertBinds(binds: readonly ExtraBind[]): void {
-		const configured = [...this.presets.values()].flat()
-		if (binds.every((bind) => configured.some((known) => isSameBind(known, bind)))) return
-		this.assertApart([...configured, ...binds])
-		this.assertPlaces(binds, [...configured, ...binds])
-	}
-
 	assertSession({ sessionDir, workspaceDir }: SessionDirectories): void {
 		if (dirname(resolve(sessionDir)) !== this.sessionsDir) {
 			throw new SandboxError(`Cannot sandbox the session: ${sessionDir} is not directly in ${this.sessionsDir}.`)
@@ -171,11 +163,14 @@ export class SandboxLayout {
 			for (const other of [...this.sharedWorkspaces, ...binds.map(bindPlace)]) if (isInside(place, other)) refuse(other)
 		}
 		// Sessions and workspaces are mounted too, under their own path or a virtual one, also where a bind shows another directory.
-		for (const own of [...virtual, ...this.sharedWorkspaces, ...parents.map((parent) => join(parent, SESSION_ID_PLACEHOLDER))]) {
-			for (const path of shownIn(binds, own)) {
-				const other = path === own ? undefined : [...parents, ...writable].find((directory) => isInside(directory, path))
+		const real = [...this.sharedWorkspaces, ...parents.map((parent) => join(parent, SESSION_ID_PLACEHOLDER))]
+		for (const own of [...virtual.map((place) => ({ place, source: undefined })), ...real.map((place) => ({ place, source: place }))]) {
+			for (const path of shownIn(binds, own.place)) {
+				// Mounted on itself it is there already. A virtual path never is, also where the host has a directory of that name.
+				if (path === own.source) continue
+				const other = [...parents, ...writable].find((directory) => isInside(directory, path))
 				if (other === undefined) continue
-				throw new SandboxError(`Cannot sandbox the sessions: a bind shows ${path} where ${own} is mounted, and commands can write to ${other}. Mount the bind somewhere else.`)
+				throw new SandboxError(`Cannot sandbox the sessions: a bind shows ${path} where ${own.place} is mounted, and commands can write to ${other}. Mount the bind somewhere else.`)
 			}
 		}
 	}
@@ -210,7 +205,9 @@ export class SessionSandbox {
 
 	/** Mounts for the shell tool, which presents the session and the workspace under virtual paths. */
 	async virtualMounts(directories: SessionDirectories, binds: readonly ExtraBind[]): Promise<SandboxMounts> {
-		this.layout.assertBinds(binds)
+		const unknown = binds.find((bind) => !this.binds.some((known) => isSameBind(known, bind)))
+		// The layout was checked for the configured ones, against every other preset.
+		if (unknown) throw new SandboxError(`Cannot sandbox the command: the bind ${unknown.path} is not in the configuration of the preset. Add it to the extraBinds of its shell plugin.`)
 		return await this.mounts(directories, { session: VIRTUAL_SESSION, workspace: VIRTUAL_WORKSPACE }, binds)
 	}
 
