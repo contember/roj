@@ -325,7 +325,8 @@ async function isMissingRef(git: GitRunner, ref: string): Promise<boolean> {
 		return false
 	} catch (error) {
 		if (error instanceof Error && 'code' in error && error.code === 1) return true
-		throw error
+		throwHostProblem(error)
+		return false
 	}
 }
 
@@ -343,10 +344,17 @@ async function runGit(git: GitRunner, args: string[]): Promise<string | null> {
 		const { stdout } = await git(args, { timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 })
 		return stdout
 	} catch (error) {
-		// Not a matter of this repository: the refresh logs what the host has to change.
-		if (error instanceof SandboxError || isMissingProgram(error)) throw error
+		throwHostProblem(error)
 		return null
 	}
+}
+
+/**
+ * Passes on what the host has to change, for the refresh to log. Any other failure is a matter of the repository, and
+ * its message holds the whole command line and git's own output.
+ */
+function throwHostProblem(error: unknown): void {
+	if (error instanceof SandboxError || isMissingProgram(error)) throw error
 }
 
 function isMissingProgram(error: unknown): boolean {
