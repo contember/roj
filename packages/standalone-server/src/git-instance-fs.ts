@@ -44,6 +44,11 @@ const BOOTSTRAP_GIT_ENV = {
 	GIT_COMMITTER_EMAIL: 'standalone@roj.local',
 }
 
+/** Holds the worktrees of an instance's sessions, each directly in it. */
+export function sessionWorktreesDir(dataPath: string, instanceId: string): string {
+	return join(dataPath, 'instances', instanceId, 'sessions')
+}
+
 export class GitInstanceFs {
 	constructor(
 		private readonly dataPath: string,
@@ -59,7 +64,7 @@ export class GitInstanceFs {
 	}
 
 	worktreeDir(instanceId: string, sessionId: string): string {
-		return join(this.instanceDir(instanceId), 'sessions', sessionId)
+		return join(sessionWorktreesDir(this.dataPath, instanceId), sessionId)
 	}
 
 	/**
@@ -111,7 +116,7 @@ export class GitInstanceFs {
 			throw new Error(`Path exists but is not a registered worktree of ${repoDir}: ${worktreePath}`)
 		}
 
-		await mkdir(join(this.instanceDir(instanceId), 'sessions'), { recursive: true })
+		await mkdir(sessionWorktreesDir(this.dataPath, instanceId), { recursive: true })
 		await this.git(
 			['worktree', 'add', '-b', `session/${sessionId}`, worktreePath, 'main'],
 			{ cwd: repoDir },

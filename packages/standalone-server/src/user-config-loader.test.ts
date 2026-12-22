@@ -45,6 +45,13 @@ describe('loadUserConfig', () => {
 		expect(config.extraBinds?.[0].path).toBe(join(dirname(path), 'shared'))
 	})
 
+	it('resolves a relative workspacesDir against the config directory, and accepts only a path', async () => {
+		const path = await writeConfig(`workspacesDir: './workspaces'`)
+		expect((await loadUserConfig(path)).workspacesDir).toBe(join(dirname(path), 'workspaces'))
+		expect((await loadUserConfig(await writeConfig(`sandboxed: true`))).workspacesDir).toBeUndefined()
+		await expect(loadUserConfig(await writeConfig(`workspacesDir: ''`))).rejects.toThrow("'workspacesDir' must be a path")
+	})
+
 	it('rejects a relative destPath, which has nothing to resolve against', async () => {
 		const path = await writeConfig(`extraBinds: [{ path: '/opt/tools', mode: 'ro', destPath: './tools' }]`)
 		await expect(loadUserConfig(path)).rejects.toThrow(/'destPath' must be an absolute path/)

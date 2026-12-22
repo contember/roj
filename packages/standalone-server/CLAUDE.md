@@ -163,6 +163,9 @@ uses it as an opaque directory.
 {dataPath}/instances/{instanceId}/sessions/{sid}/  ← worktree, branch `session/{sid}`
 ```
 
+For a sandboxed preset the server passes that directory as `workspacesDir`. The
+bare repo is not mounted, so git inside the sandbox needs it in `extraBinds`.
+
 Why bare + worktrees instead of a plain dir per session:
 - Parallel sessions on one instance get independent commit history.
 - Worktrees share object storage with the bare; only metadata duplicates.

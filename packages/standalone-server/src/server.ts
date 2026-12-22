@@ -21,7 +21,7 @@ import { createBunWebSocketHandlers } from '@roj-ai/transport/bun'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createFilesUploadRoute } from './files-upload-route.js'
-import { GitInstanceFs } from './git-instance-fs.js'
+import { GitInstanceFs, sessionWorktreesDir } from './git-instance-fs.js'
 import { createInstance, type InstanceState } from './instance.js'
 import { LocalRegistry } from './local-registry.js'
 import { createPlatformApi } from './platform-api.js'
@@ -84,20 +84,21 @@ export async function startStandaloneServer(options: StartStandaloneOptions): Pr
 		}))
 		: options.presets
 
+	const instance = createInstance({
+		id: options.instanceId,
+		name: options.instanceName,
+		presetIds: presets.map(p => p.id),
+	})
+
 	// Forwarded whole: bootstrap folds the SessionDefaults, so nothing is dropped here.
-	const services = bootstrap(config, { ...options, presets }, createBunPlatform())
+	const workspacesDir = options.workspacesDir ?? sessionWorktreesDir(config.dataPath, instance.id)
+	const services = bootstrap(config, { ...options, presets, workspacesDir }, createBunPlatform())
 	const { logger } = services
 	warnIfStandaloneExposed(config.host, logger)
 
 	// Reap service processes left behind by a previous agent, before any session can load
 	// and start its own. At boot this agent owns nothing, so every survivor is an orphan.
 	await services.pidRegistry.sweepOrphans()
-
-	const instance = createInstance({
-		id: options.instanceId,
-		name: options.instanceName,
-		presetIds: presets.map(p => p.id),
-	})
 
 	if (options.onBeforeStart) {
 		await options.onBeforeStart({ config, logger })
