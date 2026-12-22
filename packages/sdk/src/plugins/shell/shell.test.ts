@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBunShellRunner } from '~/bun-platform/shell.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
+import { type LogContext, type Logger, silentLogger } from '~/lib/logger/logger.js'
 import type { ShellConfinement, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
@@ -378,6 +379,21 @@ describe('ShellExecutor', () => {
 
 			expect(result.ok).toBe(true)
 			expect(calls[0].cwd).toBe('/home/user/session/nested/dir')
+		})
+
+		it('tells the host which bind it refused, and the agent only that the command cannot run', async () => {
+			const { runner, calls } = recordingRunner('paths')
+			const warnings: LogContext[] = []
+			const logger: Logger = { ...silentLogger, warn: (_message, context) => void warnings.push(context ?? {}) }
+			const unknown = join(root, 'unknown')
+			const executor = new ShellExecutor({ ...containedConfig(), extraBinds: [{ path: unknown, mode: 'ro' }] }, { fs: testPlatform.fs, shell: runner, logger })
+
+			const result = await executor.execute({ command: 'pwd' }, environment())
+
+			expect(calls).toHaveLength(0)
+			expect(result.ok).toBe(false)
+			if (!result.ok) expect(result.error.message).not.toContain(root)
+			expect(warnings).toEqual([{ reason: expect.stringContaining(unknown) }])
 		})
 
 		it('refuses a relative working directory instead of resolving it against the host process', async () => {
