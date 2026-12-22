@@ -4,7 +4,6 @@ import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { ExecFileResult, ProcessRunner, ShellRunOptions } from '../platform/index.js'
 import { bwrapInvocation } from '../lib/sandbox/bwrap.js'
-import { emptyHostFile } from '../lib/sandbox/empty-file.js'
 import { buildBwrapArgs, buildLimitPrefix, createBunShellRunner, splitLimitNotices } from './shell.js'
 
 // ============================================================================
@@ -61,7 +60,7 @@ describe('buildBwrapArgs', () => {
 		expect(args[args.indexOf('--cap-drop') + 1]).toBe('ALL')
 	})
 
-	it('puts masks over the grants', () => {
+	it('puts masks over the grants, each file with a descriptor of its own', () => {
 		const args = buildBwrapArgs({
 			command: 'ls',
 			cwd: '/w',
@@ -71,8 +70,8 @@ describe('buildBwrapArgs', () => {
 		const bindIdx = args.indexOf('--bind')
 		expect(args.slice(bindIdx + 3, args.indexOf('--unshare-all'))).toEqual([
 			'--tmpfs', '/w/record', '--remount-ro', '/w/record',
-			'--ro-bind', emptyHostFile(), '/w/a.log',
-			'--ro-bind', emptyHostFile(), '/w/b.log',
+			'--ro-bind-data', '3', '/w/a.log',
+			'--ro-bind-data', '4', '/w/b.log',
 		])
 	})
 

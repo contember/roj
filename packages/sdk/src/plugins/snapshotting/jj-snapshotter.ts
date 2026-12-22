@@ -9,7 +9,13 @@ import type { ForkSnapshotOptions, SnapshotRefs, Snapshotter } from './snapshott
 /** The host's record of the session is not the agent's to read or restore. */
 const HOST_RECORD = [EVENTS_DIR, SESSION_LOG_FILE].map((path) => `root:"${path}"`)
 /** Passed with each command, because an ignore file or the repository's configuration is the agent's to change. */
-const SESSION_CONFIG = ['--config', `snapshot.auto-track=~(${[...HOST_RECORD, 'root:".roj"', `root:"${IMAGE_CACHE_DIR}"`].join(' | ')})`]
+const SESSION_CONFIG = [
+	'--config',
+	`snapshot.auto-track=~(${[...HOST_RECORD, 'root:".roj"', `root:"${IMAGE_CACHE_DIR}"`].join(' | ')})`,
+	// A git repository shared with the agent would make jj track what the agent commits there; a fork copies only `.jj`.
+	'--config',
+	'git.colocate=false',
+]
 
 /**
  * Run a command and return stdout as string.
@@ -94,13 +100,14 @@ export class JjSnapshotter implements Snapshotter {
 		await fs.mkdir(this.sessionDir, { recursive: true })
 		await fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
 
+		await this.untrackHostRecord()
 		if (options.sessionRef) {
-			await this.runInSession(['edit', options.sessionRef])
+			// Not `edit`: it would bring the source's record along and replace the fork's own.
+			await this.runInSession(['restore', '--from', options.sessionRef, `~(${HOST_RECORD.join(' | ')})`])
 			this.logger.debug('JJ fork: session dir restored', { dir: this.sessionDir, ref: options.sessionRef })
 		} else {
 			this.logger.debug('JJ fork: session dir copied (no ref to restore)', { dir: this.sessionDir })
 		}
-		await this.untrackHostRecord()
 
 		// Workspace dir: copy .jj/ from source workspace, restore working copy
 		if (this.workspaceDir && options.sourceWorkspaceDir) {
