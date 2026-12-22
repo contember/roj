@@ -78,6 +78,14 @@ if (recordSnapshots && !hasApiKey) {
 }
 const canRunBuildTurn = recordSnapshots || (process.env.LIVE_TESTS === '1' && hasSnapshots)
 
+async function waitUntil(what: string, reached: () => Promise<boolean>, timeoutMs = 20_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs
+	while (!(await reached())) {
+		if (Date.now() > deadline) throw new Error(`Timed out waiting until ${what}`)
+		await Bun.sleep(50)
+	}
+}
+
 describe('App Builder e2e', () => {
 	let handle: StandaloneHandle
 	let client: ReturnType<typeof createRojClient>
@@ -139,6 +147,12 @@ describe('App Builder e2e', () => {
 		if (!created.ok) throw new Error(`createSession failed: ${created.error.message}`)
 		const sessionId = String(created.value.id)
 
+		// The status of the dev service is part of the snapshot key, and the snapshots were recorded with it ready.
+		await waitUntil('the dev service is ready', async () => {
+			const status = await created.value.callPluginMethod('services.status', { sessionId, serviceType: 'dev' })
+			return JSON.stringify(status).includes('"status":"ready"')
+		})
+
 		// Send the initial prompt over the platform RPC surface (instance-scoped path).
 		const sendResp = await fetch(
 			`http://127.0.0.1:${handle.port}/api/v1/instances/${handle.instance.id}/rpc`,
@@ -158,7 +172,10 @@ describe('App Builder e2e', () => {
 		const sendBody = (await sendResp.json()) as { ok: boolean; error?: { message: string } }
 		if (!sendBody.ok) throw new Error(`sendMessage failed: ${sendBody.error?.message}`)
 
-		await waitForAllAgentsIdle(created.value, { timeoutMs: 120_000 })
+		// Between taking the message and starting its turn the agent looks idle, so wait for its work first.
+		const indexPath = join(WORKSPACE_DIR, 'index.html')
+		await waitUntil('index.html is written', async () => existsSync(indexPath), 100_000)
+		await waitForAllAgentsIdle(created.value, { timeoutMs: 30_000 })
 
 		// At least one LLM call happened — snapshot files exist.
 		const snapshots = readdirSync(SNAPSHOTS_DIR).filter((f) => f.endsWith('.json'))
@@ -167,8 +184,6 @@ describe('App Builder e2e', () => {
 		// Agent actually executed tool calls against the real filesystem —
 		// index.html exists with the requested content. This catches cases where
 		// snapshots replay but the replayed path refers to a non-existent dir.
-		const indexPath = join(WORKSPACE_DIR, 'index.html')
-		expect(existsSync(indexPath)).toBe(true)
 		const contents = readFileSync(indexPath, 'utf-8')
 		expect(contents.toLowerCase()).toContain('hello from roj')
 	}, 150_000)
