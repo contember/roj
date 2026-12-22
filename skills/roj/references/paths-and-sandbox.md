@@ -117,7 +117,7 @@ shellPlugin.configure(shell)
 - `/home`, `/root`, `/tmp`, `/run` and the directory that holds the sessions start empty; the session, the workspace and `extraBinds` are mounted there. `/run` also keeps the files name resolution needs and, on NixOS, the system's programs. A socket such as `/run/docker.sock` needs its own bind.
 - Commands start without capabilities, even when the host runs as root: `chown` to another user and mounting fail.
 - `.events/` and `session.log` in the session directory look empty and cannot be changed. The file tools refuse them.
-- This holds while no writable bind contains the data path, so bind the directory a command needs, not one above it.
+- This holds while no bind, writable or read-only, contains the data path, so bind the directory a command needs, not one above it.
 
 ### Links in session and workspace directories
 

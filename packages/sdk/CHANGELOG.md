@@ -11,10 +11,10 @@
 - Sandboxed shell commands run with less of the host in reach:
   - They start without capabilities, also when the host runs as root. Such a command can no longer change file owners or read files of other users.
   - `/run` is empty except for the files name resolution needs (and NixOS programs), so sockets there, such as Docker's, are gone. A preset that needs one binds it through `extraBinds`.
-  - The session's `.events` directory and `session.log` look empty and cannot be changed. The file tools and `ctx.files` refuse both, and listings leave them out. The directory that holds the sessions looks empty under its host path. A writable bind must not contain it.
+  - The session's `.events` directory and `session.log` look empty and cannot be changed. The file tools and `ctx.files` refuse both, and listings leave them out. The directory that holds the sessions looks empty under its host path. No bind, writable or read-only, may contain it.
   - `PATH`, `LD_*` and similar variables from the shell config's `env` apply to the command only; `bwrap` itself is found through the host's `PATH`.
   - A custom `ShellRunner` with `paths` confinement gets two new options: `hidden`, directories to present empty before the grants, and `masks`, to apply after them. `ConfineOptions` has a new `reserved` list.
-- The jj snapshotter leaves the session's `.events` and `session.log` out of its snapshots.
+- The jj snapshotter leaves the session's `.events` and `session.log` out of its snapshots, and needs a `jj` with the `--config` option. It no longer writes a `.jjignore`, which jj does not read.
 - Do not log credentials.
 - A service starts with an explicit environment: a short list of basics from the host (`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`), what its config declares in `env`, and its `PORT`. A service that read any other host variable has to declare it: `env: { NAME: process.env.NAME! }`.
 - `JsImageResizer` and `JsImageResizerOptions` are exported from the new subpath `@roj-ai/sdk/image-resizer`; the export from `@roj-ai/sdk/platform` stays, deprecated, and still carries the codecs. A bundle that imports only the root entry (e.g. `ModelId`, `sessionOverridesPatchSchema`) no longer carries the PNG and JPEG codecs (`pako`, `fast-png`, `jpeg-js`): about 70 KB minified, 25 KB gzip.

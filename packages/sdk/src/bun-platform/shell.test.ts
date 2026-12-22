@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { ExecFileResult, ProcessRunner, ShellRunOptions } from '../platform/index.js'
 import { bwrapInvocation } from '../lib/sandbox/bwrap.js'
+import { emptyHostFile } from '../lib/sandbox/empty-file.js'
 import { buildBwrapArgs, buildLimitPrefix, createBunShellRunner, splitLimitNotices } from './shell.js'
 
 // ============================================================================
@@ -70,8 +71,8 @@ describe('buildBwrapArgs', () => {
 		const bindIdx = args.indexOf('--bind')
 		expect(args.slice(bindIdx + 3, args.indexOf('--unshare-all'))).toEqual([
 			'--tmpfs', '/w/record', '--remount-ro', '/w/record',
-			'--dev-bind', '/dev/null', '/w/a.log',
-			'--dev-bind', '/dev/null', '/w/b.log',
+			'--ro-bind', emptyHostFile(), '/w/a.log',
+			'--ro-bind', emptyHostFile(), '/w/b.log',
 		])
 	})
 

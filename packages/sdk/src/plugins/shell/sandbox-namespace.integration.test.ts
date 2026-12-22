@@ -149,13 +149,24 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 					`cat ${SESSION}/.events/events.jsonl 2>/dev/null; cat ${SESSION}/session.log`,
 					`(echo x > ${SESSION}/.events/events.jsonl) 2>/dev/null || echo events`,
 					`mv ${SESSION}/.events ${SESSION}/moved 2>/dev/null || echo move`,
-					`echo x > ${SESSION}/session.log; cat ${SESSION}/session.log`,
+					`(echo x > ${SESSION}/session.log) 2>/dev/null || echo append`,
 					`rm -f ${SESSION}/session.log 2>/dev/null || echo log`,
 				].join('; '),
 			})
-			expect(result.stdout).toBe('events\nmove\nlog')
+			expect(result.stdout).toBe('events\nmove\nappend\nlog')
 			expect(await readFile(record, 'utf-8')).toBe('recorded')
 			expect(await readFile(join(fixture.root, 'session', 'session.log'), 'utf-8')).toBe('logged')
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt('lets commands copy and commit the session directory', async () => {
+		const fixture = await createFixture()
+		try {
+			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			const result = await fixture.run({ command: 'git init -q . && git add -A && git ls-files && cp -r . /tmp/copy && echo copied' })
+			expect(result).toMatchObject({ exitCode: 0, stdout: 'session.log\ncopied' })
 		} finally {
 			await fixture.cleanup()
 		}

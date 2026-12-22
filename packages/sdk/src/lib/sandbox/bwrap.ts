@@ -2,6 +2,7 @@
 
 import { isAbsolute, resolve } from 'node:path'
 import type { ShellGrant, ShellMask } from '~/platform/shell.js'
+import { emptyHostFile } from './empty-file.js'
 
 export interface BwrapCommand {
 	/** Program and arguments to run inside the sandbox. */
@@ -57,7 +58,7 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 
 	for (const mask of command.masks ?? []) {
 		if (mask.kind === 'directory') args.push('--tmpfs', mask.path, '--remount-ro', mask.path)
-		else args.push('--dev-bind', '/dev/null', mask.path)
+		else args.push('--ro-bind', emptyHostFile(), mask.path)
 	}
 
 	args.push('--unshare-all')

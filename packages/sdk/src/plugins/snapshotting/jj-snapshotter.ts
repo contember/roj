@@ -6,8 +6,10 @@ import type { ProcessRunner } from '~/platform/process.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import type { ForkSnapshotOptions, SnapshotRefs, Snapshotter } from './snapshotter.js'
 
-// The host's record of the session is not the agent's to read or restore; the resize cache is rebuilt on demand.
-const NOT_SNAPSHOTTED = ['.roj/', `${EVENTS_DIR}/`, SESSION_LOG_FILE, `${IMAGE_CACHE_DIR}/`]
+/** The host's record of the session is not the agent's to read or restore. */
+const HOST_RECORD = [EVENTS_DIR, SESSION_LOG_FILE].map((path) => `root:"${path}"`)
+/** Passed with each command, because an ignore file or the repository's configuration is the agent's to change. */
+const SESSION_CONFIG = ['--config', `snapshot.auto-track=~(${[...HOST_RECORD, 'root:".roj"', `root:"${IMAGE_CACHE_DIR}"`].join(' | ')})`]
 
 /**
  * Run a command and return stdout as string.
@@ -68,10 +70,10 @@ export class JjSnapshotter implements Snapshotter {
 
 	async init(): Promise<void> {
 		const fs = this.confinedFs()
-		// Session dir: always init + exclude what is not the agent's
+		// Session dir: always init
 		await fs.mkdir(this.sessionDir, { recursive: true })
-		await runCommand(this.process, 'jj', ['git', 'init'], this.sessionDir)
-		await this.excludeHostFiles(fs)
+		await this.runInSession(['git', 'init'])
+		await this.untrackHostRecord()
 		this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
 
 		// Workspace dir: only init if .jj/ doesn't exist yet
@@ -88,17 +90,17 @@ export class JjSnapshotter implements Snapshotter {
 
 	async initFromFork(options: ForkSnapshotOptions): Promise<void> {
 		const fs = this.confinedFs(options)
-		// Session dir: copy .jj/ from source, exclude what is not the agent's, restore working copy
+		// Session dir: copy .jj/ from source, restore working copy
 		await fs.mkdir(this.sessionDir, { recursive: true })
 		await fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
-		await this.excludeHostFiles(fs)
 
 		if (options.sessionRef) {
-			await runCommand(this.process, 'jj', ['edit', options.sessionRef], this.sessionDir)
+			await this.runInSession(['edit', options.sessionRef])
 			this.logger.debug('JJ fork: session dir restored', { dir: this.sessionDir, ref: options.sessionRef })
 		} else {
 			this.logger.debug('JJ fork: session dir copied (no ref to restore)', { dir: this.sessionDir })
 		}
+		await this.untrackHostRecord()
 
 		// Workspace dir: copy .jj/ from source workspace, restore working copy
 		if (this.workspaceDir && options.sourceWorkspaceDir) {
@@ -114,28 +116,26 @@ export class JjSnapshotter implements Snapshotter {
 		}
 	}
 
-	/** jj reads the exclusions of the git repository behind it, and has no ignore file of its own. */
-	private async excludeHostFiles(fs: FileSystem): Promise<void> {
-		// Without the flag this command would take a snapshot itself, before the exclusions exist.
-		const gitDir = await runCommand(this.process, 'jj', ['git', 'root', '--ignore-working-copy'], this.sessionDir)
-		if (!gitDir) return
-		await fs.mkdir(join(gitDir, 'info'), { recursive: true })
-		await fs.writeFile(join(gitDir, 'info', 'exclude'), NOT_SNAPSHOTTED.map((path) => `/${path}\n`).join(''))
-		// Repositories from before keep tracking what they already hold.
-		for (const path of [EVENTS_DIR, SESSION_LOG_FILE]) await runCommand(this.process, 'jj', ['file', 'untrack', `root:${path}`], this.sessionDir)
+	private runInSession(args: string[]): Promise<string | undefined> {
+		return runCommand(this.process, 'jj', [...SESSION_CONFIG, ...args], this.sessionDir)
+	}
+
+	/** The configuration decides about new files only: jj goes on tracking what a repository already holds. */
+	private async untrackHostRecord(): Promise<void> {
+		await this.runInSession(['file', 'untrack', ...HOST_RECORD])
 	}
 
 	async snapshot(): Promise<SnapshotRefs> {
 		const [sessionRef, workspaceRef] = await Promise.all([
-			this.snapshotDir(this.sessionDir),
+			this.snapshotDir(this.sessionDir, SESSION_CONFIG),
 			this.workspaceDir ? this.snapshotDir(this.workspaceDir) : Promise.resolve(undefined),
 		])
 
 		return { sessionRef, workspaceRef }
 	}
 
-	private async snapshotDir(dir: string): Promise<string | undefined> {
-		const result = await runCommand(this.process, 'jj', ['log', '-r', '@', '--no-graph', '-T', 'commit_id'], dir)
+	private async snapshotDir(dir: string, config: string[] = []): Promise<string | undefined> {
+		const result = await runCommand(this.process, 'jj', [...config, 'log', '-r', '@', '--no-graph', '-T', 'commit_id'], dir)
 		if (!result) {
 			this.logger.warn('JJ snapshot failed', { dir })
 		}
