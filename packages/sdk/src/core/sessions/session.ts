@@ -1292,6 +1292,7 @@ export class Session {
 			sessionDir: this.sessionDir,
 			workspaceDir: this.state.workspaceDir,
 			sandboxed: this.preset.sandboxed ?? false,
+			extraBinds: this.preset.extraBinds,
 		}
 	}
 

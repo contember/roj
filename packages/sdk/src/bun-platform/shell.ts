@@ -6,7 +6,7 @@
  */
 
 import type { ChildProcess } from 'node:child_process'
-import { resolve } from 'node:path'
+import { buildBwrapCommandArgs } from '../lib/sandbox/bwrap.js'
 import { inheritHostEnv } from '../lib/utils/host-env.js'
 import type { ProcessRunner, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
 import { createBunProcessRunner } from './process.js'
@@ -51,40 +51,7 @@ export interface BwrapOptions {
 }
 
 export function buildBwrapArgs(opts: BwrapOptions): string[] {
-	const args: string[] = [
-		'--ro-bind',
-		'/',
-		'/',
-		'--dev',
-		'/dev',
-		'--proc',
-		'/proc',
-		'--tmpfs',
-		'/tmp',
-	]
-
-	// Overrides --ro-bind / / for these paths, keeping user home dirs and root out of reach
-	args.push('--tmpfs', '/home')
-	args.push('--tmpfs', '/root')
-
-	for (const grant of opts.grants ?? []) {
-		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
-	}
-
-	args.push('--unshare-all')
-
-	if (opts.network) {
-		args.push('--share-net')
-	}
-
-	args.push('--die-with-parent')
-
-	// Set working directory inside the namespace
-	args.push('--chdir', opts.cwd)
-
-	args.push('/bin/sh', '-c', opts.command)
-
-	return args
+	return buildBwrapCommandArgs({ argv: ['/bin/sh', '-c', opts.command], cwd: opts.cwd, grants: opts.grants, network: opts.network })
 }
 
 /**

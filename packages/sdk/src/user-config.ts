@@ -23,7 +23,8 @@ export interface SessionDefaults {
 	sandboxed?: boolean
 	/**
 	 * Extra paths to bind-mount inside the bwrap sandbox, for presets whose shell
-	 * plugin declares none. `path` is on the host, `destPath` inside the sandbox.
+	 * plugin declares none; services, post-inject commands and git polling get them too.
+	 * `path` is on the host, `destPath` inside the sandbox.
 	 */
 	extraBinds?: ExtraBind[]
 	/**
@@ -105,11 +106,15 @@ const SHELL_PLUGIN_NAME = 'shell'
  * point should forward its `SessionDefaults` rather than fold them itself.
  */
 export function applySandboxSettings(settings: SessionDefaults): Preset[] {
-	return settings.presets.map(preset => ({
-		...preset,
-		sandboxed: preset.sandboxed ?? settings.sandboxed ?? false,
-		plugins: settings.extraBinds !== undefined ? withExtraBinds(preset.plugins, settings.extraBinds) : preset.plugins,
-	}))
+	return settings.presets.map(preset => {
+		const plugins = settings.extraBinds !== undefined ? withExtraBinds(preset.plugins, settings.extraBinds) : preset.plugins
+		return {
+			...preset,
+			sandboxed: preset.sandboxed ?? settings.sandboxed ?? false,
+			extraBinds: preset.extraBinds ?? shellExtraBinds(plugins) ?? settings.extraBinds,
+			plugins,
+		}
+	})
 }
 
 /** One-line summary of the resolved sandbox posture, for startup logging. */
@@ -194,7 +199,13 @@ export function parseExtraBinds(raw: unknown, configDir: string, configPath: str
 	})
 }
 
-// The shell plugin is the only consumer of extraBinds — a preset without it has nothing to bind into.
+/** The binds a preset's shell plugin declares itself, which its other processes share. */
+function shellExtraBinds(plugins: SessionPluginConfig[] | undefined): ExtraBind[] | undefined {
+	const config = plugins?.find(plugin => plugin.pluginName === SHELL_PLUGIN_NAME)?.config
+	if (typeof config !== 'object' || config === null || !('extraBinds' in config)) return undefined
+	return parseExtraBinds(config.extraBinds, process.cwd(), 'shell plugin config')
+}
+
 function withExtraBinds(
 	plugins: SessionPluginConfig[] | undefined,
 	extraBinds: ExtraBind[],

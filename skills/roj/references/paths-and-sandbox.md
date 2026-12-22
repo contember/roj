@@ -61,6 +61,17 @@ extraBinds[]       → as configured
 
 `/home` being tmpfs is why `extraBinds` exists: `~/.gitconfig`, credential helpers, extra project dirs all need explicit binds. **Network is off by default** (`--unshare-all`); enable with `sandbox: { network: true }`.
 
+### Services, post-inject commands and git polling
+
+In a sandboxed session these run in bwrap too, whatever `sandbox.enabled` of the shell plugin says. Differences from the shell tool:
+
+- Paths keep their **real host names** (service `cwd`, `targetDir`, worktree pointers); there is no `/home/user/workspace` alias.
+- Writable: `sessionDir`, `workspaceDir`, `/tmp`, the home directory and, for post-inject commands, `targetDir`. `/tmp` and home are not the host's: they are kept in `~/.roj-workspace/` on the host and shared by all sessions, so package caches survive a restart. Everything else is read-only.
+- The host's home and its processes are out of reach. A toolchain, config file or socket under `/home`, `/root` or `/tmp` needs a bind.
+- They get the preset's `extraBinds`; by default those are the shell plugin's, else the top-level ones. Set `extraBinds` on the preset to give them a different list. A bind whose source is missing keeps the command from starting.
+- Services and post-inject commands have network, git polling has none.
+- From the host's environment they inherit only the basics listed for services in `presets.md`.
+
 ## Uploads layout
 
 `uploadsPlugin` writes each upload to `{sessionDir}/uploads/<uploadId>/<filename>` + sibling `meta.json`. The agent sees an auto-injected synthetic user message with `<attachment uploadId="…" filename="…" basePath="/home/user/session/uploads/<uploadId>">extracted text</attachment>` blocks.
@@ -100,7 +111,7 @@ shellPlugin.configure(shell)
 | `env` | Extra env vars merged into the command's environment. |
 | `defaultEnabled` | Default `true`. **Every agent in the preset gets `run_command` unless explicitly disabled** with `shellPlugin.configureAgent({ enabled: false })`. `tools: []` on the agent definition does not opt the agent out. |
 
-`extraBinds` can also be declared top-level in `roj.config.ts`, where it reaches every preset's shell plugin. A preset that declares its own keeps them — the two lists replace, they do not merge.
+`extraBinds` can also be declared top-level in `roj.config.ts`, where it reaches every preset's shell plugin, services, post-inject commands and git polling. A preset that declares its own keeps them — the two lists replace, they do not merge.
 
 ### When you need extraBinds
 

@@ -1,7 +1,9 @@
 import { join, posix, resolve } from 'node:path'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { type ArchiveLimitOverrides, inspectZipArchive } from '~/lib/archive/index.js'
+import { prepareWorkspaceCommand } from '~/lib/sandbox/workspace-command.js'
 import { Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
@@ -38,17 +40,23 @@ export interface ResourcesPluginConfig {
 	postInject?: PostInjectHook
 }
 
-function makeExec(processRunner: ProcessRunner) {
+function makeExec(processRunner: ProcessRunner, fs: FileSystem, environment: SessionEnvironment, writable: readonly string[] = []) {
 	return async function exec(
 		cmd: string,
 		args: string[],
 		options?: PostInjectExecOptions,
 	): Promise<{ stdout: string; stderr: string }> {
-		return processRunner.execFile(cmd, args, {
+		// Hooks run scripts the resource brought along, over a tree the agent may have written.
+		const prepared = await prepareWorkspaceCommand(
+			{ file: cmd, args, cwd: options?.cwd, env: options?.env, writable, network: true },
+			environment,
+			fs,
+		)
+		return processRunner.execFile(prepared.file, prepared.args, {
 			timeout: options?.timeout ?? ARCHIVE_TIMEOUT_MS,
 			maxBuffer: ARCHIVE_MAX_BUFFER,
 			cwd: options?.cwd,
-			env: options?.env ? { ...process.env, ...options.env } : undefined,
+			env: prepared.env,
 		})
 	}
 }
@@ -158,12 +166,12 @@ export const resourcesPlugin = definePlugin('resources')
 		}),
 		handler: async (ctx, input) => {
 			const fs = ctx.platform.fs
-			const exec = makeExec(ctx.platform.process)
 			const targetDir = await resolveTargetDir(ctx.pluginConfig?.targetDir, {
 				sessionId: String(ctx.sessionId),
 				sessionDir: ctx.environment.sessionDir,
 				workspaceDir: ctx.environment.workspaceDir,
 			})
+			const exec = makeExec(ctx.platform.process, fs, ctx.environment)
 			const resourceId = crypto.randomUUID()
 			let paths: string[]
 			let manifest: ResourceManifest | null = null
@@ -240,7 +248,8 @@ export const resourcesPlugin = definePlugin('resources')
 				filename: input.filename,
 				mimeType: input.mimeType,
 				logger: ctx.logger,
-				exec,
+				// The target may lie outside the session and workspace, and only now surely exists.
+				exec: makeExec(ctx.platform.process, fs, ctx.environment, [targetDir]),
 				fs,
 			}
 

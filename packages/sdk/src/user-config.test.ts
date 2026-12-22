@@ -106,6 +106,28 @@ describe('applySandboxSettings', () => {
 			expect(result.plugins).toBeUndefined()
 		})
 	})
+
+	describe('binds of the session\'s other processes', () => {
+		const resolved = (overrides: Partial<Preset>, extraBinds?: RojConfig['extraBinds']) =>
+			applySandboxSettings({ extraBinds, presets: [preset('a', overrides)] })[0].extraBinds
+
+		it('follow the shell plugin, whose own list wins over the top-level one', () => {
+			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })]
+			expect(resolved({ plugins }, [bind])).toEqual([presetBind])
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds: [] })] }, [bind])).toEqual([])
+		})
+
+		it('fall back to the top-level list, also without a shell plugin', () => {
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp' })] }, [bind])).toEqual([bind])
+			expect(resolved({}, [bind])).toEqual([bind])
+			expect(resolved({})).toBeUndefined()
+		})
+
+		it('take the list the preset declares for them', () => {
+			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })]
+			expect(resolved({ plugins, extraBinds: [] }, [bind])).toEqual([])
+		})
+	})
 })
 
 describe('describeSandboxPosture', () => {
