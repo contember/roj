@@ -48,7 +48,7 @@ import { sessionStatePlugin } from './plugins/session-state/plugin.js'
 import { resourcesPlugin } from './plugins/resources/plugin.js'
 import { uploadsPlugin } from './plugins/uploads/plugin.js'
 import { userChatPlugin } from './plugins/user-chat/plugin.js'
-import { applySandboxSettings, describeSandboxPosture, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, type RojConfig } from './user-config.js'
 
 /**
  * All built-in plugin definitions passed to createSystem for type inference.
@@ -210,6 +210,10 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 	const resolvedPresets = applySandboxSettings(userConfig)
 	const presets = new Map(resolvedPresets.map(p => [p.id, p]))
 	logger.info('Loaded presets', { count: presets.size, sandbox: describeSandboxPosture(resolvedPresets) })
+	const unconfined = findIneffectiveSandboxes(resolvedPresets)
+	if (unconfined.length > 0) {
+		logger.warn('SANDBOX IS OFF: the shell plugin sets sandbox.enabled, but the preset is not sandboxed, so its commands run unconfined. Set `sandboxed: true` on the preset or the config.', { presets: unconfined })
+	}
 
 	const toolExecutor = new ToolExecutorImpl(logger)
 	const dataFileStore = new SessionFileStore(config.dataPath, undefined, false, platform.fs, 'session')

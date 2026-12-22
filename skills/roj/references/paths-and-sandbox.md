@@ -89,7 +89,7 @@ import { shellPlugin, type ShellPresetConfig } from '@roj-ai/sdk/tools/shell'
 
 const shell: ShellPresetConfig = {
   cwd: '/tmp',                                    // see note below
-  sandbox: { enabled: true, network: true },
+  sandbox: { enabled: true, network: true },      // effective only with `sandboxed: true` on the preset
   extraBinds: [
     { path: '/home/user/project', mode: 'rw' },   // bare git for worktrees
     { path: '/home/user/.gitconfig', destPath: '/home/user/.gitconfig', mode: 'ro' },
@@ -103,7 +103,7 @@ shellPlugin.configure(shell)
 | Field | Notes |
 |---|---|
 | `cwd` | **Mostly inert in sandboxed mode.** When bwrap is enabled, the default cwd inside the sandbox is `/home/user/session`; per-call `input.cwd` (or virtual `/home/user/workspace`) overrides. `config.cwd` is only consulted as the *outer* spawn cwd for the bwrap process itself, with `sessionDir` taking precedence (`executor.ts:355`). |
-| `sandbox.enabled` | Default `true`. When `false` (or `sandbox` is unset and `environment.sandboxed` is also false), commands run without bwrap. |
+| `sandbox.enabled` | Default `true`, and **effective only in a sandboxed session**: it does not turn the sandbox on. Without `sandboxed: true` on the preset or the config, commands run without bwrap even with `enabled: true`; the agent logs a `SANDBOX IS OFF` warning at start. `false` turns bwrap off for the shell tool. |
 | `sandbox.network` | Default `false`. **Turn on for any preset that runs `bun install`, `npm`, fetches, etc.** |
 | `sandbox.limits` | Caps for the confined command: `fileSizeBytes` (default 200 MB) and `processes` (default 64). Omit a field for the default, `null` to set no cap. `processes` is `RLIMIT_NPROC`, which is per-uid and namespace-local only on Linux 5.14+ — on an older kernel a busy host account can fail every `fork` inside the sandbox. |
 | `extraBinds` | bind extra paths into the bwrap namespace. `mode: 'rw'` for project trees, `'ro'` for credentials and configs. `destPath` defaults to `path`. |
@@ -157,7 +157,7 @@ Implications:
 3. `git config --global` is set outside bwrap; bind `/home/user/.gitconfig` ro to make it visible inside.
 4. `network: true` for `bun install` and any registry fetches.
 
-Mirror webmaster:
+On a preset with `sandboxed: true`:
 
 ```ts
 shellPlugin.configure({

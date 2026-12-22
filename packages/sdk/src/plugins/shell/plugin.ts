@@ -29,11 +29,11 @@ export interface ShellPresetConfig {
 	env?: Record<string, string>
 	/** Shell to use (default: sh on unix, cmd.exe on windows) */
 	shell?: string
-	/** Whether sandbox is active */
+	/** Whether sandbox is active (default: the preset's `sandboxed`) */
 	sandboxed?: boolean
 	/** Extra paths to bind-mount inside bwrap sandbox */
 	extraBinds?: ExtraBind[]
-	/** Bubblewrap sandbox config (default: enabled) */
+	/** Tunes the bubblewrap sandbox of a sandboxed session; does not turn it on, `sandboxed` does. */
 	sandbox?: {
 		enabled: boolean
 		/** Allow network access (default: false) */

@@ -126,6 +126,19 @@ export function describeSandboxPosture(presets: Preset[]): string {
 	return `on for ${on.join(', ')}; off for ${off.join(', ')}`
 }
 
+/**
+ * Presets whose shell plugin sets `sandbox.enabled: true` while nothing makes the session sandboxed.
+ * `sandbox` only tunes the confinement of a sandboxed session, so their commands run unconfined.
+ */
+export function findIneffectiveSandboxes(presets: Preset[]): string[] {
+	return presets.filter(preset => {
+		const config = shellConfigOf(preset.plugins)
+		if (preset.sandboxed || !config || ('sandboxed' in config && config.sandboxed === true)) return false
+		const sandbox = 'sandbox' in config ? config.sandbox : undefined
+		return typeof sandbox === 'object' && sandbox !== null && 'enabled' in sandbox && sandbox.enabled === true
+	}).map(preset => preset.id)
+}
+
 /** Read the `uploads` of a config file; `bootstrap` checks the values themselves. */
 export function parseUploadSettings(raw: unknown, configPath: string): UploadSettings | undefined {
 	if (raw === undefined) return undefined
@@ -201,9 +214,14 @@ export function parseExtraBinds(raw: unknown, configDir: string, configPath: str
 
 /** The binds a preset's shell plugin declares itself, which its other processes share. */
 function shellExtraBinds(plugins: SessionPluginConfig[] | undefined): ExtraBind[] | undefined {
-	const config = plugins?.find(plugin => plugin.pluginName === SHELL_PLUGIN_NAME)?.config
-	if (typeof config !== 'object' || config === null || !('extraBinds' in config)) return undefined
+	const config = shellConfigOf(plugins)
+	if (!config || !('extraBinds' in config)) return undefined
 	return parseExtraBinds(config.extraBinds, process.cwd(), 'shell plugin config')
+}
+
+function shellConfigOf(plugins: SessionPluginConfig[] | undefined): object | undefined {
+	const config = plugins?.find(plugin => plugin.pluginName === SHELL_PLUGIN_NAME)?.config
+	return typeof config === 'object' && config !== null ? config : undefined
 }
 
 function withExtraBinds(

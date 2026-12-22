@@ -3,7 +3,7 @@ import type { Preset } from '~/core/preset/index.js'
 import { filesystemPlugin } from '~/plugins/filesystem/index.js'
 import { shellPlugin } from '~/plugins/shell/index.js'
 import { createTestPreset } from '~/testing/preset-helpers.js'
-import { applySandboxSettings, describeSandboxPosture, parseUploadSettings, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, parseUploadSettings, type RojConfig } from './user-config.js'
 
 const bind = { path: '/opt/tools', mode: 'ro' as const }
 const presetBind = { path: '/srv/preset', mode: 'rw' as const }
@@ -142,6 +142,29 @@ describe('describeSandboxPosture', () => {
 	it('names both sides when presets disagree', () => {
 		const presets = [preset('a', { sandboxed: true }), preset('b', { sandboxed: false })]
 		expect(describeSandboxPosture(presets)).toBe('on for a; off for b')
+	})
+})
+
+describe('findIneffectiveSandboxes', () => {
+	const asking = { plugins: [shellPlugin.configure({ cwd: '/tmp', sandbox: { enabled: true, network: true } })] }
+	const found = (settings: Omit<RojConfig, 'presets'>, overrides: Partial<Preset>) =>
+		findIneffectiveSandboxes(applySandboxSettings({ ...settings, presets: [preset('a', overrides)] }))
+
+	it('names a preset that enables the shell sandbox without being sandboxed', () => {
+		expect(found({}, asking)).toEqual(['a'])
+		expect(found({ sandboxed: true }, { ...asking, sandboxed: false })).toEqual(['a'])
+	})
+
+	it('is silent when the preset, the config or the shell plugin turns the sandbox on', () => {
+		expect(found({}, { ...asking, sandboxed: true })).toEqual([])
+		expect(found({ sandboxed: true }, asking)).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp', sandboxed: true, sandbox: { enabled: true } })] })).toEqual([])
+	})
+
+	it('is silent when nothing asks for a sandbox', () => {
+		expect(found({}, {})).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp' })] })).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp', sandbox: { enabled: false } })] })).toEqual([])
 	})
 })
 
