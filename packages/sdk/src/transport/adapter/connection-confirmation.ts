@@ -17,6 +17,11 @@ export class ConnectionConfirmation {
 		return this.pendingId
 	}
 
+	/** The attempt is over: the connection opened, failed or was closed. */
+	clear(): void {
+		this.pendingId = null
+	}
+
 	/** Whether the agent is opening the connection with this id. True at most once per id. */
 	confirm(connectionId: string): boolean {
 		if (this.pendingId === null || connectionId !== this.pendingId) return false

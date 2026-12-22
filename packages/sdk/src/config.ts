@@ -92,6 +92,7 @@ export interface Config {
 	wsReconnectBaseDelayMs?: number
 	wsReconnectMaxDelayMs?: number
 	wsHeartbeatIntervalMs?: number
+	/** How long the host may take to accept a connection. It may ask the agent about it meanwhile. */
 	wsHandshakeTimeoutMs?: number
 }
 
@@ -134,7 +135,7 @@ export const loadConfig = (): Config => {
 		wsReconnectBaseDelayMs: parseInt(process.env.WS_RECONNECT_BASE_DELAY_MS ?? '1000', 10),
 		wsReconnectMaxDelayMs: parseInt(process.env.WS_RECONNECT_MAX_DELAY_MS ?? '30000', 10),
 		wsHeartbeatIntervalMs: parseInt(process.env.WS_HEARTBEAT_INTERVAL_MS ?? '30000', 10),
-		wsHandshakeTimeoutMs: parseInt(process.env.WS_HANDSHAKE_TIMEOUT_MS ?? '10000', 10),
+		wsHandshakeTimeoutMs: parseInt(process.env.WS_HANDSHAKE_TIMEOUT_MS ?? '30000', 10),
 	}
 }
 

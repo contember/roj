@@ -144,3 +144,59 @@ describe('ClientConnection connect() settlement on pre-open close', () => {
 		expect(factory.created).toBe(1)
 	})
 })
+
+describe('ClientConnection handshake timeout', () => {
+	const connect = (sockets: MockWebSocket[], handshakeTimeoutMs?: number) =>
+		new ClientConnection({
+			url: 'ws://mock',
+			wsFactory: {
+				create: () => {
+					const ws = new MockWebSocket()
+					sockets.push(ws)
+					return ws
+				},
+			},
+			reconnect: { baseDelayMs: 1, maxDelayMs: 1, maxAttempts: Infinity, jitterFactor: 0 },
+			handshakeTimeoutMs,
+		})
+
+	it('gives up an attempt the server does not answer and opens another', async () => {
+		const sockets: MockWebSocket[] = []
+		const client = connect(sockets, 10)
+		const connected = client.connect()
+		while (sockets.length < 2) await tick(1)
+
+		expect(sockets[0]?.readyState).toBe(WebSocketReadyState.CLOSED)
+		sockets[0]?.simulateOpen()
+		expect(client.isConnected()).toBe(false)
+
+		sockets[1]?.simulateOpen()
+		await connected
+		expect(client.isConnected()).toBe(true)
+		await client.disconnect()
+	})
+
+	it('does not touch an open connection', async () => {
+		const sockets: MockWebSocket[] = []
+		const client = connect(sockets, 10)
+		const connected = client.connect()
+		sockets[0]?.simulateOpen()
+		await connected
+		await tick(30)
+
+		expect(client.isConnected()).toBe(true)
+		expect(sockets).toHaveLength(1)
+		await client.disconnect()
+	})
+
+	it('stops with disconnect()', async () => {
+		const sockets: MockWebSocket[] = []
+		const client = connect(sockets, 10)
+		const connected = client.connect().catch(() => 'rejected')
+		await client.disconnect()
+		await tick(30)
+
+		expect(await connected).toBe('rejected')
+		expect(sockets).toHaveLength(1)
+	})
+})

@@ -27,4 +27,12 @@ describe('ConnectionConfirmation', () => {
 		expect(confirmation.confirm(previous)).toBe(false)
 		expect(confirmation.confirm(latest)).toBe(true)
 	})
+
+	it('confirms nothing once the attempt is over', () => {
+		const confirmation = new ConnectionConfirmation()
+		const id = confirmation.issue()
+		confirmation.clear()
+
+		expect(confirmation.confirm(id)).toBe(false)
+	})
 })

@@ -143,7 +143,7 @@ function createTransport(config: Config, logger: Logger, connectionConfirmation:
 		}
 
 		const url = new URL('/ws/agent', config.workerUrl!)
-		url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+		url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:'
 		url.searchParams.set('sandboxId', sandboxId)
 
 		return createAgentTransport({
@@ -159,6 +159,8 @@ function createTransport(config: Config, logger: Logger, connectionConfirmation:
 				maxAttempts: Infinity,
 				jitterFactor: 0.3,
 			},
+			handshakeTimeoutMs: config.wsHandshakeTimeoutMs,
+			connectionConfirmation,
 			logger,
 		})
 	}

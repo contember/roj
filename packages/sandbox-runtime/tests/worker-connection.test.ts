@@ -45,8 +45,9 @@ function confirm(port: number, connectionId: string | null, token = AGENT_TOKEN)
 }
 
 /** A host that asks the agent about each connection before it accepts it, and refuses the first `refuse` ones. */
-function startHost(agentPort: number, refuse: number): { url: string; connections: ReceivedConnection[] } {
+function startHost(agentPort: number, refuse: number): { url: string; connections: ReceivedConnection[]; dropConnections(): void } {
 	const connections: ReceivedConnection[] = []
+	const open = new Set<{ close(): void }>()
 	const host = Bun.serve({
 		port: 0,
 		hostname: '127.0.0.1',
@@ -62,19 +63,28 @@ function startHost(agentPort: number, refuse: number): { url: string; connection
 			if (connections.length <= refuse) return new Response('Refused', { status: 503 })
 			return server.upgrade(request) ? undefined : new Response('Upgrade failed', { status: 400 })
 		},
-		websocket: { message() {} },
+		websocket: {
+			open(ws) {
+				open.add(ws)
+			},
+			message() {},
+		},
 	})
 	cleanups.push(() => host.stop(true))
-	return { url: `http://127.0.0.1:${host.port}`, connections }
+	return {
+		url: `http://127.0.0.1:${host.port}`,
+		connections,
+		dropConnections: () => open.forEach(ws => ws.close()),
+	}
 }
 
-async function startAgent(port: number, workerUrl: string | undefined): Promise<ServerHandle> {
+async function startAgent(port: number, workerUrl: string | undefined, config: { wsHandshakeTimeoutMs?: number } = {}): Promise<ServerHandle> {
 	const dataPath = await mkdtemp(join(tmpdir(), 'roj-worker-connection-'))
 	cleanups.push(() => rm(dataPath, { recursive: true, force: true }))
 	process.env.SANDBOX_ID = SANDBOX_ID
 	const agent = await startServer({
 		presets: [],
-		config: { host: '127.0.0.1', port, dataPath, workerUrl, agentToken: AGENT_TOKEN, openRouterApiKey: 'unused', logLevel: 'error', wsReconnectBaseDelayMs: 1, wsReconnectMaxDelayMs: 1 },
+		config: { host: '127.0.0.1', port, dataPath, workerUrl, agentToken: AGENT_TOKEN, openRouterApiKey: 'unused', logLevel: 'error', wsReconnectBaseDelayMs: 1, wsReconnectMaxDelayMs: 1, ...config },
 	})
 	cleanups.push(() => agent.shutdown())
 	return agent
@@ -101,6 +111,38 @@ describe('connection to the host', () => {
 
 		expect(host.connections.map(connection => connection.confirmed)).toEqual(Array(3).fill({ confirmed: true }))
 		expect(new Set(host.connections.map(connection => connection.connectionId)).size).toBe(3)
+	})
+
+	it('opens another connection when the host does not answer, and no longer confirms the first one', async () => {
+		const port = await freePort()
+		const ids: Array<string | null> = []
+		const host = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			async fetch(request, server) {
+				ids.push(request.headers.get(CONNECTION_ID_HEADER))
+				if (ids.length === 1) return new Promise<Response>(() => {})
+				return server.upgrade(request) ? undefined : new Response('Upgrade failed', { status: 400 })
+			},
+			websocket: { message() {} },
+		})
+		cleanups.push(() => host.stop(true))
+		await startAgent(port, `http://127.0.0.1:${host.port}`, { wsHandshakeTimeoutMs: 50 })
+
+		expect(ids).toHaveLength(2)
+		expect(await (await confirm(port, ids[0] ?? null)).json()).toEqual({ confirmed: false })
+		// Accepted without asking: the connection is open, so its id is spent.
+		expect(await (await confirm(port, ids[1] ?? null)).json()).toEqual({ confirmed: false })
+	})
+
+	it('confirms the connection it opens after an established one drops', async () => {
+		const port = await freePort()
+		const host = startHost(port, 0)
+		await startAgent(port, host.url)
+		host.dropConnections()
+		while (host.connections.length < 2) await Bun.sleep(1)
+
+		expect(host.connections.map(connection => connection.confirmed)).toEqual([{ confirmed: true }, { confirmed: true }])
 	})
 
 	it('confirms nothing without the token or a connection id', async () => {

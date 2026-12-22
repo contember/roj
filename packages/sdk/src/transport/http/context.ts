@@ -20,7 +20,7 @@ export type AppServices = Services<PluginProfile> & {
 	sessionRuntime: SessionManager
 	/** Bearer token for authenticating HTTP requests. Optional - only used in worker mode. */
 	agentToken?: string
-	/** Confirms the agent's own WebSocket connections to the host. Optional - only used in worker mode. */
+	/** Confirms the agent's own WebSocket connections to the host. Optional - only used in worker mode, and only with `agentToken`. */
 	connectionConfirmation?: ConnectionConfirmation
 	/** File preprocessor registry for upload routes. Optional - only available when uploads plugin is configured. */
 	preprocessorRegistry?: PreprocessorRegistry

@@ -90,7 +90,8 @@ export function createApp(services: AppServices): Hono<AppEnv> {
 	app.route('/sessions', resourceRoutes)
 	app.route('/sessions', fileRoutes)
 
-	if (services.connectionConfirmation) {
+	// Not without a token: bearer auth is off then.
+	if (services.agentToken && services.connectionConfirmation) {
 		app.use('/connections/*', bearerAuth)
 		app.route('/connections', createConnectionRoutes(services.connectionConfirmation))
 	}

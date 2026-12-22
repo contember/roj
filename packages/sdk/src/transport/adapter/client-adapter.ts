@@ -12,6 +12,7 @@
 import type { IWebSocketFactory, ProtocolDef, ReconnectOptions } from '@roj-ai/transport'
 import { ClientConnection } from '@roj-ai/transport/client'
 import type { Logger } from '../../lib/logger/logger.js'
+import type { ConnectionConfirmation } from './connection-confirmation.js'
 import { encodeProbe, isAckFrame } from './heartbeat.js'
 import type { IAgentTransport, PluginNotification } from './types.js'
 
@@ -27,6 +28,10 @@ export interface ClientAdapterConfig {
 	logger?: Logger
 	/** Liveness probe cadence. Defaults to 10s. */
 	heartbeatIntervalMs?: number
+	/** How long the host may take to accept a connection. */
+	handshakeTimeoutMs?: number
+	/** Its id is dropped once the attempt it was issued for is over. */
+	connectionConfirmation?: ConnectionConfirmation
 }
 
 export class ClientAdapter implements IAgentTransport {
@@ -49,6 +54,7 @@ export class ClientAdapter implements IAgentTransport {
 				maxAttempts: Infinity,
 				jitterFactor: 0.3,
 			},
+			handshakeTimeoutMs: config.handshakeTimeoutMs,
 		})
 		this.connection.setRawMessageListener((type, payload) => {
 			if (!isAckFrame(type, payload)) return
@@ -61,6 +67,11 @@ export class ClientAdapter implements IAgentTransport {
 			if (event !== 'connected') return
 			this.ackObserved = false
 			this.missedBeats = 0
+		})
+		this.connection.on((event, data) => {
+			if (event === 'connected' || event === 'disconnected' || event === 'reconnecting') config.connectionConfirmation?.clear()
+			// The state change emits this event too, without data.
+			if (event === 'reconnecting' && data !== undefined) this.logger?.warn('No connection to DO, trying again', { ...data })
 		})
 	}
 
