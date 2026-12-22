@@ -18,7 +18,7 @@ import type {
 	RawToolSpec,
 } from './provider.js'
 import { limitDocumentBytes, resolveDocuments } from './document-content.js'
-import { mapProviderError, parseProviderErrorBody, retryAfterMs } from './provider.js'
+import { mapProviderError, parseProviderErrorBody, retryAfterMs, unusableAnswerError } from './provider.js'
 import { DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS, ProviderRequestAbortError, runProviderRequest } from './provider-request.js'
 import { sanitizeProviderMessages } from './message-sanitization.js'
 import type { RoutableLLMProvider } from './routing-provider.js'
@@ -427,6 +427,8 @@ export class AnthropicProvider implements RoutableLLMProvider {
 					cachedTokens: data.usage.cache_read_input_tokens || undefined,
 					cacheWriteTokens: data.usage.cache_creation_input_tokens || undefined,
 				}
+
+				if (data.stop_reason === 'refusal') return Err(unusableAnswerError('refusal', data, metrics))
 
 				return Ok({
 					content: textContent || null,

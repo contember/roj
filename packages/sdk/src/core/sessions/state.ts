@@ -308,7 +308,7 @@ export const coreReducer = createTypedReducer(
 					inferenceCall: undefined,
 					consecutiveInferenceFailures: (agent.consecutiveInferenceFailures ?? 0) + 1,
 					lastInferenceFailureAt: event.timestamp,
-					inferenceError: repeatsInferenceError(agent, event) ? agent.inferenceError : {
+					inferenceError: event.errorType !== undefined && repeatsInferenceError(agent, event.errorType) ? agent.inferenceError : {
 						message: event.error,
 						failure: event.errorType !== undefined && event.model !== undefined
 							? { errorType: event.errorType, model: event.model, providerError: event.providerError }
@@ -655,10 +655,12 @@ export const checkRecoveryNeeded = (state: SessionState): {
 const carriesMedia = (result: PendingToolResult): boolean =>
 	typeof result.content !== 'string' && result.content.some((item) => item.type !== 'text')
 
-/** A retryable failure within an open failure episode, which `Agent` reports only once (see `repeatsRetryableFailure`). */
-const repeatsInferenceError = (agent: AgentState, event: InferenceFailedEvent): boolean =>
-	agent.inferenceError !== undefined && event.errorType !== undefined && isRetryableLLMErrorType(event.errorType)
-	&& (agent.consecutiveInferenceFailures ?? 0) > 0
+/** A retryable failure that repeats an outage, which `Agent` reports only once. One after another kind of failure is news. */
+export const repeatsInferenceError = (agent: AgentState, errorType: LLMErrorType): boolean => {
+	if (agent.inferenceError === undefined || !isRetryableLLMErrorType(errorType) || (agent.consecutiveInferenceFailures ?? 0) === 0) return false
+	const reported = agent.inferenceError.failure
+	return reported === undefined || isRetryableLLMErrorType(reported.errorType)
+}
 
 /** A 4xx the provider answered to the request's content; a 401/403 rejects the credentials, a 429 is retried. */
 export const rejectsContent = (failure: InferenceFailure): boolean => {

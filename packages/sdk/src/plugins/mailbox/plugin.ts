@@ -9,7 +9,9 @@
 import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
+import { closedTurnAdvice } from "~/core/agents/state.js";
 import { SessionErrors, ValidationErrors } from "~/core/errors.js";
+import type { InferenceFailure } from "~/core/llm/schema.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
 import { createTool } from "~/core/tools/definition.js";
 import type { ToolError } from "~/core/tools/index.js";
@@ -41,6 +43,13 @@ export type MailboxPresetConfig = {};
 export interface MailboxAgentConfig {
 	/** If true, agent sends a completion message to its parent when it has no more work. */
 	sendCompletionMessage?: boolean;
+}
+
+/** What a parent reads when its child's turn failed, with the way to go on when there is one. */
+function describeFailure(error: string, failure: InferenceFailure | undefined): string {
+	const advice = closedTurnAdvice(failure);
+	const report = `Agent encountered an error: ${error}`;
+	return advice === null ? report : `${report}. ${advice}`;
 }
 
 export const mailboxPlugin = definePlugin("mailbox")
@@ -191,6 +200,17 @@ export const mailboxPlugin = definePlugin("mailbox")
 	})
 	.hook("onComplete", async (ctx) => {
 		if (!ctx.agentState.parentId) return null;
+		const failed = ctx.agentState.inferenceError;
+		if (failed !== undefined) {
+			// onError has just reported it, unless a crash or a resume came in between: then the agent is no longer errored.
+			if (ctx.agentState.status === "errored") return null;
+			await ctx.self.send({
+				fromAgentId: ctx.agentId,
+				toAgentId: ctx.agentState.parentId,
+				content: describeFailure(failed.message, failed.failure),
+			});
+			return null;
+		}
 		if (!ctx.pluginAgentConfig?.sendCompletionMessage) return null;
 
 		await ctx.self.send({
@@ -206,7 +226,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 		await ctx.self.send({
 			fromAgentId: ctx.agentId,
 			toAgentId: ctx.agentState.parentId,
-			content: `Agent encountered an error: ${ctx.error}`,
+			content: describeFailure(ctx.error, ctx.inferenceFailure),
 		});
 		return null;
 	})

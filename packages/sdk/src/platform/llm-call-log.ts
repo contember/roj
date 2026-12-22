@@ -33,7 +33,7 @@ export interface LLMCallRow {
 	providerRequestId?: string
 	/** Serialized `LLMCallResponse`. Absent while the call is still running. */
 	response?: string
-	/** Serialized `LLMCallMetrics`. Absent until the call succeeds. */
+	/** Serialized `LLMCallMetrics`. Absent while the call runs, and when a failed call reported none. */
 	metrics?: string
 	/** Serialized `LLMCallError`. Absent unless the call failed. */
 	error?: string

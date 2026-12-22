@@ -18,7 +18,7 @@ import type {
 	ProviderHttpRequest,
 	RawInferenceRequest,
 } from './provider.js'
-import { mapProviderError, parseProviderErrorBody, retryAfterMs } from './provider.js'
+import { mapProviderError, parseProviderErrorBody, retryAfterMs, unusableAnswerError } from './provider.js'
 import { DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS, ProviderRequestAbortError, runProviderRequest } from './provider-request.js'
 import { limitDocumentBytes, omitDocumentData, resolveDocuments } from './document-content.js'
 import { sanitizeProviderMessages } from './message-sanitization.js'
@@ -61,11 +61,17 @@ interface OpenRouterChoice {
 	message: {
 		content: string | null | Array<{ type: string; text?: string }>
 		tool_calls?: OpenRouterToolCall[]
+		/** The model's own words when it refuses; `content` is then null. */
+		refusal?: string | null
 		/** Plaintext chain of thought, when the model exposes one. Display only — the round trip goes through reasoning_details. */
 		reasoning?: string
 		reasoning_details?: ReasoningDetails
 	}
 	finish_reason: string | null
+	/** The upstream provider's own reason, which `finish_reason` may flatten to `stop`. */
+	native_finish_reason?: string | null
+	/** Set when the upstream provider failed after it had started to answer. */
+	error?: { message?: string }
 }
 
 interface OpenRouterUsage {
@@ -266,8 +272,18 @@ export class OpenRouterProvider implements LLMProvider {
 					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
 				}
 
+				const content = this.extractContent(choice.message.content)
+				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
+				if (choice.native_finish_reason === 'refusal' || (!hasAnswer && choice.message.refusal)) {
+					return Err(unusableAnswerError('refusal', data, metrics, choice.message.refusal))
+				}
+				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, metrics))
+				if (choice.finish_reason === 'error' && !hasAnswer) {
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
+				}
+
 				return Ok({
-					content: this.extractContent(choice.message.content),
+					content,
 					toolCalls,
 					finishReason: this.mapFinishReason(choice.finish_reason),
 					metrics,

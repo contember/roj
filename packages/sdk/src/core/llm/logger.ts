@@ -23,7 +23,7 @@ import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { LLMCallRow, LLMCallStore } from '~/platform/llm-call-log.js'
 import { omitDocumentData } from './document-content.js'
 import type { LLMCallError, LLMCallLogEntry, LLMCallMessage, LLMCallMetrics, LLMCallRequest, LLMCallResponse } from './llm-log-types.js'
-import type { InferenceRequest, InferenceResponse, LLMError } from './provider.js'
+import type { InferenceRequest, InferenceResponse, LLMError, LLMMetrics } from './provider.js'
 
 // ============================================================================
 // Types
@@ -109,6 +109,19 @@ const loggedMetricsSchema = z.object({
 	cachedTokens: z.number().optional(),
 	cacheWriteTokens: z.number().optional(),
 	reasoningTokens: z.number().optional(),
+})
+
+const toCallMetrics = (metrics: LLMMetrics): LLMCallMetrics => ({
+	promptTokens: metrics.promptTokens,
+	completionTokens: metrics.completionTokens,
+	totalTokens: metrics.totalTokens,
+	latencyMs: metrics.latencyMs,
+	model: metrics.model,
+	provider: metrics.provider,
+	cost: metrics.cost,
+	cachedTokens: metrics.cachedTokens,
+	cacheWriteTokens: metrics.cacheWriteTokens,
+	reasoningTokens: metrics.reasoningTokens,
 })
 
 /** Where a call's row comes from: the caller's id, and whether it repeats an interrupted call. */
@@ -309,19 +322,7 @@ export class LLMLogger {
 			thinkingBlocks: response.thinkingBlocks,
 		}
 
-		// Map metrics to extended format
-		const callMetrics: LLMCallMetrics = {
-			promptTokens: response.metrics.promptTokens,
-			completionTokens: response.metrics.completionTokens,
-			totalTokens: response.metrics.totalTokens,
-			latencyMs: response.metrics.latencyMs,
-			model: response.metrics.model,
-			provider: response.metrics.provider,
-			cost: response.metrics.cost,
-			cachedTokens: response.metrics.cachedTokens,
-			cacheWriteTokens: response.metrics.cacheWriteTokens,
-			reasoningTokens: response.metrics.reasoningTokens,
-		}
+		const callMetrics = toCallMetrics(response.metrics)
 
 		if (this.store !== undefined) {
 			// The whole reason for splitting the row: no read-back, and the request
@@ -368,6 +369,7 @@ export class LLMLogger {
 			statusCode: error.statusCode,
 			responseBody: error.responseBody,
 		}
+		const callMetrics = error.metrics === undefined ? undefined : toCallMetrics(error.metrics)
 
 		if (this.store !== undefined) {
 			await this.store.complete(sessionId, callId, {
@@ -375,6 +377,7 @@ export class LLMLogger {
 				completedAt: Date.now(),
 				durationMs,
 				error: JSON.stringify(callError),
+				metrics: callMetrics === undefined ? undefined : JSON.stringify(callMetrics),
 			})
 			return
 		}
@@ -388,6 +391,7 @@ export class LLMLogger {
 		entry.completedAt = Date.now()
 		entry.durationMs = durationMs
 		entry.error = callError
+		entry.metrics = callMetrics
 
 		await this.sessionFs(sessionId).writeFile(filePath, JSON.stringify(entry, null, 2))
 	}

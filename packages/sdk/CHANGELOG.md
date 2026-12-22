@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A turn the model does not answer now ends in a failure the client can show, and the user can send again. Before, an answer that stayed empty ended the turn as if the agent had nothing to say, and a refusal or a content filter stop counted as a normal answer. The agent becomes `errored`; the `agentStopped` notification and `stoppedAgents` in `sessions.get` carry the reason in `inferenceFailure.errorType`: `empty_response`, `refusal` or `content_filter`. A parent agent gets the error as a message.
+  - An empty answer is requested three times in total, as before, now also when the model ran out of output tokens. The unanswered turn stays in the conversation, so the next message can refer to it.
+  - A refusal or a filtered answer is not retried, and text it cut off is dropped. The message that was refused does not stay in the conversation, an attachment sent with it is left out, and tool results of that turn are replaced by a note.
+  - An empty answer still ends the turn normally when all the agent did just before was to write to someone, ask the user, or start or resume a sub-agent or a worker.
+  - A provider returns a refusal and a filtered answer as an `LLMError`, with the usage in the new optional `metrics`. Code that lists all values of `LLMErrorType` has to add the three new ones.
+  - An OpenRouter answer that ends with `finish_reason: "error"` and no content is a retryable `server_error`.
+- A provider outage that follows another kind of failure is reported. Before, `agentStopped` was not sent and `stoppedAgents` kept the older failure.
+- An agent with `sendCompletionMessage` no longer tells its parent "Task completed." after a turn that failed, also when it was resumed or the session restarted in between; the parent gets the error instead.
+- A sub-agent whose last turn ended in one of the three new failures cannot be resumed, as nothing is left to run: `agents.resume`, `resume_agent` and `Session.resumeAgent` return an error that says to send it a message. The error the parent gets says the same.
+- The LLM call log keeps the token usage and cost of a refused or filtered answer.
 - On Linux the host's own reads and writes in session and workspace directories stay in those directories, also when an agent command changes a path to a link meanwhile. This covers the history offload, the LLM call log, `session.log`, the event log, the file store, injected resources, uploads, session forks, snapshots, directory listings and skills. This holds while neither directory contains the other, so keep the data path and the workspaces apart. In files only the host writes, a link is refused even when it stays in the session.
   - `FileSystem` has a new optional method `confine(roots, options)`, used through `confineFs(fs, roots, options)`; `createBunFileSystem()` provides it. A wrapper that overrides other methods of such a file system must override or drop `confine` too (`{ ...fs, confine: undefined, writeFile }`), or the SDK skips the overrides.
   - A resource whose `targetDir` leads through a link out of the session and workspace directories is refused, and the `fs` a `postInject` hook gets is limited to those directories and `targetDir`. A hook that touches other paths uses `node:fs`.

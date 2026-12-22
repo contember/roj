@@ -9,7 +9,7 @@ import { createEventsFactory } from '~/core/events/types'
 import type { ToolResultContent } from '~/core/llm/llm-log-types.js'
 import type { ChatMessageContentItem, ChatMessageContentItemDocument } from '~/core/llm/llm-log-types.js'
 import type { LLMMetrics } from '~/core/llm/state.js'
-import { type InferenceFailure, inferenceFailureSchema, type LLMCallId } from '~/core/llm/schema.js'
+import { type InferenceFailure, inferenceFailureSchema, isUnusableAnswerErrorType, type LLMCallId } from '~/core/llm/schema.js'
 import type { PendingToolResult, ToolCallId } from '~/core/tools/schema.js'
 import { MessageId } from '../../plugins/mailbox/schema.js'
 
@@ -367,6 +367,23 @@ export const getAgentStop = (agent: AgentState): AgentStop | null => {
 		}
 	}
 	return null
+}
+
+/**
+ * How to go on with an agent whose turn ended in an answer that cannot be used: that turn is closed, so a resume would
+ * run nothing. Null for any other failure.
+ */
+export const closedTurnAdvice = (failure: InferenceFailure | undefined): string | null => {
+	if (failure === undefined || !isUnusableAnswerErrorType(failure.errorType)) return null
+	return failure.errorType === 'empty_response'
+		? 'There is nothing to resume. Send it a message and it goes on from there.'
+		: 'There is nothing to resume, and what was refused is no longer in its conversation. Send it a new message with the task worded differently.'
+}
+
+/** Why an agent stopped by an unusable answer cannot be resumed, also after a restart. Null for any other agent. */
+export const resumeRefusal = (agent: AgentState): string | null => {
+	const advice = getAgentStop(agent)?.kind === 'errored' ? closedTurnAdvice(agent.inferenceError?.failure) : null
+	return advice === null ? null : `The last turn of agent "${agent.id}" failed: ${agent.inferenceError?.message}. ${advice}`
 }
 
 export const getChildren = (

@@ -306,6 +306,17 @@ for (const sink of SINKS) {
 				await expectSinkUsed(sessionId, ['create', 'complete', 'get'])
 			})
 
+			it('keeps the usage of an answer that was billed but cannot be used', async () => {
+				const sessionId = SessionId('test-session-refused')
+				const { metrics } = createTestResponse()
+				const callId = await logger.createCall(sessionId, AgentId('test-agent-1'), createTestRequest())
+				await logger.failCall(sessionId, callId, { type: 'refusal', message: 'The model refused to answer', metrics }, 50)
+
+				const call = await logger.getCall(sessionId, callId)
+				expect(call?.status).toBe('error')
+				expect(call?.metrics).toMatchObject(metrics)
+			})
+
 			it('handles non-existent call gracefully', async () => {
 				const sessionId = SessionId('test-session-5')
 

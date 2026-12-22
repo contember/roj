@@ -607,13 +607,13 @@ describe('mailbox plugin', () => {
 			await harness.shutdown()
 		})
 
-		it('empty-stop LLM response → agent retries; persistent empty → coalesces to WAITING, no error', async () => {
+		it('empty-stop LLM response → agent retries; persistent empty → tells the parent', async () => {
 			let workerCalls = 0
 			let orchestratorCalls = 0
 
 			const harness = new TestHarness({
 				presets: [createMultiAgentPreset([
-					{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] },
+					{ name: 'worker', system: 'Worker agent.', tools: [], agents: [], plugins: [{ pluginName: 'mailbox', config: { sendCompletionMessage: true } }] },
 				], { orchestratorSystem: 'Orchestrator agent.' })],
 				mockHandler: (request) => {
 					if (request.systemPrompt.includes('Orchestrator')) {
@@ -629,25 +629,28 @@ describe('mailbox plugin', () => {
 						return { content: 'Done', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
 					}
 					workerCalls++
-					// Always empty-stop → triggers retry until exhausted, then coalesces to WAITING
+					// Always empty-stop → triggers retry until exhausted, then fails
 					return { content: null, toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
 				},
 			})
 
 			const session = await harness.createSession('test')
-			await session.sendAndWaitForIdle('Start')
+			await session.sendMessage('Start')
+			// The worker stays errored, so the session never goes idle: wait for its message instead.
+			const workerError = async () => (await session.getEventsByType(mailboxEvents, 'mailbox_message'))
+				.map((e) => e.message)
+				.find((m) => m.from === AgentId('worker_1') && typeof m.content === 'string' && m.content.startsWith('Agent encountered an error:'))
+			const deadline = Date.now() + 4_000
+			while (await workerError() === undefined && Date.now() < deadline) await Bun.sleep(10)
 
+			// Without this message the parent would wait for the worker forever.
+			expect((await workerError())?.content).toStartWith('Agent encountered an error: The model returned an empty answer 3 times in a row')
+			// It must not also hear that the task was completed.
+			await Bun.sleep(50)
+			const fromWorker = (await session.getEventsByType(mailboxEvents, 'mailbox_message')).filter((e) => e.message.from === AgentId('worker_1'))
+			expect(fromWorker).toHaveLength(1)
 			// Initial + 2 retries = 3 worker LLM calls
 			expect(workerCalls).toBe(3)
-
-			// No error message to parent — exhaustion coalesces to WAITING, not failure
-			const events = await session.getEventsByType(mailboxEvents, 'mailbox_message')
-			const errMsg = events.find(e =>
-				e.message.from === AgentId('worker_1')
-				&& typeof e.message.content === 'string'
-				&& e.message.content.startsWith('Agent encountered an error:'),
-			)
-			expect(errMsg).toBeUndefined()
 
 			await harness.shutdown()
 		})

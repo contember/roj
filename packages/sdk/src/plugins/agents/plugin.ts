@@ -12,7 +12,7 @@
 
 import z from 'zod/v4'
 import { AgentId, agentIdSchema, generateAgentId } from '~/core/agents/schema.js'
-import { type AgentState, agentEvents } from '~/core/agents/state.js'
+import { type AgentState, agentEvents, resumeRefusal } from '~/core/agents/state.js'
 import { AgentErrors, ValidationErrors } from '~/core/errors.js'
 import { definePlugin } from '~/core/plugins/index.js'
 import type { SessionContext } from '~/core/sessions/context.js'
@@ -315,6 +315,8 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 			if (!agentState) {
 				return Err(AgentErrors.notFound(String(agentId)))
 			}
+			const refusal = resumeRefusal(agentState)
+			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 			if (agentState.status !== 'paused' && agentState.status !== 'errored') {
 				return Err(ValidationErrors.invalid('Agent is not paused or errored'))
 			}
@@ -514,6 +516,8 @@ Do NOT act on a supervision tick unless something is genuinely wrong (a child ha
 				if (target.parentId !== context.agentId) {
 					return Err({ message: `Agent "${input.agentId}" is not your child — you can only resume agents you spawned.`, recoverable: false })
 				}
+				const refusal = resumeRefusal(target)
+				if (refusal !== null) return Err({ message: refusal, recoverable: false })
 				if (target.status !== 'paused' && target.status !== 'errored') {
 					return Err({ message: `Agent "${input.agentId}" is ${target.status}, not paused — nothing to resume.`, recoverable: false })
 				}
