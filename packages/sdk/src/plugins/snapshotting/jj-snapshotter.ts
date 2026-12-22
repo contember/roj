@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { IMAGE_CACHE_DIR } from '~/core/image/resize-cache.js'
@@ -76,20 +77,33 @@ export class JjSnapshotter implements Snapshotter {
 
 	async init(): Promise<void> {
 		const fs = this.confinedFs()
-		// Session dir: always init
 		await fs.mkdir(this.sessionDir, { recursive: true })
-		if (!(await fs.exists(join(this.sessionDir, '.jj')))) await this.createSessionRepo(fs)
-		await this.untrackHostRecord()
+		await this.prepareRepo(this.sessionDir, async () => {
+			const repo = join(this.sessionDir, '.jj')
+			if (!(await fs.exists(repo))) await this.createSessionRepo(fs, repo)
+			// jj writes this only for a shared repository. Without it, git commands of the agent would commit, stash or clean `.jj`.
+			const ignore = join(repo, '.gitignore')
+			if (!(await fs.exists(ignore))) await fs.writeFile(ignore, '/*\n')
+			await this.untrackHostRecord()
+		})
 
-		// Workspace dir: only init if .jj/ doesn't exist yet
-		if (this.workspaceDir) {
-			if (!(await fs.exists(join(this.workspaceDir, '.jj')))) {
-				await fs.mkdir(this.workspaceDir, { recursive: true })
-				await runCommand(this.process, 'jj', ['git', 'init'], this.workspaceDir)
-				this.logger.debug('JJ repo initialized for workspace dir', { dir: this.workspaceDir })
-			} else {
-				this.logger.debug('JJ repo already exists for workspace dir', { dir: this.workspaceDir })
-			}
+		const { workspaceDir } = this
+		if (workspaceDir) {
+			await fs.mkdir(workspaceDir, { recursive: true })
+			await this.prepareRepo(workspaceDir, async () => {
+				if (await fs.exists(join(workspaceDir, '.jj'))) return
+				if ((await runCommand(this.process, 'jj', ['git', 'init'], workspaceDir)) === undefined) throw new Error('jj could not create a repository')
+			})
+		}
+	}
+
+	/** A session works without snapshots, and the agent can put anything at `.jj`, so a failure is only logged. */
+	private async prepareRepo(dir: string, prepare: () => Promise<void>): Promise<void> {
+		try {
+			await prepare()
+			this.logger.debug('JJ repo ready', { dir })
+		} catch (error) {
+			this.logger.warn('JJ repo could not be prepared', { dir, error: error instanceof Error ? error.message : String(error) })
 		}
 	}
 
@@ -123,21 +137,17 @@ export class JjSnapshotter implements Snapshotter {
 	}
 
 	/** Created in a directory of its own, because jj refuses to start a separate repository beside the agent's `.git`. */
-	private async createSessionRepo(fs: FileSystem): Promise<void> {
-		const staging = join(this.sessionDir, '.jj-init')
-		await fs.rm(staging, { recursive: true, force: true })
+	private async createSessionRepo(fs: FileSystem, repo: string): Promise<void> {
+		const create = async (dir: string): Promise<void> => {
+			if ((await this.runInSession(['git', 'init'], dir)) === undefined) throw new Error('jj could not create a repository')
+		}
+		// Not a copy: an interrupted one would pass for a repository at the next start.
+		if (!fs.rename) return await create(this.sessionDir)
+		const staging = join(this.sessionDir, `.jj-init-${randomUUID()}`)
+		await fs.mkdir(staging)
 		try {
-			await fs.mkdir(staging)
-			if ((await this.runInSession(['git', 'init'], staging)) === undefined) {
-				this.logger.warn('JJ repo could not be created for session dir', { dir: this.sessionDir })
-				return
-			}
-			// jj writes this only for a shared repository. Without it, git commands of the agent would commit, stash or clean `.jj`.
-			await fs.writeFile(join(staging, '.jj', '.gitignore'), '/*\n')
-			// At once where the platform can: a partial copy would pass for a repository at the next start.
-			if (fs.rename) await fs.rename(join(staging, '.jj'), join(this.sessionDir, '.jj'))
-			else await fs.cp(join(staging, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
-			this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
+			await create(staging)
+			await fs.rename(join(staging, '.jj'), repo)
 		} finally {
 			await fs.rm(staging, { recursive: true, force: true })
 		}

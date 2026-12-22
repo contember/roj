@@ -231,8 +231,33 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 			expect(command).toStartWith('--config snapshot.auto-track=~(root:".events" | root:"session.log" | ')
 			expect(command).toContain(' --config git.colocate=false ')
 		}
+		expect((await readdir(sessionDir)).filter((name) => name.startsWith('.jj'))).toEqual(['.jj'])
+		// A repository from before gets the ignore file too.
+		await rm(join(sessionDir, '.jj/.gitignore'))
+		await snapshotter.init()
 		expect(await readFile(join(sessionDir, '.jj/.gitignore'), 'utf-8')).toBe('/*\n')
-		expect(await fs.exists(join(sessionDir, '.jj-init'))).toBe(false)
+	})
+
+	test('a repository that cannot be prepared is logged and does not stop the session', async () => {
+		const { process } = createBunPlatform()
+		const warnings: unknown[] = []
+		const logger = { ...silentLogger, warn: (_message: string, context?: Record<string, unknown>) => void warnings.push(context?.dir) }
+		const workspaceDir = join(base, 'workspace')
+		const init = (command: string, ...args: string[]) => {
+			const spawn: ProcessRunner['spawn'] = (_command, _args, options) => process.spawn(command, args, options)
+			return new JjSnapshotter(sessionDir, workspaceDir, logger, { fs, process: { ...process, spawn } }).init()
+		}
+
+		await init('false')
+		expect(warnings).toEqual([sessionDir, workspaceDir])
+		expect((await readdir(sessionDir)).filter((name) => name.startsWith('.jj'))).toEqual([])
+		for (const target of [base, join(base, 'missing')]) {
+			for (const dir of [sessionDir, workspaceDir]) await symlink(target, join(dir, '.jj'))
+			warnings.length = 0
+			await init('mkdir', '.jj')
+			expect(warnings).toEqual([sessionDir, workspaceDir])
+			for (const dir of [sessionDir, workspaceDir]) await rm(join(dir, '.jj'))
+		}
 	})
 
 	test('an uploaded archive is extracted outside the session, and stored without following a link', async () => {
