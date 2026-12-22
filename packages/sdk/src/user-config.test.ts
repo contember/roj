@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import type { Preset } from '~/core/preset/index.js'
 import { filesystemPlugin } from '~/plugins/filesystem/index.js'
 import { shellPlugin } from '~/plugins/shell/index.js'
@@ -53,6 +53,20 @@ describe('applySandboxSettings', () => {
 	})
 
 	describe('extraBinds precedence', () => {
+		it('absolute and empty shell binds do not need a working directory', () => {
+			const cwd = spyOn(process, 'cwd').mockImplementation(() => {
+				throw new Error('no working directory')
+			})
+			try {
+				for (const extraBinds of [[], [presetBind]]) {
+					const config: RojConfig = { presets: [preset('a', { plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds })] })] }
+					expect(applySandboxSettings(config)[0].extraBinds).toEqual(extraBinds)
+				}
+			} finally {
+				cwd.mockRestore()
+			}
+		})
+
 		it('applies the top-level binds to a shell plugin that declares none', () => {
 			const config: RojConfig = {
 				extraBinds: [bind],

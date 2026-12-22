@@ -243,6 +243,8 @@ export class ServiceExecutor {
 		this.portPool = portPool
 		this.fs = deps.fs
 		this.processRunner = deps.process
+		// The type cannot stop a JavaScript host, and without the environment a sandboxed session would run unconfined.
+		if (!deps.environment) throw new Error('ServiceExecutor requires the session environment')
 		this.environment = deps.environment
 		this.pidRegistry = deps.pidRegistry
 		this.killProcess = deps.kill ?? process.kill

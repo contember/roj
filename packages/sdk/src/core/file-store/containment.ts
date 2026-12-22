@@ -8,6 +8,7 @@
  */
 
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { EVENTS_DIR } from '~/core/events/session-record.js'
 import type { FileSystem } from '~/platform/fs.js'
 
 /**
@@ -16,6 +17,8 @@ import type { FileSystem } from '~/platform/fs.js'
  * `unresolvable` is a path that exists but cannot be canonicalized — a link with
  * no target, a link loop. Only an operation that would create through it has to
  * refuse; the ones that merely follow it fail on their own.
+ *
+ * The host's event log inside a root counts as `outside`, also when a link leads there.
  */
 export type Containment = 'inside' | 'outside' | 'unresolvable'
 
@@ -30,11 +33,14 @@ export async function containmentOf(
 	const target = await canonicalize(fs, path)
 	if (target === null) return 'unresolvable'
 
+	let inside = false
 	for (const root of roots) {
 		const canonicalRoot = await canonicalize(fs, root)
-		if (canonicalRoot !== null && isUnder(canonicalRoot, target)) return 'inside'
+		if (canonicalRoot === null) continue
+		if (isUnder(join(canonicalRoot, EVENTS_DIR), target)) return 'outside'
+		inside ||= isUnder(canonicalRoot, target)
 	}
-	return 'outside'
+	return inside ? 'inside' : 'outside'
 }
 
 function isUnder(root: string, target: string): boolean {

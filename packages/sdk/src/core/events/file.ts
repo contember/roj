@@ -1,3 +1,4 @@
+import { EVENTS_DIR } from '~/core/events/session-record.js'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import z from 'zod/v4'
@@ -180,7 +181,7 @@ export class FileEventStore extends BaseEventStore {
 	}
 
 	private getEventsDir(sessionId: SessionId): string {
-		return join(this.getSessionDir(sessionId), '.events')
+		return join(this.getSessionDir(sessionId), EVENTS_DIR)
 	}
 
 	private getEventsPath(sessionId: SessionId): string {

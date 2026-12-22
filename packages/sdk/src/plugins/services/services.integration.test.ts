@@ -82,6 +82,11 @@ const neverReadyService: ServiceConfig = {
 
 let currentHarness: TestHarness | undefined
 
+it('a service executor without the session environment is refused, not run unconfined', () => {
+	const { fs, process } = createNodePlatform()
+	expect(() => Reflect.construct(ServiceExecutor, [silentLogger, new PortPool(), { fs, process }])).toThrow('requires the session environment')
+})
+
 describe('service handoff cleanup', () => {
 	for (const reason of ['parked', 'revoked']) {
 		it(`${reason} stops only the old process with the appropriate grace`, async () => {

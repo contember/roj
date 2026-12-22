@@ -32,6 +32,7 @@ import { checkRecoveryNeeded, isSessionCreatedEvent, reconstructSessionState, se
 import type { ToolExecutor } from '~/core/tools'
 import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Logger } from '~/lib/logger/logger.js'
+import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
@@ -1482,7 +1483,7 @@ export class SessionManager {
 		const sessionDir = this.getSessionDir(store.sessionId)
 		const sessionLogger = new TeeLogger([
 			this.logger.child({ sessionId: store.sessionId }),
-			createSessionLogger(this.platform, String(store.sessionId), join(sessionDir, 'session.log')),
+			createSessionLogger(this.platform, String(store.sessionId), join(sessionDir, SESSION_LOG_FILE)),
 		])
 
 		// Create session

@@ -5,8 +5,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { type ChildProcess, spawn } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
@@ -153,6 +153,18 @@ describe('workspace process isolation', () => {
 		})
 	}
 
+	runIt("sandboxed: git polling has no network", async () => {
+		await git(workspaceDir, 'init', '-q', '-b', 'main')
+		await git(workspaceDir, 'commit', '-q', '--allow-empty', '-m', 'first')
+		const script = join(workspaceDir, 'probe.sh')
+		await writeFile(script, `#!/bin/sh\ntail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' > '${workspaceDir}/net.tmp'\nmv '${workspaceDir}/net.tmp' '${workspaceDir}/net.txt'\n`)
+		await chmod(script, 0o755)
+		await git(workspaceDir, 'config', 'core.fsmonitor', script)
+		const session = await startSession(true, [])
+		await session.callPluginMethod('git-status.refresh', {})
+		expect(await readFile(join(workspaceDir, 'net.txt'), 'utf-8')).toBe('lo\n')
+	})
+
 	runIt('sandboxed: a service still handles SIGTERM and leaves no descendant behind after a stop', async () => {
 		const service: ServiceConfig = {
 			type: 'graceful',
@@ -260,10 +272,65 @@ describe('workspace process isolation', () => {
 			await expect(confinedShell('cat host.log', { environment })).rejects.toThrow()
 		})
 
-		it('a link that redirects a nested bind refuses the command', async () => {
-			await symlink(home, join(workspaceDir, 'vendor'))
-			const extraBinds: ExtraBind[] = [{ path: join(workspaceDir, 'vendor'), mode: 'ro' }]
-			await expect(confinedShell('true', { environment: { extraBinds } })).rejects.toThrow('a link inside a writable directory redirects it')
+		it('a bind from inside a writable directory is refused, by name and through a link', async () => {
+			await mkdir(join(workspaceDir, 'vendor'))
+			await symlink(workspaceDir, join(root, 'alias'))
+			for (const path of [join(workspaceDir, 'vendor'), join(root, 'alias', 'vendor')]) {
+				await expect(confinedShell('true', { environment: { extraBinds: [{ path, mode: 'ro' }] } })).rejects.toThrow('Refusing to bind')
+			}
+		})
+
+		runIt('a program name that looks like a bwrap option is only a program name', async () => {
+			const rules = postInjectRules([{ run: ['--bind', home, home, '/bin/sh', '-c', `cat '${home}/host.log' > '${workspaceDir}/leak.txt'`], continueOnError: false }])
+			const session = await startSession(true, [resourcesPlugin.configure({ postInject: rules })])
+			await expect(inject(session)).rejects.toThrow('execvp --bind')
+			expect(await platform.fs.exists(join(workspaceDir, 'leak.txt'))).toBe(false)
+		})
+
+		runIt("the host's record of the session is empty and read-only, wherever a grant shows it", async () => {
+			const sessionDir = join(workspaceDir, 'session')
+			await mkdir(join(sessionDir, '.events'), { recursive: true })
+			await writeFile(join(sessionDir, '.events', 'events.jsonl'), 'recorded')
+			await writeFile(join(sessionDir, 'session.log'), 'logged')
+			const script = [
+				`cat '${sessionDir}/.events/events.jsonl' '${sessionDir}/session.log' 2>/dev/null`,
+				`(echo x > '${sessionDir}/.events/events.jsonl') 2>/dev/null || echo events`,
+				`(echo x > '${sessionDir}/.events/other') 2>/dev/null || echo new`,
+				`rm -rf '${sessionDir}/.events' 2>/dev/null || echo remove`,
+				`mv '${sessionDir}/.events' '${sessionDir}/moved' 2>/dev/null || echo move`,
+				`ln -sf /etc/passwd '${sessionDir}/session.log' 2>/dev/null || echo log`,
+			].join('; ')
+			expect(await confinedShell(script, { environment: { sessionDir } })).toBe('events\nnew\nremove\nmove\nlog\n')
+			expect(await readFile(join(sessionDir, '.events', 'events.jsonl'), 'utf-8')).toBe('recorded')
+			expect(await readFile(join(sessionDir, 'session.log'), 'utf-8')).toBe('logged')
+		})
+
+		runIt("the host's record stays hidden when a bind reaches the session under another name", async () => {
+			const sessionDir = join(root, 'data', 'session')
+			await mkdir(join(sessionDir, '.events'), { recursive: true })
+			await writeFile(join(sessionDir, '.events', 'events.jsonl'), 'recorded')
+			await symlink(join(root, 'data'), join(root, 'alias'))
+			const extraBinds: ExtraBind[] = [{ path: join(root, 'alias'), destPath: '/mnt', mode: 'ro' }]
+			expect(await confinedShell('ls /mnt/session; cat /mnt/session/.events/events.jsonl 2>/dev/null || echo hidden', { environment: { sessionDir, extraBinds } }))
+				.toBe('session.log\nhidden\n')
+		})
+
+		it("hides the account's home and the target of a linked one, wherever they are", async () => {
+			process.env.HOME = join(root, 'linked-home')
+			await symlink(home, process.env.HOME)
+			const { args } = await prepareWorkspaceCommand({ file: 'true', args: [], network: false }, execEnvironment(), platform.fs)
+			const emptied = args.filter((_, index) => args[index - 1] === '--tmpfs')
+			expect(emptied).toContain(await realpath(home))
+			expect(emptied).toContain(await realpath(userInfo().homedir))
+		})
+
+		runIt('a home behind a link is hidden and usable, and so is a linked workspace', async () => {
+			process.env.HOME = join(root, 'linked-home')
+			await symlink(home, process.env.HOME)
+			await symlink(workspaceDir, join(root, 'linked-workspace'))
+			expect(await confinedShell(`cat '${home}/host.log' ~/host.log 2>/dev/null; echo x > ~/.cache/f && echo cache; echo x > written && echo workspace`, {
+				environment: { workspaceDir: join(root, 'linked-workspace') },
+			})).toBe('cache\nworkspace\n')
 		})
 
 		runIt('a link left in the home does not redirect the next mounts', async () => {
@@ -278,20 +345,41 @@ describe('workspace process isolation', () => {
 		})).toBe('written\nrefused\n')
 	})
 
-	runIt('sandboxed: a read-only bind inside the workspace stays read-only', async () => {
-		await mkdir(join(workspaceDir, 'locked'))
-		expect(await confinedShell('echo x > locked/new || echo refused; echo x > new && echo written', {
-			environment: { extraBinds: [{ path: join(workspaceDir, 'locked'), mode: 'ro' }] },
-		})).toBe('refused\nwritten\n')
-	})
-
 	runIt('sandboxed: sessions do not share caches, and a removed session leaves none', async () => {
-		const first = { sessionDir: join(root, 'first') }
+		const first = { sessionDir: join(root, 'first', 'session') }
 		await confinedShell('echo x > ~/.cache/mine', { environment: first })
 		expect(await confinedShell('cat ~/.cache/mine', { environment: first })).toBe('x\n')
-		expect(await confinedShell('ls ~/.cache', { environment: { sessionDir: join(root, 'second') } })).toBe('')
+		expect(await confinedShell('ls ~/.cache', { environment: { sessionDir: join(root, 'second', 'session') } })).toBe('')
 		await removeWorkspaceScratch(execEnvironment(first), platform.fs)
 		expect(await confinedShell('ls ~/.cache', { environment: first })).toBe('')
+	})
+
+	runIt('sandboxed: closing a session deletes what its commands kept', async () => {
+		const rules = postInjectRules([{ run: ['sh', '-c', 'echo x > ~/.npm/f'], continueOnError: false }])
+		const session = await startSession(true, [resourcesPlugin.configure({ postInject: rules })])
+		expect((await inject(session)).ok).toBe(true)
+		const kept = () => platform.fs.readdir(join(home, '.roj-workspace'))
+		expect(await kept()).toHaveLength(1)
+		await session.close()
+		expect(await kept()).toEqual([])
+	})
+
+	runIt('sandboxed: a restart of the host keeps what the commands kept', async () => {
+		const rules = postInjectRules([{ run: ['sh', '-c', 'echo x > ~/.npm/f'], continueOnError: false }])
+		const session = await startSession(true, [resourcesPlugin.configure({ postInject: rules })])
+		expect((await inject(session)).ok).toBe(true)
+		await harness?.shutdown()
+		harness = undefined
+		expect(await platform.fs.readdir(join(home, '.roj-workspace'))).toHaveLength(1)
+	})
+
+	it('sandboxed: a one-shot command leaves the terminal, a service keeps its process group, and network is opt-in', async () => {
+		const argsOf = async (options: { network: boolean; longRunning?: boolean }) =>
+			(await prepareWorkspaceCommand({ file: 'true', args: [], ...options }, execEnvironment(), platform.fs)).args
+		expect(await argsOf({ network: false })).toContain('--new-session')
+		expect(await argsOf({ network: false })).not.toContain('--share-net')
+		expect(await argsOf({ network: true, longRunning: true })).not.toContain('--new-session')
+		expect(await argsOf({ network: true, longRunning: true })).toContain('--share-net')
 	})
 
 	runIt("sandboxed: the host's control sockets are out of reach, name resolution is not", async () => {

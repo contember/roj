@@ -8,7 +8,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { buildBwrapCommandArgs, bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { inheritHostEnv } from '../lib/utils/host-env.js'
-import type { ProcessRunner, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
+import type { ProcessRunner, ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
 import { createBunProcessRunner } from './process.js'
 
 /** Maximum output size per stream in bytes (1 MB) */
@@ -46,12 +46,14 @@ export interface BwrapOptions {
 	cwd: string
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
+	/** What to hide inside the grants. */
+	masks?: readonly ShellMask[]
 	/** Allow network access (default: false) */
 	network?: boolean
 }
 
 export function buildBwrapArgs(opts: BwrapOptions): string[] {
-	return buildBwrapCommandArgs({ argv: ['/bin/sh', '-c', opts.command], cwd: opts.cwd, grants: opts.grants, network: opts.network })
+	return buildBwrapCommandArgs({ argv: ['/bin/sh', '-c', opts.command], cwd: opts.cwd, grants: opts.grants, masks: opts.masks, network: opts.network })
 }
 
 /**
@@ -135,6 +137,7 @@ function runCommand(
 				command: prefixCommand(buildLimitPrefix(options.limits), options.command),
 				cwd: options.cwd,
 				grants: options.grants,
+				masks: options.masks,
 				network: options.network,
 			})
 			const bwrap = bwrapInvocation(bwrapArgs, env)

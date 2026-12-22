@@ -5,9 +5,11 @@
 - **Behaviour change for sandboxed presets.** Services, post-inject commands (including those of a resource manifest) and git status polling now run in bwrap, like the shell tool.
   - They keep real host paths. The host's home directory, `/tmp`, `/run` and processes are out of reach. Writable are the session, the workspace, a resource's target directory, and a home and `/tmp` of their own; of the home only package caches last, until the session is closed.
   - They share the shell plugin's `extraBinds`, else the top-level ones; a preset can set its own list with the new `extraBinds`. A toolchain, config file or socket under `/home`, `/root`, `/tmp` or `/run` needs a bind, and so does the main repository of a git worktree.
+  - An extra bind whose source lies inside the workspace or another writable directory refuses the command, unless it is writable and keeps its path.
   - A service ends with its main command: helpers left in the background are killed.
   - Presets without `sandboxed` run these commands unconfined, as before.
 - The shell tool's sandbox no longer shows the host's `/run`, except for DNS configuration, and the command's own `PATH` no longer affects how bwrap itself is found.
+- Sandboxed commands, the shell tool's included, find the host's record of the session (`.events` and `session.log` in the session directory) empty and read-only. File tools now refuse `.events` through a link too. `ShellRunOptions` carries this to a platform's shell as `masks`.
 - `ServiceExecutor` requires the session's `environment`, and `Platform.createServiceExecutor` receives it as a third argument, so that a host cannot run a sandboxed session's services unconfined by omission.
 - Git status polling outside a sandbox inherits only the basics listed for services, `XDG_CONFIG_HOME` and `GIT_*`.
 - The agent logs a `SANDBOX IS OFF` warning at start for a preset whose shell plugin sets `sandbox: { enabled: true }` without `sandboxed: true` on the preset or the config. That option only tunes the sandbox of a sandboxed session; such a preset runs its commands unconfined, as before.

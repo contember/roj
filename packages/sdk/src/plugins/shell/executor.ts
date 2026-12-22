@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ToolError } from '~/core/tools/executor.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
+import { sessionRecordMasks } from '~/lib/sandbox/session-masks.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ShellGrant, ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 
@@ -263,6 +264,7 @@ export class ShellExecutor {
 		}
 		if (confineByPaths) {
 			runOptions.grants = this.grants(cwd, sessionDir, workspaceDir)
+			runOptions.masks = await sessionRecordMasks(sessionDir, runOptions.grants, this.fs)
 			runOptions.network = this.config.sandbox?.network
 			runOptions.limits = this.config.sandbox?.limits
 		}

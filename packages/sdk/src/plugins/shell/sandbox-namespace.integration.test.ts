@@ -134,6 +134,29 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 		}
 	})
 
+	runIt("hides the host's record of the session and keeps it unwritable", async () => {
+		const fixture = await createFixture()
+		try {
+			const record = join(fixture.root, 'session', '.events', 'events.jsonl')
+			await mkdir(join(fixture.root, 'session', '.events'))
+			await writeFile(record, 'recorded')
+			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			const result = await fixture.run({
+				command: [
+					`cat ${SESSION}/.events/events.jsonl ${SESSION}/session.log 2>/dev/null`,
+					`(echo x > ${SESSION}/.events/events.jsonl) 2>/dev/null || echo events`,
+					`mv ${SESSION}/.events ${SESSION}/moved 2>/dev/null || echo move`,
+					`rm ${SESSION}/session.log 2>/dev/null || echo log`,
+				].join('; '),
+			})
+			expect(result.stdout).toBe('events\nmove\nlog')
+			expect(await readFile(record, 'utf-8')).toBe('recorded')
+			expect(await readFile(join(fixture.root, 'session', 'session.log'), 'utf-8')).toBe('logged')
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
 	runIt(
 		'stops a delayed descendant from mutating a FileStore marker after timeout returns',
 		async () => {

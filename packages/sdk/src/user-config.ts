@@ -216,7 +216,8 @@ export function parseExtraBinds(raw: unknown, configDir: string, configPath: str
 function shellExtraBinds(plugins: SessionPluginConfig[] | undefined): ExtraBind[] | undefined {
 	const config = shellConfigOf(plugins)
 	if (!config || !('extraBinds' in config)) return undefined
-	return parseExtraBinds(config.extraBinds, process.cwd(), 'shell plugin config')
+	// The shell resolves a relative path against the working directory when it runs, which not every host has.
+	return parseExtraBinds(config.extraBinds, '.', 'shell plugin config')
 }
 
 function shellConfigOf(plugins: SessionPluginConfig[] | undefined): object | undefined {

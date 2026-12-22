@@ -41,7 +41,7 @@ export type { ChildProcess, ExecFileOptions, ExecFileResult, ProcessRunner, Spaw
 export { createTimerScheduler, isLiveScheduler } from './scheduler.js'
 export type { LiveScheduler, Scheduler, WakeHandler } from './scheduler.js'
 export type { SessionLogPage, SessionLogStore } from './session-log.js'
-export type { ShellConfinement, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from './shell.js'
+export type { ShellConfinement, ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions, ShellRunResult } from './shell.js'
 
 // The root entry must not reach this module: these carry the image codecs. Declarations, not re-exports, so editors show the deprecation.
 /** @deprecated Import from `@roj-ai/sdk/image-resizer`. */
