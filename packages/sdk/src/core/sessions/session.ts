@@ -362,11 +362,11 @@ export class Session {
 		}
 
 		const agentState = this.store.getAgentState(agentId)
+		const refusal = agentState ? resumeRefusal(agentState) : null
+		if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 		if (!agentState || (agentState.status !== 'paused' && agentState.status !== 'errored')) {
 			return Err(ValidationErrors.invalid('Agent is not paused or errored'))
 		}
-		const refusal = resumeRefusal(agentState)
-		if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 		await this.store.emit(withSessionId(
 			this.id,

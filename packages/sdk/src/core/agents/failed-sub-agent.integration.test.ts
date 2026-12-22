@@ -138,6 +138,13 @@ describe('a sub-agent whose turn the model does not answer', () => {
 		const reports = await reportsOf(session)
 		expect(reports).toHaveLength(1)
 		expect(reports[0]).toStartWith('Agent encountered an error: The model refused to answer')
+
+		// The restart made the agent pending; the refusal still says what to do instead.
+		const restored = await second.sessionManager.getSession(session.sessionId)
+		if (!restored.ok) throw new Error(restored.error.message)
+		const refusal = { ok: false, error: { message: expect.stringContaining('There is nothing to resume') } }
+		expect(await restored.value.callPluginMethod('agents.resume', { agentId: WORKER })).toMatchObject(refusal)
+		expect(await restored.value.resumeAgent(WORKER)).toMatchObject(refusal)
 		expect(workerRequests).toHaveLength(2)
 		await second.shutdown()
 	})

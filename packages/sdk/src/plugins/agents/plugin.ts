@@ -315,11 +315,11 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 			if (!agentState) {
 				return Err(AgentErrors.notFound(String(agentId)))
 			}
+			const refusal = resumeRefusal(agentState)
+			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 			if (agentState.status !== 'paused' && agentState.status !== 'errored') {
 				return Err(ValidationErrors.invalid('Agent is not paused or errored'))
 			}
-			const refusal = resumeRefusal(agentState)
-			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 			await ctx.emitEvent(agentEvents.create('agent_resumed', { agentId }))
 			ctx.scheduleAgent(agentId)
@@ -516,6 +516,8 @@ Do NOT act on a supervision tick unless something is genuinely wrong (a child ha
 				if (target.parentId !== context.agentId) {
 					return Err({ message: `Agent "${input.agentId}" is not your child — you can only resume agents you spawned.`, recoverable: false })
 				}
+				const refusal = resumeRefusal(target)
+				if (refusal !== null) return Err({ message: refusal, recoverable: false })
 				if (target.status !== 'paused' && target.status !== 'errored') {
 					return Err({ message: `Agent "${input.agentId}" is ${target.status}, not paused — nothing to resume.`, recoverable: false })
 				}

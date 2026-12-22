@@ -377,12 +377,12 @@ export const closedTurnAdvice = (failure: InferenceFailure | undefined): string 
 	if (failure === undefined || !isUnusableAnswerErrorType(failure.errorType)) return null
 	return failure.errorType === 'empty_response'
 		? 'There is nothing to resume. Send it a message and it goes on from there.'
-		: 'There is nothing to resume, and it no longer has the refused message. Send it a new one with the task worded differently.'
+		: 'There is nothing to resume, and what was refused is no longer in its conversation. Send it a new message with the task worded differently.'
 }
 
-/** Why an errored agent cannot be resumed, or null when it can. */
+/** Why an agent stopped by an unusable answer cannot be resumed, also after a restart. Null for any other agent. */
 export const resumeRefusal = (agent: AgentState): string | null => {
-	const advice = agent.status === 'errored' ? closedTurnAdvice(agent.inferenceError?.failure) : null
+	const advice = getAgentStop(agent)?.kind === 'errored' ? closedTurnAdvice(agent.inferenceError?.failure) : null
 	return advice === null ? null : `The last turn of agent "${agent.id}" failed: ${agent.inferenceError?.message}. ${advice}`
 }
 
