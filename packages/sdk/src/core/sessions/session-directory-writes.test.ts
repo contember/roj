@@ -330,6 +330,13 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		}
 	})
 
+	test('a file in place of a skills directory in the workspace is skipped', async () => {
+		const workspace = join(base, 'workspace')
+		await mkdir(workspace)
+		await writeFile(join(workspace, 'skills'), 'a file')
+		expect(await discoverSkills(fs, ['skills'], workspace, [workspace])).toEqual({ ok: true, value: [] })
+	})
+
 	test('an injected resource is unpacked in private, keeps its permissions and leaves nothing behind', async () => {
 		const platform = createBunPlatform()
 		await mkdir(join(base, 'content/fixed'), { recursive: true })
