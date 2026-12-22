@@ -20,7 +20,7 @@ import { storeInlineData, storeMessageInlineData } from '~/core/llm/document-con
 import type { ToolResultContent } from '~/core/llm/llm-log-types.js'
 import type { LLMLogger } from '~/core/llm/logger.js'
 import type { InferenceRequest, InferenceResponse, LLMError, LLMMessage, LLMProvider } from '~/core/llm/provider.js'
-import { generateLLMCallId, type InferenceFailure, LLMCallId, type LLMErrorType, ModelId } from '~/core/llm/schema.js'
+import { generateLLMCallId, type InferenceFailure, isUnusableAnswerErrorType, LLMCallId, type LLMErrorType, ModelId } from '~/core/llm/schema.js'
 import type { LLMResponse } from '~/core/llm/state.js'
 import { llmEvents } from '~/core/llm/state.js'
 import type {
@@ -44,7 +44,7 @@ import { buildPluginDeps } from '~/core/plugins/plugin-builder.js'
 import type { ToolContext } from '~/core/tools/context.js'
 import type { ToolDefinition } from '~/core/tools/definition.js'
 import type { ToolCall } from '~/core/tools/schema.js'
-import { ToolCallId } from '~/core/tools/schema.js'
+import { type PendingToolResult, ToolCallId } from '~/core/tools/schema.js'
 import { toolEvents } from '~/core/tools/state.js'
 import type { Scheduler } from '~/platform/scheduler.js'
 import { type RuntimeOperation, type SessionRuntimeActivity, SessionRuntimeUnavailableError } from '~/core/sessions/runtime-activity.js'
@@ -691,7 +691,7 @@ export class Agent {
 	/** Non-retryable failures of the same tool-result turn after which the agent pauses instead of staying errored. */
 	private static readonly MAX_CONSECUTIVE_REJECTED_TURNS = 3
 
-	/** Max retries for empty-stop LLM responses (provider glitch). Total attempts = this + 1. */
+	/** Max retries for empty LLM responses (provider glitch). Total attempts = this + 1. */
 	private static readonly MAX_EMPTY_RESPONSE_RETRIES = 2
 
 	/**
@@ -815,11 +815,8 @@ export class Agent {
 		let plannedCallId = replayed === null ? firstCallId : undefined
 		let replayedResponse = replayed ?? undefined
 
-		// Inference with empty-response retry. Providers occasionally return
-		// content: null + toolCalls: [] + finishReason: 'stop' (no signal at all);
-		// retry a few times before giving up. After the last attempt, surface as
-		// a server_error so onError fires and downstream plugins (e.g. mailbox)
-		// can notify the parent.
+		// An empty answer is sometimes a provider glitch, so it is asked for again, with a nudge. A refusal or a filtered
+		// answer is not: the same input gets the same verdict and costs another full request.
 		let llmResponse: Result<InferenceResponse, LLMError>
 		let emptyAttempts = 0
 		let nudgeInjected = false
@@ -851,32 +848,28 @@ export class Agent {
 
 			if (!llmResponse.ok) break
 
-			const v = llmResponse.value
-			const hasContent = !!(v.content && v.content.trim().length > 0)
-			const hasToolCalls = v.toolCalls.length > 0
-			const isEmptyStop = !hasContent && !hasToolCalls && v.finishReason === 'stop'
-			if (!isEmptyStop) break
+			const answer: InferenceResponse = llmResponse.value
+			if (answer.finishReason === 'refusal' || answer.finishReason === 'content_filter') {
+				await this.emitDiscardedAnswer(answer)
+				llmResponse = Err(answer.finishReason === 'refusal'
+					? { type: 'refusal', message: 'The model refused to answer' }
+					: { type: 'content_filter', message: "The provider's content filter stopped the answer" })
+				break
+			}
+			if (answer.content?.trim() || answer.toolCalls.length > 0) break
 
 			if (emptyAttempts >= Agent.MAX_EMPTY_RESPONSE_RETRIES) {
-				this.logger.warn('LLM returned empty stop response after retries, coalescing to WAITING', {
-					agentId: this.id,
-					attempts: emptyAttempts + 1,
-				})
-				// Coalesce to WAITING instead of hard-erroring. The LLM accepted the
-				// message but couldn't produce output 3× in a row — treating this as
-				// a terminal failure was too aggressive (errored state, error message
-				// to parent, mailbox tokens stuck unconsumed). Synthetic WAITING goes
-				// through the normal success path: mailbox tokens get consumed,
-				// limits-guard skips it in dedup (existing WAITING exception), and
-				// the agent quietly transitions to pending → complete.
-				llmResponse = Ok({
-					...llmResponse.value,
-					content: 'WAITING',
-				})
+				if (pluginDequeued.length === 0 && this.hasHandedOver(agentState.pendingToolResults)) {
+					// The waiting protocol without its word: the agent already told someone, so the turn is complete.
+					llmResponse = Ok({ ...answer, content: 'WAITING' })
+					break
+				}
+				await this.emitDiscardedAnswer(answer)
+				llmResponse = Err({ type: 'empty_response', message: `The model returned an empty answer ${emptyAttempts + 1} times in a row` })
 				break
 			}
 			emptyAttempts++
-			this.logger.warn('LLM returned empty stop response, retrying', {
+			this.logger.warn('LLM returned an empty response, retrying', {
 				agentId: this.id,
 				attempt: emptyAttempts,
 			})
@@ -904,8 +897,8 @@ export class Agent {
 			// would then loop resume_from_error ↔ infer forever (each retry re-aborts).
 			if (llmResponse.error.type === 'aborted') return
 
-			// Non-retryable failures (invalid_request, context_length) will fail the same
-			// way on every retry. Mark plugin tokens consumed before emitting
+			// Non-retryable failures (invalid_request, context_length, an unusable answer) will fail the
+			// same way on every retry. Mark plugin tokens consumed before emitting
 			// inference_failed so decide()'s resume_from_error path doesn't re-feed the
 			// same message into a doomed retry loop. Retryable errors (rate_limit,
 			// server_error, network_error, timeout) keep the preserve-for-retry semantics.
@@ -919,7 +912,9 @@ export class Agent {
 			}
 			if (!isRetryableLLMError(llmResponse.error)) {
 				const leftOut = rejectsContent(inferenceFailure) && await this.markDequeuedRejected(pluginDequeued, llmResponse.error.type)
-				const otherSuspect = leftOut || agentState.pendingToolResults.some((result) => !isOmittedToolResult(result))
+				// An unusable answer was already reported to the user, who sends again; keeping the text would repeat the turn unasked.
+				const otherSuspect = leftOut
+					|| (!isUnusableAnswerErrorType(llmResponse.error.type) && agentState.pendingToolResults.some((result) => !isOmittedToolResult(result)))
 				await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) =>
 					dequeued.plugin.dequeue?.markRejected === undefined && !(otherSuspect && dequeued.plugin.dequeue?.inputKind === 'userText')
 				))
@@ -1055,6 +1050,20 @@ export class Agent {
 			})
 		}
 		return response
+	}
+
+	/** Whether the turn's tool results include a message, a question or a started sub-agent: someone else is up next. */
+	private hasHandedOver(toolResults: PendingToolResult[]): boolean {
+		const handover = new Set(['tell_user', 'ask_user', 'send_message', ...this.config.spawnableAgents.map((name) => `start_${name}`)])
+		return toolResults.some((result) => !result.isError && handover.has(result.toolName))
+	}
+
+	/** Accounts for an answer that never reaches the conversation: it was billed, so the budgets must see it. */
+	private async emitDiscardedAnswer(answer: InferenceResponse): Promise<void> {
+		await this.store.emit(withSessionId(
+			this.store.sessionId,
+			llmEvents.create('auxiliary_inference_completed', { agentId: this.id, metrics: answer.metrics }),
+		))
 	}
 
 	/**

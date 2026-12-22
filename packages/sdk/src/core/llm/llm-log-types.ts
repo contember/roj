@@ -1,6 +1,6 @@
 import type { AgentId } from '~/core/agents/schema.js'
 import type { AnthropicRequestOptions, OpenRouterRequestOptions } from '~/core/llm/provider.js'
-import type { LLMCallId } from '~/core/llm/schema.js'
+import type { FinishReason, LLMCallId } from '~/core/llm/schema.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import type { ToolCallId } from '~/core/tools/schema.js'
 import type { LLMToolCall } from './state.js'
@@ -134,7 +134,7 @@ export type LLMCallRequest = {
 export type LLMCallResponse = {
 	content: string | null
 	toolCalls: LLMToolCall[]
-	finishReason: 'stop' | 'tool_calls' | 'length' | 'error'
+	finishReason: FinishReason
 	/** Assistant reasoning (for models that support extended thinking) */
 	reasoning?: string
 	/** Opaque provider reasoning blocks, kept so a logged response can be replayed as the model sent it. */

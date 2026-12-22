@@ -15,7 +15,7 @@
 import { join } from 'node:path'
 import z from 'zod/v4'
 import { AgentId } from '~/core/agents/schema.js'
-import { generateLLMCallId, LLMCallId } from '~/core/llm/schema.js'
+import { finishReasonSchema, generateLLMCallId, LLMCallId } from '~/core/llm/schema.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { readTextFilesOrUndefined } from '~/lib/utils/fs-batch.js'
@@ -92,7 +92,7 @@ function clampRequest(request: LLMCallRequest, maxBytes: number | undefined): st
 const loggedResponseSchema = z.object({
 	content: z.string().nullable(),
 	toolCalls: z.array(z.object({ id: z.string(), name: z.string(), input: z.unknown() })),
-	finishReason: z.enum(['stop', 'tool_calls', 'length', 'error']),
+	finishReason: finishReasonSchema,
 	reasoning: z.string().optional(),
 	reasoningDetails: z.array(z.unknown()).optional(),
 	thinkingBlocks: z.array(z.unknown()).optional(),

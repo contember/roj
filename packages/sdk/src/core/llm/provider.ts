@@ -15,7 +15,7 @@ import type { ToolCallId } from '~/core/tools/schema.js'
 import type { Result } from '~/lib/utils/result.js'
 import { ProviderMessageValidationError } from './message-sanitization.js'
 import z from 'zod/v4'
-import { type LLMErrorType, ModelId, type ProviderErrorDetail } from './schema.js'
+import { type FinishReason, type LLMErrorType, ModelId, type ProviderErrorDetail } from './schema.js'
 
 // Re-export LLMMessage types from agents/state for backwards compatibility
 export type { AssistantLLMMessage, LLMMessage, ReasoningDetails, SystemLLMMessage, ThinkingBlocks, ToolCall, ToolLLMMessage, UserLLMMessage }
@@ -188,7 +188,7 @@ export interface ProviderHttpRequest {
 export interface InferenceResponse {
 	content: string | null
 	toolCalls: ToolCall[]
-	finishReason: 'stop' | 'tool_calls' | 'length' | 'error'
+	finishReason: FinishReason
 	metrics: LLMMetrics
 	/** Provider-specific request ID (e.g., OpenRouter generation ID for fetching stats) */
 	providerRequestId?: string

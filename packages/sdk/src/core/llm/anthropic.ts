@@ -675,6 +675,8 @@ export class AnthropicProvider implements RoutableLLMProvider {
 				return 'tool_calls'
 			case 'max_tokens':
 				return 'length'
+			case 'refusal':
+				return 'refusal'
 			default:
 				return 'stop'
 		}

@@ -326,6 +326,14 @@ for (const sink of SINKS) {
 				expect(await logger.getLoggedResponse(sessionId, callId)).toEqual({ ...createTestResponse(), providerRequestId: 'req-1', thinkingBlocks })
 			})
 
+			it('gives back a refused answer, so an interrupted run does not send its request again', async () => {
+				const sessionId = SessionId('test-session-replay-refusal')
+				const callId = await logger.createCall(sessionId, AgentId('test-agent-1'), createTestRequest())
+				await logger.completeCall(sessionId, callId, { ...createTestResponse(), finishReason: 'refusal' }, 150)
+
+				expect((await logger.getLoggedResponse(sessionId, callId))?.finishReason).toBe('refusal')
+			})
+
 			it('has nothing for a call that is still running, failed, or was never logged', async () => {
 				const sessionId = SessionId('test-session-replay-none')
 				const agentId = AgentId('test-agent-1')

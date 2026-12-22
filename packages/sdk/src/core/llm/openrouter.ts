@@ -61,11 +61,17 @@ interface OpenRouterChoice {
 	message: {
 		content: string | null | Array<{ type: string; text?: string }>
 		tool_calls?: OpenRouterToolCall[]
+		/** The model's own words when it refuses; `content` is then null. */
+		refusal?: string | null
 		/** Plaintext chain of thought, when the model exposes one. Display only — the round trip goes through reasoning_details. */
 		reasoning?: string
 		reasoning_details?: ReasoningDetails
 	}
 	finish_reason: string | null
+	/** The upstream provider's own reason, which `finish_reason` may flatten to `stop`. */
+	native_finish_reason?: string | null
+	/** Set when the upstream provider failed after it had started to answer. */
+	error?: { message?: string }
 }
 
 interface OpenRouterUsage {
@@ -249,6 +255,13 @@ export class OpenRouterProvider implements LLMProvider {
 					}),
 				)
 
+				const content = this.extractContent(choice.message.content)
+				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
+				if (choice.finish_reason === 'error' && !hasAnswer) {
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
+				}
+				const refusal = hasAnswer ? undefined : choice.message.refusal || undefined
+
 				const promptTokens = data.usage?.prompt_tokens ?? 0
 				const completionTokens = data.usage?.completion_tokens ?? 0
 				const cost = data.usage?.cost
@@ -267,9 +280,10 @@ export class OpenRouterProvider implements LLMProvider {
 				}
 
 				return Ok({
-					content: this.extractContent(choice.message.content),
+					// The refusal's words are kept for the call log; the agent does not use a refused answer.
+					content: refusal ?? content,
 					toolCalls,
-					finishReason: this.mapFinishReason(choice.finish_reason),
+					finishReason: refusal !== undefined || choice.native_finish_reason === 'refusal' ? 'refusal' : this.mapFinishReason(choice.finish_reason),
 					metrics,
 					providerRequestId: data.id,
 					reasoning: choice.message.reasoning || undefined,
@@ -465,6 +479,8 @@ export class OpenRouterProvider implements LLMProvider {
 				return 'length'
 			case 'error':
 				return 'error'
+			case 'content_filter':
+				return 'content_filter'
 			default:
 				return 'stop'
 		}

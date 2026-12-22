@@ -37,13 +37,32 @@ export const llmErrorTypeSchema = z.enum([
 	'network_error',
 	'timeout',
 	'aborted',
+	/** The model kept answering with neither text nor a tool call. */
+	'empty_response',
+	/** The model refused to answer. */
+	'refusal',
+	/** The provider's content filter stopped the answer. */
+	'content_filter',
 ])
 
 export type LLMErrorType = z.infer<typeof llmErrorTypeSchema>
 
-/** Retryable: rate_limit, server_error, network_error, timeout. The rest fail the same way on every retry. */
+/** Retryable: rate_limit, server_error, network_error, timeout. The rest fail the same way on every retry, or had their retries already. */
 export const isRetryableLLMErrorType = (type: LLMErrorType): boolean =>
 	type === 'rate_limit' || type === 'server_error' || type === 'network_error' || type === 'timeout'
+
+/** The provider accepted the request, but its answer cannot be used. */
+export const isUnusableAnswerErrorType = (type: LLMErrorType): boolean =>
+	type === 'empty_response' || type === 'refusal' || type === 'content_filter'
+
+// ============================================================================
+// Finish reason
+// ============================================================================
+
+/** Why the model stopped. `refusal` and `content_filter` answers may carry text that was cut off. */
+export const finishReasonSchema = z.enum(['stop', 'tool_calls', 'length', 'error', 'refusal', 'content_filter'])
+
+export type FinishReason = z.infer<typeof finishReasonSchema>
 
 /**
  * Why an inference failed, for a stop report: the model and the provider's answer. The request is never included, but
