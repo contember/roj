@@ -60,7 +60,7 @@ describe('buildBwrapArgs', () => {
 		expect(args[args.indexOf('--cap-drop') + 1]).toBe('ALL')
 	})
 
-	it('puts masks over the grants, each file with a descriptor of its own', () => {
+	it('puts masks over the grants', () => {
 		const args = buildBwrapArgs({
 			command: 'ls',
 			cwd: '/w',
@@ -70,8 +70,8 @@ describe('buildBwrapArgs', () => {
 		const bindIdx = args.indexOf('--bind')
 		expect(args.slice(bindIdx + 3, args.indexOf('--unshare-all'))).toEqual([
 			'--tmpfs', '/w/record', '--remount-ro', '/w/record',
-			'--ro-bind-data', '3', '/w/a.log',
-			'--ro-bind-data', '4', '/w/b.log',
+			'--dev-bind', '/dev/null', '/w/a.log',
+			'--dev-bind', '/dev/null', '/w/b.log',
 		])
 	})
 

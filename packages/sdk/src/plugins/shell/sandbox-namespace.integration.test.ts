@@ -149,11 +149,11 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 					`cat ${SESSION}/.events/events.jsonl 2>/dev/null; cat ${SESSION}/session.log`,
 					`(echo x > ${SESSION}/.events/events.jsonl) 2>/dev/null || echo events`,
 					`mv ${SESSION}/.events ${SESSION}/moved 2>/dev/null || echo move`,
-					`(echo x > ${SESSION}/session.log) 2>/dev/null || echo write`,
+					`echo x > ${SESSION}/session.log; cat ${SESSION}/session.log`,
 					`rm -f ${SESSION}/session.log 2>/dev/null || echo log`,
 				].join('; '),
 			})
-			expect(result.stdout).toBe('events\nmove\nwrite\nlog')
+			expect(result.stdout).toBe('events\nmove\nlog')
 			expect(await readFile(record, 'utf-8')).toBe('recorded')
 			expect(await readFile(join(fixture.root, 'session', 'session.log'), 'utf-8')).toBe('logged')
 		} finally {

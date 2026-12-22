@@ -21,12 +21,7 @@ export interface BwrapCommand {
 export interface BwrapInvocation {
 	args: string[]
 	env: Record<string, string>
-	/** How many descriptors, from {@link FIRST_EMPTY_FD} on, have to be open and read as empty. */
-	emptyFds: number
 }
-
-/** bwrap takes the content of a masked file from a descriptor; the first ones are the command's own streams. */
-export const FIRST_EMPTY_FD = 3
 
 /** Host directories every command finds empty, apart from the grants in them. */
 const EMPTIED_DIRECTORIES: readonly string[] = ['/tmp', '/home', '/root', '/run']
@@ -60,10 +55,9 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
 	}
 
-	let emptyFd = FIRST_EMPTY_FD
 	for (const mask of command.masks ?? []) {
 		if (mask.kind === 'directory') args.push('--tmpfs', mask.path, '--remount-ro', mask.path)
-		else args.push('--ro-bind-data', String(emptyFd++), mask.path)
+		else args.push('--dev-bind', '/dev/null', mask.path)
 	}
 
 	args.push('--unshare-all')
@@ -89,6 +83,5 @@ export function bwrapInvocation(command: BwrapCommand, env: Record<string, strin
 	return {
 		args: [...forCommand, ...buildBwrapCommandArgs(command)],
 		env: launcherEnv,
-		emptyFds: (command.masks ?? []).filter(mask => mask.kind === 'file').length,
 	}
 }

@@ -31,7 +31,7 @@ export interface ShellGrant {
 	mode: 'rw' | 'ro'
 }
 
-/** A path inside the grants, as the command sees it, that the command finds empty and cannot change. */
+/** A path inside the grants, as the command sees it, that the command finds empty and cannot change. A write to a file may seem to succeed. */
 export interface ShellMask {
 	path: string
 	kind: 'directory' | 'file'
