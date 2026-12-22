@@ -27,6 +27,9 @@ describe('sandbox layout of a configuration', () => {
 		['a repository beside the workspaces', { binds: [rw('/srv/repo/.git')] }, { workspacesDir: '/srv/work' }],
 		['tools and caches beside the sessions', { binds: [ro('/srv/data/tools'), rw('/srv/data/cache', '/home/user/.cache')] }, {}],
 		['a read-only bind around the workspace', { workspaceDir: '/srv/projects/one', binds: [ro('/srv/projects', '/mnt')] }, {}],
+		['a read-only bind around the workspaces, under its own path', { binds: [ro('/srv/projects')] }, { workspacesDir: '/srv/projects/work' }],
+		['a read-only bind around a shared workspace, under its own path', { workspaceDir: '/srv/projects/one', binds: [ro('/srv/projects')] }, {}],
+		['a read-only bind around the virtual paths that nobody writes to', { binds: [ro('/srv/files', '/home')] }, {}],
 		['a workspace that is also a bind', { workspaceDir: '/srv/project', binds: [rw('/srv/project')] }, {}],
 	])('accepts %s', (_name, preset, options) => {
 		expect(layout(preset, options).forPreset('a')).toBeDefined()
@@ -51,6 +54,12 @@ describe('sandbox layout of a configuration', () => {
 		['a bind mounted inside a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/tools', '/srv/a/tools')] }] }, 'which overlaps /srv/a'],
 		['a bind mounted inside a shared workspace of another preset', {}, { presets: [{ id: 'a', workspaceDir: '/srv/p', binds: [] }, { id: 'b', binds: [ro('/srv/tools', '/srv/p/tools')] }] }, 'which overlaps /srv/p'],
 		['a bind mounted in a workspace that another bind shows', { workspaceDir: '/srv/projects/one', binds: [ro('/srv/projects', '/mnt'), ro('/srv/tools', '/mnt/one/tools')] }, {}, 'which overlaps /srv/projects/one'],
+		['a shared workspace mounted in a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', workspaceDir: '/srv/p/one', binds: [ro('/srv/a', '/srv/p')] }] }, 'shows /srv/a/one where /srv/p/one is mounted'],
+		['workspaces mounted in a writable bind of another preset', {}, { workspacesDir: '/srv/p/work', presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/a', '/srv/p')] }] }, 'shows /srv/a/work/{sessionId}'],
+		['workspaces mounted directly in a writable bind of another preset', {}, { workspacesDir: '/srv/p/work', presets: [{ id: 'a', binds: [rw('/srv/a/work')] }, { id: 'b', binds: [ro('/srv/a', '/srv/p')] }] }, 'commands can write to /srv/a/work'],
+		['the sessions mounted in a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/a', '/srv/data')] }] }, 'shows /srv/a/sessions/{sessionId}'],
+		['the virtual paths mounted in a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/a', '/home')] }] }, 'shows /srv/a/user/session where /home/user/session is mounted'],
+		['workspaces mounted in a writable bind of the same preset', { binds: [rw('/srv/a'), ro('/srv/a', '/srv/p')] }, { workspacesDir: '/srv/p/work' }, 'shows /srv/a/work/{sessionId}'],
 		['a bind over a shared workspace', { workspaceDir: '/srv/project', binds: [ro('/srv/tools', '/srv/project')] }, {}, 'which overlaps /srv/project'],
 	])('refuses %s', (_name, preset, options, message) => {
 		const build = () => layout(preset, options)

@@ -164,13 +164,19 @@ export class SandboxLayout {
 				throw new SandboxError(`Cannot sandbox the sessions: the bind ${bind.path} is mounted at ${place}, which overlaps ${other}. Mount it somewhere else.`)
 			}
 			for (const other of virtual) if (isUnder(other, place)) refuse(other)
-			// A place inside another bind is created in that bind's source.
-			const created = [place, ...binds.flatMap((outer) => isInside(bindPlace(outer), place) ? [join(resolve(outer.path), relative(bindPlace(outer), place))] : [])]
-			for (const path of created) for (const other of [...parents, ...writable]) if (isInside(other, path)) refuse(other)
+			for (const path of [place, ...shownIn(binds, place)]) for (const other of [...parents, ...writable]) if (isInside(other, path)) refuse(other)
 			for (const other of this.sharedWorkspaces) if (other === place && resolve(bind.path) !== other) refuse(other)
 			if (bind.mode === 'ro') continue
 			for (const other of [...virtual, ...parents]) if (isUnder(place, other)) refuse(other)
 			for (const other of [...this.sharedWorkspaces, ...binds.map(bindPlace)]) if (isInside(place, other)) refuse(other)
+		}
+		// Sessions and workspaces are mounted too, under their own path or a virtual one, also where a bind shows another directory.
+		for (const own of [...virtual, ...this.sharedWorkspaces, ...parents.map((parent) => join(parent, SESSION_ID_PLACEHOLDER))]) {
+			for (const path of shownIn(binds, own)) {
+				const other = path === own ? undefined : [...parents, ...writable].find((directory) => isInside(directory, path))
+				if (other === undefined) continue
+				throw new SandboxError(`Cannot sandbox the sessions: a bind shows ${path} where ${own} is mounted, and commands can write to ${other}. Mount the bind somewhere else.`)
+			}
 		}
 	}
 }
@@ -277,6 +283,11 @@ function bindSource(bind: ExtraBind): Directory {
 
 function bindPlace(bind: ExtraBind): string {
 	return resolve(bind.destPath ?? bind.path)
+}
+
+/** Where the binds around `place` keep it: a mount there is created in their sources. */
+function shownIn(binds: readonly ExtraBind[], place: string): string[] {
+	return binds.flatMap((outer) => isInside(bindPlace(outer), place) ? [join(resolve(outer.path), relative(bindPlace(outer), place))] : [])
 }
 
 function isSameBind(a: ExtraBind, b: ExtraBind): boolean {

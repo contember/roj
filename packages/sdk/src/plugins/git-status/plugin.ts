@@ -304,7 +304,13 @@ function workspaceGitRunner(ctx: GitStatusCallContext): GitRunner {
 			},
 			ctx.environment,
 		)
-		return ctx.platform.process.execFile(prepared.file, prepared.args, { ...options, cwd: ctx.sessionState.workspaceDir, env: prepared.env })
+		try {
+			return await ctx.platform.process.execFile(prepared.file, prepared.args, { ...options, cwd: ctx.sessionState.workspaceDir, env: prepared.env })
+		} catch (error) {
+			const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : ''
+			if (!prepared.confined || !stderr.startsWith('bwrap: ')) throw error
+			throw new SandboxError(`the sandbox cannot start: ${stderr.split('\n', 1)[0]?.slice(0, 500)}`)
+		}
 	}
 }
 

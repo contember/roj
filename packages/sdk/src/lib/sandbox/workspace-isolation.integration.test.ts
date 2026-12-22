@@ -446,6 +446,21 @@ describe('workspace process isolation', () => {
 		}
 	})
 
+	runIt('sandboxed: git polling says which bind is missing', async () => {
+		await git(workspaceDir, 'init', '-q', '-b', 'main')
+		await git(workspaceDir, 'commit', '-q', '--allow-empty', '-m', 'first')
+		const warn = spyOn(silentLogger, 'warn')
+		try {
+			const session = await startSession(true, [], [], [{ path: join(root, 'missing'), mode: 'ro' }])
+			await session.callPluginMethod('git-status.refresh', {})
+			const logged = JSON.stringify(warn.mock.calls)
+			expect(logged).toContain('the sandbox cannot start: bwrap: ')
+			expect(logged).toContain(join(root, 'missing'))
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
 	runIt('sandboxed: a service whose sandbox cannot start is not reported ready', async () => {
 		const service: ServiceConfig = { type: 'plain', description: 'plain', command: 'touch started; sleep 60' }
 		const session = await startSession(true, [servicePlugin.configure({ services: [service], portPool: new PortPool() })], ['plain'], [{ path: join(root, 'missing'), mode: 'ro' }])
