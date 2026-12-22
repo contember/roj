@@ -256,8 +256,9 @@ function parseWritablePaths(raw: unknown): string[] {
 	return entries
 }
 
+/** The last entry counts, as it does for the session's plugins. */
 function shellConfigOf(plugins: SessionPluginConfig[] | undefined): object | undefined {
-	const config = plugins?.find(plugin => plugin.pluginName === SHELL_PLUGIN_NAME)?.config
+	const config = plugins?.filter(plugin => plugin.pluginName === SHELL_PLUGIN_NAME).at(-1)?.config
 	return typeof config === 'object' && config !== null ? config : undefined
 }
 

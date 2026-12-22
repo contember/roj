@@ -141,6 +141,14 @@ describe('applySandboxSettings', () => {
 			expect(resolved({ plugins })).toEqual([bind, { path: '/srv/out', mode: 'rw' }])
 		})
 
+		it('follow the last of two shell plugins, the one whose configuration the session runs with', () => {
+			const plugins = [
+				shellPlugin.configure({ cwd: '/tmp', extraBinds: [bind] }),
+				shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] }),
+			]
+			expect(resolved({ plugins })).toEqual([presetBind])
+		})
+
 		it('exist only for a session with confined commands', () => {
 			expect(resolved({ sandboxed: false }, [bind])).toBeUndefined()
 			expect(resolved({ sandboxed: false, plugins: [shellPlugin.configure({ cwd: '/tmp', sandboxed: true })] }, [bind])).toEqual([bind])
