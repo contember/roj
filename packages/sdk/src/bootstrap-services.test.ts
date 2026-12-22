@@ -182,9 +182,9 @@ describe('bootstrap services executor selection', () => {
 			const platform: Platform = {
 				...native,
 				process: trap.process,
-				createServiceExecutor(logger, pool) {
+				createServiceExecutor(logger, pool, environment) {
 					pools.push(pool)
-					const executor = new ServiceExecutor(logger, pool, native)
+					const executor = new ServiceExecutor(logger, pool, { ...native, environment })
 					executors.push(executor)
 					return executor
 				},
@@ -270,8 +270,8 @@ describe('bootstrap services executor selection', () => {
 		const executors: ServiceExecutor[] = []
 		const platform: Platform = {
 			...native,
-			createServiceExecutor(logger, pool) {
-				const executor = new ServiceExecutor(logger, pool, native)
+			createServiceExecutor(logger, pool, environment) {
+				const executor = new ServiceExecutor(logger, pool, { ...native, environment })
 				executors.push(executor)
 				return executor
 			},

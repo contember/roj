@@ -1,6 +1,6 @@
 /** Command lines for bubblewrap; building one runs nothing, so any host can import this. */
 
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import type { ShellGrant } from '~/platform/shell.js'
 
 export interface BwrapCommand {
@@ -8,6 +8,8 @@ export interface BwrapCommand {
 	argv: readonly string[]
 	/** Working directory, as the command sees it. */
 	cwd: string
+	/** Directories to present empty, besides `/tmp`, `/run`, `/home` and `/root`. */
+	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
 	/** Allow network access (default: false) */
@@ -17,11 +19,35 @@ export interface BwrapCommand {
 	 * SIGTERM needs false: bwrap dies of a signal to the process group at once and would take it along.
 	 */
 	dieWithParent?: boolean
+	/** Detach from the host's terminal. It also leaves the process group, so a group signal no longer arrives. */
+	newSession?: boolean
 }
 
-/** Private PID namespace, `/proc` and `/tmp`, a read-only host, home directories out of reach except for grants. */
+export interface BwrapInvocation {
+	file: string
+	args: string[]
+	env: Record<string, string>
+}
+
+/** `/run` holds the host's control sockets; name resolution and NixOS programs are the parts a command needs. */
+const RUN_EXCEPTIONS = [
+	'/run/systemd/resolve/stub-resolv.conf',
+	'/run/systemd/resolve/resolv.conf',
+	'/run/NetworkManager/resolv.conf',
+	'/run/resolvconf/resolv.conf',
+	'/run/connman/resolv.conf',
+	'/run/current-system',
+]
+
+/** Variables that steer which program starts or what it loads: the loader's own list for privileged programs. */
+const LAUNCHER_VARIABLES =
+	/^(?:PATH|LD_.*|GLIBC_TUNABLES|GCONV_PATH|GETCONF_DIR|LOCPATH|NLSPATH|NIS_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|RESOLV_HOST_CONF|MALLOC_.*|TZDIR)$/
+
+/** Private PID namespace, `/proc`, `/run` and `/tmp`, a read-only host, home directories out of reach except for grants. */
 export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
-	const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home', '--tmpfs', '/root']
+	const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home', '--tmpfs', '/root', '--tmpfs', '/run']
+	for (const path of RUN_EXCEPTIONS) args.push('--ro-bind-try', path, path)
+	for (const path of command.hidden ?? []) args.push('--tmpfs', path)
 
 	for (const grant of command.grants ?? []) {
 		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
@@ -30,6 +56,22 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 	args.push('--unshare-all')
 	if (command.network) args.push('--share-net')
 	if (command.dieWithParent !== false) args.push('--die-with-parent')
+	if (command.newSession) args.push('--new-session')
 	args.push('--chdir', command.cwd, ...command.argv)
 	return args
+}
+
+/**
+ * How to start bwrap so that `env` reaches the command but cannot choose the bwrap that runs or what it loads.
+ * Only the steering variables go on the command line; other local users can read that, so the rest stays off it.
+ */
+export function bwrapInvocation(args: readonly string[], env: Record<string, string>): BwrapInvocation {
+	const hostPath = (process.env.PATH ?? '').split(':').filter(entry => isAbsolute(entry)).join(':')
+	const launcherEnv: Record<string, string> = { PATH: hostPath }
+	const forCommand: string[] = []
+	for (const [name, value] of Object.entries(env)) {
+		if (LAUNCHER_VARIABLES.test(name)) forCommand.push('--setenv', name, value)
+		else launcherEnv[name] = value
+	}
+	return { file: 'bwrap', args: [...forCommand, ...args], env: launcherEnv }
 }

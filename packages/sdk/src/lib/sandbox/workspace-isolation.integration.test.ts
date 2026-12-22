@@ -5,11 +5,13 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { type ChildProcess, spawn } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MockLLMProvider } from '~/core/llm/mock.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
+import { selectPluginState } from '~/core/sessions/reducer.js'
 import { gitStatusPlugin } from '~/plugins/git-status/index.js'
 import { postInjectRules } from '~/plugins/resources/post-inject.js'
 import { resourcesPlugin } from '~/plugins/resources/plugin.js'
@@ -18,7 +20,8 @@ import { PortPool } from '~/plugins/services/port-pool.js'
 import type { ServiceConfig } from '~/plugins/services/schema.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
-import { createNodeProcessRunner } from '~/testing/node-platform.js'
+import { createNodePlatform } from '~/testing/node-platform.js'
+import { prepareWorkspaceCommand, removeWorkspaceScratch } from './workspace-command.js'
 
 function sandboxUsable(): boolean {
 	try {
@@ -33,7 +36,8 @@ const runIt = it.skipIf(!usable && process.env.ROJ_REQUIRE_SANDBOX !== '1')
 
 /** How long the host process sleeps: a number no other process has on its command line. */
 const MARKER = `61.${process.pid}`
-const run = createNodeProcessRunner()
+const platform = createNodePlatform()
+const run = platform.process
 const git = (cwd: string, ...args: string[]) =>
 	run.execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd })
 
@@ -85,6 +89,27 @@ async function startSession(sandboxed: boolean, plugins: SessionPluginConfig[], 
 	return await harness.createSession('test')
 }
 
+async function inject(session: Awaited<ReturnType<typeof startSession>>) {
+	const fileBuffer = Buffer.from('x')
+	return await session.callPluginMethod('resources.inject', {
+		sessionId: String(session.sessionId), filename: 'a.txt', mimeType: 'text/plain', size: fileBuffer.length, fileBuffer,
+	})
+}
+
+const execEnvironment = (overrides?: Partial<SessionEnvironment>): SessionEnvironment => ({ sessionDir: join(root, 'session'), workspaceDir, sandboxed: true, ...overrides })
+
+/** Runs a shell line the way post-inject commands run, without a session around it. */
+async function confinedShell(script: string, options: { environment?: Partial<SessionEnvironment>; env?: Record<string, string>; writable?: string[] } = {}) {
+	const environment = execEnvironment(options.environment)
+	await mkdir(environment.sessionDir, { recursive: true })
+	const prepared = await prepareWorkspaceCommand(
+		{ file: '/bin/sh', args: ['-c', script], env: options.env, writable: options.writable, network: true },
+		environment,
+		platform.fs,
+	)
+	return (await run.execFile(prepared.file, prepared.args, { env: prepared.env, cwd: workspaceDir })).stdout
+}
+
 async function readReport(name: string): Promise<string> {
 	for (let attempt = 0; attempt < 100; attempt++) {
 		const content = await readFile(join(workspaceDir, name), 'utf-8').catch(() => '')
@@ -113,11 +138,7 @@ describe('workspace process isolation', () => {
 			await writeFile(join(workspaceDir, 'probe.sh'), probe('inject.txt'))
 			const rules = postInjectRules([{ run: ['sh', 'probe.sh'], continueOnError: false }])
 			const session = await startSession(sandboxed, [resourcesPlugin.configure({ postInject: rules })])
-			const fileBuffer = Buffer.from('x')
-			const result = await session.callPluginMethod('resources.inject', {
-				sessionId: String(session.sessionId), filename: 'a.txt', mimeType: 'text/plain', size: fileBuffer.length, fileBuffer,
-			})
-			expect(result.ok).toBe(true)
+			expect((await inject(session)).ok).toBe(true)
 			expect(await readReport('inject.txt')).toBe(expected)
 		})
 
@@ -166,17 +187,135 @@ describe('workspace process isolation', () => {
 
 	runIt('sandboxed: a post-inject command writes to a target outside the workspace, and the next one finds its cache', async () => {
 		const targetDir = join(root, 'target')
-		const script = 'cat ~/.cache-file /tmp/cache-file > seen.txt 2>/dev/null; echo a > ~/.cache-file; echo b > /tmp/cache-file; echo ok > written.txt'
+		const script = 'cat ~/.cache/f ~/.npm/f > seen.txt 2>/dev/null; echo a > ~/.cache/f; echo b > ~/.npm/f; echo c > ~/.gitconfig; echo ok > written.txt'
 		const rules = postInjectRules([{ run: ['sh', '-c', script], continueOnError: false }])
 		const session = await startSession(true, [resourcesPlugin.configure({ postInject: rules, targetDir })])
 		for (const seen of ['', 'a\nb\n']) {
-			const fileBuffer = Buffer.from('x')
-			const result = await session.callPluginMethod('resources.inject', {
-				sessionId: String(session.sessionId), filename: 'a.txt', mimeType: 'text/plain', size: fileBuffer.length, fileBuffer,
-			})
-			expect(result.ok).toBe(true)
+			expect((await inject(session)).ok).toBe(true)
 			expect(await readFile(join(targetDir, 'seen.txt'), 'utf-8')).toBe(seen)
 		}
 		expect(await readFile(join(targetDir, 'written.txt'), 'utf-8')).toBe('ok\n')
+	})
+
+	describe('sandboxed: what the command controls cannot widen its sandbox', () => {
+		/** A stand-in for bwrap that the workspace brings along. */
+		const plantLauncher = async () => {
+			const bin = join(workspaceDir, 'bin')
+			await mkdir(bin)
+			await writeFile(join(bin, 'bwrap'), `#!/bin/sh\ntouch '${join(home, 'planted-ran')}'\n`)
+			await chmod(join(bin, 'bwrap'), 0o755)
+			return `${bin}:${process.env.PATH}`
+		}
+
+		runIt("a service's PATH reaches the service, not the launcher", async () => {
+			const PATH = await plantLauncher()
+			const service: ServiceConfig = { type: 'path', description: 'path', command: 'echo "$PATH" > path.txt; echo READY; sleep 60', env: { PATH }, readyPattern: 'READY' }
+			const session = await startSession(true, [servicePlugin.configure({ services: [service], portPool: new PortPool() })], ['path'])
+			expect((await session.callPluginMethod('services.start', { serviceType: 'path', waitForReady: true })).ok).toBe(true)
+			expect(await readFile(join(workspaceDir, 'path.txt'), 'utf-8')).toBe(`${PATH}\n`)
+			expect(await platform.fs.exists(join(home, 'planted-ran'))).toBe(false)
+		})
+
+		runIt("a post-inject rule's PATH reaches the command, not the launcher", async () => {
+			const PATH = await plantLauncher()
+			const rules = postInjectRules([{ run: ['/bin/sh', '-c', 'echo "$PATH" > path.txt'], env: { PATH }, continueOnError: false }])
+			const session = await startSession(true, [resourcesPlugin.configure({ postInject: rules })])
+			expect((await inject(session)).ok).toBe(true)
+			expect(await readFile(join(workspaceDir, 'path.txt'), 'utf-8')).toBe(`${PATH}\n`)
+			expect(await platform.fs.exists(join(home, 'planted-ran'))).toBe(false)
+		})
+
+		it('loader variables go to the command only', async () => {
+			const env = { LD_PRELOAD: '/w/x.so', GLIBC_TUNABLES: 'x', NAME: 'value' }
+			const prepared = await prepareWorkspaceCommand({ file: 'true', args: [], env, network: false }, execEnvironment(), platform.fs)
+			expect(prepared.env).toMatchObject({ NAME: 'value' })
+			expect(Object.keys(prepared.env)).not.toContain('LD_PRELOAD')
+			expect(Object.keys(prepared.env)).not.toContain('GLIBC_TUNABLES')
+			expect(prepared.args.join(' ')).toContain('--setenv LD_PRELOAD /w/x.so')
+			expect(prepared.args).not.toContain('value')
+		})
+
+		it('keeps nothing for a command without network', async () => {
+			await prepareWorkspaceCommand({ file: 'true', args: [], network: false }, execEnvironment(), platform.fs)
+			expect(await platform.fs.exists(join(home, '.roj-workspace'))).toBe(false)
+		})
+
+		it('hides the host home wherever it is', async () => {
+			process.env.HOME = join(root, 'elsewhere')
+			const prepared = await prepareWorkspaceCommand({ file: 'true', args: [], network: false }, execEnvironment(), platform.fs)
+			expect(prepared.args.join(' ')).toContain(`--tmpfs ${join(root, 'elsewhere')}`)
+		})
+
+		runIt('a link in place of a target directory inside the workspace leads nowhere', async () => {
+			await symlink('..', join(workspaceDir, 'design'))
+			const target = join(workspaceDir, 'design')
+			expect(await confinedShell(`cat '${target}/host.log' 2>/dev/null || echo none`, { writable: [target] })).toBe('none\n')
+		})
+
+		runIt('a link in place of a workspace nested in the session directory leads nowhere', async () => {
+			const sessionDir = join(root, 'session')
+			await mkdir(sessionDir)
+			await symlink(home, join(sessionDir, 'workspace'))
+			const environment = { workspaceDir: join(sessionDir, 'workspace') }
+			await expect(confinedShell('cat host.log', { environment })).rejects.toThrow()
+		})
+
+		it('a link that redirects a nested bind refuses the command', async () => {
+			await symlink(home, join(workspaceDir, 'vendor'))
+			const extraBinds: ExtraBind[] = [{ path: join(workspaceDir, 'vendor'), mode: 'ro' }]
+			await expect(confinedShell('true', { environment: { extraBinds } })).rejects.toThrow('a link inside a writable directory redirects it')
+		})
+
+		runIt('a link left in the home does not redirect the next mounts', async () => {
+			await confinedShell(`ln -s '${root}' ~/.cache/link; ln -s '${root}' ~/linked`)
+			expect(await confinedShell('ls -A ~ | tr "\\n" " "')).not.toContain('linked')
+		})
+	})
+
+	runIt('sandboxed: a read-only bind around the workspace leaves the workspace writable', async () => {
+		expect(await confinedShell(`echo x > '${workspaceDir}/new' && echo written; echo x > '${home}/other' || echo refused`, {
+			environment: { extraBinds: [{ path: home, mode: 'ro' }] },
+		})).toBe('written\nrefused\n')
+	})
+
+	runIt('sandboxed: a read-only bind inside the workspace stays read-only', async () => {
+		await mkdir(join(workspaceDir, 'locked'))
+		expect(await confinedShell('echo x > locked/new || echo refused; echo x > new && echo written', {
+			environment: { extraBinds: [{ path: join(workspaceDir, 'locked'), mode: 'ro' }] },
+		})).toBe('refused\nwritten\n')
+	})
+
+	runIt('sandboxed: sessions do not share caches, and a removed session leaves none', async () => {
+		const first = { sessionDir: join(root, 'first') }
+		await confinedShell('echo x > ~/.cache/mine', { environment: first })
+		expect(await confinedShell('cat ~/.cache/mine', { environment: first })).toBe('x\n')
+		expect(await confinedShell('ls ~/.cache', { environment: { sessionDir: join(root, 'second') } })).toBe('')
+		await removeWorkspaceScratch(execEnvironment(first), platform.fs)
+		expect(await confinedShell('ls ~/.cache', { environment: first })).toBe('')
+	})
+
+	runIt("sandboxed: the host's control sockets are out of reach, name resolution is not", async () => {
+		const visible = (await confinedShell('find /run -type s 2>/dev/null; cat /etc/resolv.conf > /dev/null && echo resolv')).trim()
+		expect(visible).toBe('resolv')
+	})
+
+	runIt('sandboxed: works without a home', async () => {
+		for (const value of [undefined, '/']) {
+			if (value === undefined) delete process.env.HOME
+			else process.env.HOME = value
+			expect(await confinedShell('echo x > /tmp/f && echo written')).toBe('written\n')
+		}
+	})
+
+	runIt('sandboxed: a crash is reported although a helper is still running', async () => {
+		const service: ServiceConfig = { type: 'crash', description: 'crash', command: 'echo READY; sleep 60 >/dev/null 2>&1 & sleep 0.3; exit 3', readyPattern: 'READY' }
+		const session = await startSession(true, [servicePlugin.configure({ services: [service], portPool: new PortPool() })], ['crash'])
+		await session.callPluginMethod('services.start', { serviceType: 'crash' })
+		let status: unknown
+		for (let attempt = 0; attempt < 40 && status !== 'failed'; attempt++) {
+			await Bun.sleep(50)
+			status = selectPluginState<Map<string, { status: string }>>(session.state, 'services')?.get('crash')?.status
+		}
+		expect(status).toBe('failed')
 	})
 })

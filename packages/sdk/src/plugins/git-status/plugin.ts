@@ -308,9 +308,9 @@ function workspaceGitRunner(ctx: GitStatusCallContext): GitRunner {
 	}
 }
 
-/** A host configures its own git through `GIT_*` variables, e.g. to switch off hooks; a confined one starts clean. */
+/** Where a host's own git looks for configuration, e.g. to switch off hooks; a confined one starts clean. */
 function hostGitEnv(): Record<string, string> {
-	return inheritHostEnv(Object.keys(process.env).filter(name => name.startsWith('GIT_')))
+	return inheritHostEnv(['XDG_CONFIG_HOME', ...Object.keys(process.env).filter(name => name.startsWith('GIT_'))])
 }
 
 async function isMissingRef(git: GitRunner, ref: string): Promise<boolean> {

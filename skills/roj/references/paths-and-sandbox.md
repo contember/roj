@@ -54,6 +54,7 @@ Bwrap binds:
 /                  ← / (--ro-bind)
 /dev, /proc        ← from host
 /tmp, /home, /root ← tmpfs (host home is masked)
+/run               ← tmpfs, except DNS configuration (host control sockets are masked)
 real sessionDir    → /home/user/session   (rw)
 real workspaceDir  → /home/user/workspace (rw)
 extraBinds[]       → as configured
@@ -66,10 +67,12 @@ extraBinds[]       → as configured
 In a sandboxed session these run in bwrap too, whatever `sandbox.enabled` of the shell plugin says. Differences from the shell tool:
 
 - Paths keep their **real host names** (service `cwd`, `targetDir`, worktree pointers); there is no `/home/user/workspace` alias.
-- Writable: `sessionDir`, `workspaceDir`, `/tmp`, the home directory and, for post-inject commands, `targetDir`. `/tmp` and home are not the host's: they are kept in `~/.roj-workspace/` on the host and shared by all sessions, so package caches survive a restart. Everything else is read-only.
-- The host's home and its processes are out of reach. A toolchain, config file or socket under `/home`, `/root` or `/tmp` needs a bind.
-- They get the preset's `extraBinds`; by default those are the shell plugin's, else the top-level ones. Set `extraBinds` on the preset to give them a different list. A bind whose source is missing keeps the command from starting.
-- Services and post-inject commands have network, git polling has none.
+- Writable: `sessionDir`, `workspaceDir`, `/tmp`, the home directory and, for post-inject commands, `targetDir`. Everything else is read-only.
+- `/tmp` and home are not the host's. Home starts empty for every command, except `~/.cache`, `~/.bun` and `~/.npm`: those and `/tmp` last as long as the session, in `~/.roj-workspace/<session>` on the host, and are deleted when the session is closed. One of them that would contain a session, workspace or bind path is not kept, and git polling keeps nothing.
+- The host's home, processes and `/run` are out of reach. A toolchain, config file or socket under `/home`, `/root`, `/tmp` or `/run` needs a bind; so does the main repository of a git worktree, or git status reports nothing.
+- They get the preset's `extraBinds`; by default those are the shell plugin's, else the top-level ones. Set `extraBinds` on the preset to give them a different list. A bind whose source is missing keeps the command from starting, and so does a link inside a writable directory that redirects a nested bind.
+- Services and post-inject commands have network, git polling has none. With network they reach everything that listens on the host's loopback.
+- A service ends with its main command: helpers it left in the background are killed.
 - From the host's environment they inherit only the basics listed for services in `presets.md`.
 
 ## Uploads layout

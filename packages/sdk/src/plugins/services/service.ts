@@ -161,8 +161,8 @@ const DEFAULT_RESTART_HEALTHY_AFTER_MS = 60_000
 export interface ServiceExecutorDeps {
 	fs: FileSystem
 	process: ProcessRunner
-	/** The owning session's; its services run confined when it is sandboxed. Absent means unconfined. */
-	environment?: SessionEnvironment
+	/** The owning session's; its services run confined when it is sandboxed. */
+	environment: SessionEnvironment
 	/** Durable pid record, swept at agent boot. Optional so embedders without a data dir still work. */
 	pidRegistry?: Pick<ServicePidRegistry, 'record' | 'forget'>
 	/** Test seam for process-group failure handling. */
@@ -221,7 +221,7 @@ export class ServiceExecutor {
 	private readonly portPool: PortPool
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
-	private readonly environment?: SessionEnvironment
+	private readonly environment: SessionEnvironment
 	private readonly pidRegistry?: Pick<ServicePidRegistry, 'record' | 'forget'>
 	private readonly killProcess: typeof process.kill
 	private readonly hookTimeoutMs: number
@@ -520,7 +520,7 @@ export class ServiceExecutor {
 				: envResolver
 			prepared = await prepareWorkspaceCommand(
 				{ file: shell, args: [shellFlag, command], cwd, env: { ...serviceEnv, PORT: String(port) }, network: true, longRunning: true },
-				this.environment && { ...this.environment, workspaceDir },
+				{ ...this.environment, workspaceDir },
 				this.fs,
 			)
 		} catch (error) {
@@ -661,6 +661,16 @@ export class ServiceExecutor {
 		child.stdout?.on('data', onStdout)
 		child.stderr?.on('data', onStderr)
 		child.on('close', bufferClose)
+		if (prepared.confined) {
+			// The sandbox outlives its main command while a helper runs, and keeps the output open, so `close` would
+			// never report the crash. During a stop the group is still shutting down gracefully.
+			child.on('exit', () => {
+				const current = this.services.get(config.type)
+				if (current?.process === child && current.status === 'stopping') return
+				const killed = this.killProcessGroup(pid)
+				if (!killed.ok) this.logger.error('Could not end the sandbox of an exited service', killed.error, { serviceType: config.type, pid })
+			})
+		}
 
 		// Capture start time immediately so a later PID-reuse check can distinguish
 		// "our process" from "an unrelated process that grabbed this PID after ours died"

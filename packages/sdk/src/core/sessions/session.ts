@@ -40,6 +40,7 @@ import { SessionFileStore } from '../file-store/file-store.js'
 import type { SessionContext } from '../sessions/context.js'
 import { RuntimeFileStore } from '../sessions/context.js'
 import type { SessionEnvironment } from '../sessions/session-environment.js'
+import { removeWorkspaceScratch } from '~/lib/sandbox/workspace-command.js'
 import type { ToolExecutor } from '../tools/executor.js'
 import { SessionStore } from './session-store.js'
 import { type RuntimeLeaseRelease, type SessionRuntimeActivity, SessionRuntimeActivityController, SessionRuntimeUnavailableError } from './runtime-activity.js'
@@ -1003,7 +1004,16 @@ export class Session {
 			this.runtimeActivity.markDisposed()
 		}
 
+		if (reason === 'closed') await this.removeScratch()
 		this.logger.info('Session runtime disposed', { sessionId: this.id, reason })
+	}
+
+	private async removeScratch(): Promise<void> {
+		try {
+			await removeWorkspaceScratch(this.environment, this.platform.fs)
+		} catch (error) {
+			this.logger.warn('Could not remove the caches of a closed session', { sessionId: this.id, error })
+		}
 	}
 
 	/** Await every in-flight turn, bounded — a wedged one must not hold disposal open. */

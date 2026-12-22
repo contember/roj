@@ -6,7 +6,7 @@
  */
 
 import type { ChildProcess } from 'node:child_process'
-import { buildBwrapCommandArgs } from '../lib/sandbox/bwrap.js'
+import { buildBwrapCommandArgs, bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { inheritHostEnv } from '../lib/utils/host-env.js'
 import type { ProcessRunner, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
 import { createBunProcessRunner } from './process.js'
@@ -137,9 +137,10 @@ function runCommand(
 				grants: options.grants,
 				network: options.network,
 			})
-			child = processRunner.spawn('bwrap', bwrapArgs, {
+			const bwrap = bwrapInvocation(bwrapArgs, env)
+			child = processRunner.spawn(bwrap.file, bwrap.args, {
 				cwd: hostStartDir(options),
-				env,
+				env: bwrap.env,
 				detached: true,
 			})
 		} else {
