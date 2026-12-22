@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { ChildProcess } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { ExecFileResult, ProcessRunner, ShellRunOptions } from '../platform/index.js'
+import { bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { buildBwrapArgs, buildLimitPrefix, createBunShellRunner, splitLimitNotices } from './shell.js'
 
 // ============================================================================
@@ -249,10 +251,26 @@ describe('createBunShellRunner', () => {
 			env: { PATH: '/workspace/bin', LD_PRELOAD: '/workspace/lib.so', API_MODE: 'test' },
 		}))
 
-		expect(spawned?.env).toMatchObject({ PATH: process.env.PATH, API_MODE: 'test' })
+		expect(spawned?.env?.PATH?.split(':')).toEqual((process.env.PATH ?? '').split(':').filter((entry) => isAbsolute(entry)))
+		expect(spawned?.env).toMatchObject({ API_MODE: 'test' })
 		expect(spawned?.env).not.toHaveProperty('LD_PRELOAD')
 		expect(spawned?.args.slice(0, 6)).toEqual(['--setenv', 'PATH', '/workspace/bin', '--setenv', 'LD_PRELOAD', '/workspace/lib.so'])
 		expect(spawned?.args).not.toContain('API_MODE')
+	})
+
+	it('looks for bwrap in the system directories when the host has no usable PATH', () => {
+		const original = process.env.PATH
+		try {
+			for (const unusable of [undefined, 'bin:.']) {
+				if (unusable === undefined) delete process.env.PATH
+				else process.env.PATH = unusable
+				const entries = bwrapInvocation({ argv: ['true'], cwd: '/' }, {}).env.PATH.split(':')
+				expect(entries).toContain('/usr/bin')
+				expect(entries.every((entry) => isAbsolute(entry))).toBe(true)
+			}
+		} finally {
+			process.env.PATH = original
+		}
 	})
 
 	it('applies the caps the run options carry, and prefixes nothing when they are all off', async () => {

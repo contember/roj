@@ -18,7 +18,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
-import { EVENTS_DIR } from '~/core/events/session-record.js'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { containmentOf, isUnder } from '~/core/file-store/containment.js'
 import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
 import { confineFs, type FileSystem, type WalkEntry } from '~/platform/fs.js'
@@ -58,7 +58,7 @@ export class SessionFileStore implements FileStore {
 		/** Set by `scoped()` so a sub-store cannot escape the roots it was carved out of. */
 		private readonly containmentRoots?: readonly string[],
 		/** The host's record of the session, which no store may touch. */
-		private readonly reserved: readonly string[] = [join(resolve(sessionDir), EVENTS_DIR)],
+		private readonly reserved: readonly string[] = [EVENTS_DIR, SESSION_LOG_FILE].map((name) => join(resolve(sessionDir), name)),
 	) {
 		this.confined = confineFs(fs, this.allowedRoots(), { reserved })
 	}

@@ -1,12 +1,13 @@
 import { join } from 'node:path'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { IMAGE_CACHE_DIR } from '~/core/image/resize-cache.js'
 import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import type { ForkSnapshotOptions, SnapshotRefs, Snapshotter } from './snapshotter.js'
 
-// The resize cache is rebuilt on demand, so a snapshot need not keep a copy of every image in it.
-const JJ_IGNORE_CONTENT = `.roj/\n.events/\n${IMAGE_CACHE_DIR}/\n`
+// The host's record of the session is not the agent's to read or restore; the resize cache is rebuilt on demand.
+const NOT_SNAPSHOTTED = ['.roj/', `${EVENTS_DIR}/`, SESSION_LOG_FILE, `${IMAGE_CACHE_DIR}/`]
 
 /**
  * Run a command and return stdout as string.
@@ -67,10 +68,10 @@ export class JjSnapshotter implements Snapshotter {
 
 	async init(): Promise<void> {
 		const fs = this.confinedFs()
-		// Session dir: always init + create .jjignore
+		// Session dir: always init + exclude what is not the agent's
 		await fs.mkdir(this.sessionDir, { recursive: true })
 		await runCommand(this.process, 'jj', ['git', 'init'], this.sessionDir)
-		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
+		await this.excludeHostFiles(fs)
 		this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
 
 		// Workspace dir: only init if .jj/ doesn't exist yet
@@ -87,10 +88,10 @@ export class JjSnapshotter implements Snapshotter {
 
 	async initFromFork(options: ForkSnapshotOptions): Promise<void> {
 		const fs = this.confinedFs(options)
-		// Session dir: copy .jj/ from source, write .jjignore, restore working copy
+		// Session dir: copy .jj/ from source, exclude what is not the agent's, restore working copy
 		await fs.mkdir(this.sessionDir, { recursive: true })
 		await fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
-		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
+		await this.excludeHostFiles(fs)
 
 		if (options.sessionRef) {
 			await runCommand(this.process, 'jj', ['edit', options.sessionRef], this.sessionDir)
@@ -111,6 +112,17 @@ export class JjSnapshotter implements Snapshotter {
 				this.logger.debug('JJ fork: workspace dir copied (no ref to restore)', { dir: this.workspaceDir })
 			}
 		}
+	}
+
+	/** jj reads the exclusions of the git repository behind it, and has no ignore file of its own. */
+	private async excludeHostFiles(fs: FileSystem): Promise<void> {
+		// Without the flag this command would take a snapshot itself, before the exclusions exist.
+		const gitDir = await runCommand(this.process, 'jj', ['git', 'root', '--ignore-working-copy'], this.sessionDir)
+		if (!gitDir) return
+		await fs.mkdir(join(gitDir, 'info'), { recursive: true })
+		await fs.writeFile(join(gitDir, 'info', 'exclude'), NOT_SNAPSHOTTED.map((path) => `/${path}\n`).join(''))
+		// Repositories from before keep tracking what they already hold.
+		for (const path of [EVENTS_DIR, SESSION_LOG_FILE]) await runCommand(this.process, 'jj', ['file', 'untrack', `root:${path}`], this.sessionDir)
 	}
 
 	async snapshot(): Promise<SnapshotRefs> {

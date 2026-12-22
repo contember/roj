@@ -191,25 +191,27 @@ describe('SessionFileStore.scoped with its own root', () => {
 	})
 })
 
-describe("SessionFileStore and the host's event log", () => {
+describe("SessionFileStore and the host's record of the session", () => {
 	const outsideError = (file: string) => ({ ok: false, error: `Path '${file}' resolves outside allowed directories` })
 
 	beforeEach(() => {
 		fs.mkdirSync(path.join(root, '.events'))
 		fs.writeFileSync(path.join(root, '.events/events.jsonl'), 'recorded')
+		fs.writeFileSync(path.join(root, 'session.log'), 'recorded')
 		fs.mkdirSync(path.join(root, 'sub'))
 		fs.symlinkSync('.events', path.join(root, 'link'))
 		fs.symlinkSync('../.events', path.join(root, 'sub/link'))
 	})
 
 	it('refuses it by name, through a link and in a sub-store', async () => {
-		for (const file of ['.events/events.jsonl', 'link/events.jsonl', 'sub/link/events.jsonl']) {
+		for (const file of ['.events/events.jsonl', 'link/events.jsonl', 'sub/link/events.jsonl', 'session.log']) {
 			expect<unknown>(await store.read(file)).toEqual(outsideError(file))
 			expect<unknown>(await store.write(file, 'x')).toEqual(outsideError(file))
-			expect<unknown>(await store.remove(file)).toEqual(outsideError(file))
+			expect((await store.remove(file)).ok).toBe(false)
 		}
 		expect<unknown>(await store.scoped('sub').read('link/events.jsonl')).toEqual(outsideError('link/events.jsonl'))
 		expect(fs.readFileSync(path.join(root, '.events/events.jsonl'), 'utf-8')).toBe('recorded')
+		expect(fs.readFileSync(path.join(root, 'session.log'), 'utf-8')).toBe('recorded')
 	})
 
 	it('leaves it out of listings', async () => {

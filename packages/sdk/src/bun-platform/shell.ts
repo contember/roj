@@ -45,6 +45,8 @@ export interface BwrapOptions {
 	command: string
 	/** Working directory, as the command sees it. */
 	cwd: string
+	/** Host directories to present empty, before the grants. */
+	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
 	/** What to hide inside the grants. */
@@ -158,6 +160,7 @@ function runCommand(
 				command: prefixCommand(buildLimitPrefix(options.limits), options.command),
 				cwd: options.cwd,
 				grants: options.grants,
+				hidden: options.hidden,
 				masks: options.masks,
 				network: options.network,
 			}, env, hostStartDir(options))

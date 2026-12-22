@@ -9,12 +9,13 @@
   - `FileSystem.writeFile` and `mkdir` take an optional `mode`, and `FileStore.write` too. A custom file system may ignore it.
   - ZIP, PDF and document tools work on a copy in the platform's `tmpDir`; only their results are written to the session. `ZipPreprocessor`, `PdfPreprocessor` and `MarkitdownPreprocessor` take a new required `tmpDir`, and `createPreprocessors` gets it in its argument. `tmpDir` needs room for an upload or resource and its unpacked content.
 - Sandboxed shell commands run with less of the host in reach:
-  - No capabilities, also when the host runs as root. Such a command can no longer change file owners or read files of other users.
+  - They start without capabilities, also when the host runs as root. Such a command can no longer change file owners or read files of other users.
   - `/run` is empty except for the files name resolution needs (and NixOS programs), so sockets there, such as Docker's, are gone. A preset that needs one binds it through `extraBinds`.
-  - The session's `.events` directory and `session.log` look empty and cannot be changed. The file tools and `ctx.files` refuse `.events` too, and listings leave it out.
+  - The session's `.events` directory and `session.log` look empty and cannot be changed. The file tools and `ctx.files` refuse both, and listings leave them out. The directory that holds the sessions looks empty under its host path. A writable bind must not contain it.
   - `PATH`, `LD_*` and similar variables from the shell config's `env` apply to the command only; `bwrap` itself is found through the host's `PATH`.
-  - A custom `ShellRunner` with `paths` confinement gets the new `masks` option and should apply it after the grants. `ConfineOptions` has a new `reserved` list.
-- The worker connection no longer logs credentials.
+  - A custom `ShellRunner` with `paths` confinement gets two new options: `hidden`, directories to present empty before the grants, and `masks`, to apply after them. `ConfineOptions` has a new `reserved` list.
+- The jj snapshotter leaves the session's `.events` and `session.log` out of its snapshots.
+- Do not log credentials.
 - A service starts with an explicit environment: a short list of basics from the host (`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`), what its config declares in `env`, and its `PORT`. A service that read any other host variable has to declare it: `env: { NAME: process.env.NAME! }`.
 - `JsImageResizer` and `JsImageResizerOptions` are exported from the new subpath `@roj-ai/sdk/image-resizer`; the export from `@roj-ai/sdk/platform` stays, deprecated, and still carries the codecs. A bundle that imports only the root entry (e.g. `ModelId`, `sessionOverridesPatchSchema`) no longer carries the PNG and JPEG codecs (`pako`, `fast-png`, `jpeg-js`): about 70 KB minified, 25 KB gzip.
 - `createBunPlatform()` now provides the image resizer: the vips binaries, with the JS resizer where they are missing. It is bound to the platform's `fs` and `process`: a host that replaces them rebuilds `imageResizer` too. `createNodePlatform()` from `@roj-ai/sdk/testing` gets the same chain.

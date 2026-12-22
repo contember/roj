@@ -51,6 +51,8 @@ export interface ShellRunOptions {
 	 * narrow an earlier one.
 	 */
 	grants?: readonly ShellGrant[]
+	/** Host directories to present empty, before the grants: the other sessions, and this one under the host's path. */
+	hidden?: readonly string[]
 	/**
 	 * What to hide inside the grants: the host's own record of the session. Applied after all of them.
 	 * A host that keeps the record outside the command's filesystem may ignore it.

@@ -8,6 +8,8 @@ export interface BwrapCommand {
 	argv: readonly string[]
 	/** Working directory, as the command sees it. */
 	cwd: string
+	/** Host directories to present empty, besides {@link EMPTIED_DIRECTORIES}. */
+	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
 	/** What to hide inside the grants. */
@@ -36,18 +38,23 @@ const RUN_EXCEPTIONS: readonly string[] = [
 	'/run/NetworkManager/resolv.conf',
 	'/run/resolvconf/resolv.conf',
 	'/run/connman/resolv.conf',
+	'/run/netconfig/resolv.conf',
 	'/run/current-system',
 ]
+
+/** Where to find bwrap when the host has no usable `PATH`; an empty one would mean the working directory. */
+const SYSTEM_PATH = '/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin'
 
 /** Variables that steer which program starts or what it loads: the loader's own list for privileged programs. */
 const LAUNCHER_VARIABLES =
 	/^(?:PATH|LD_.*|GLIBC_TUNABLES|GCONV_PATH|GETCONF_DIR|LOCPATH|NLSPATH|NIS_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|RESOLV_HOST_CONF|MALLOC_.*|TZDIR)$/
 
-/** Private namespaces, a read-only host and no capabilities, also when the host itself runs as root. */
+/** Private namespaces, a read-only host and no capabilities to start with, also when the host itself runs as root. */
 export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 	const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
 	for (const path of EMPTIED_DIRECTORIES) args.push('--tmpfs', path)
 	for (const path of RUN_EXCEPTIONS) args.push('--ro-bind-try', path, path)
+	for (const path of command.hidden ?? []) args.push('--tmpfs', path)
 
 	for (const grant of command.grants ?? []) {
 		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
@@ -73,7 +80,7 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
  */
 export function bwrapInvocation(command: BwrapCommand, env: Record<string, string>): BwrapInvocation {
 	const hostPath = (process.env.PATH ?? '').split(':').filter(entry => isAbsolute(entry)).join(':')
-	const launcherEnv: Record<string, string> = { PATH: hostPath }
+	const launcherEnv: Record<string, string> = { PATH: hostPath || SYSTEM_PATH }
 	const forCommand: string[] = []
 	for (const [name, value] of Object.entries(env)) {
 		if (LAUNCHER_VARIABLES.test(name)) forCommand.push('--setenv', name, value)
