@@ -183,11 +183,34 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		await snapshotter.init()
 		await writeFile(join(sessionDir, 'session.log'), '')
 		await run('git', 'init', '-q')
-		await run('git', 'add', '-A')
+		await run('git', 'add', '-f', 'session.log')
 		await run('git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x')
 		await writeFile(join(sessionDir, 'session.log'), 'logged')
 		const { sessionRef } = await snapshotter.snapshot()
 		expect(await run('jj', 'file', 'list', '--ignore-working-copy', '-r', sessionRef ?? '')).not.toContain('session.log')
+	})
+
+	test.skipIf(Bun.which('jj') === null)('git commands of the agent keep the snapshots, also in a repository that was there first', async () => {
+		const { process } = createBunPlatform()
+		const run = async (command: string, ...args: string[]) => (await process.execFile(command, args, { cwd: sessionDir })).stdout
+		const git = (...args: string[]) => run('git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.excludesFile=/dev/null', ...args)
+		await git('init', '-q')
+		await writeFile(join(sessionDir, 'notes.txt'), 'first')
+		await git('add', '-A')
+		await git('commit', '-qm', 'x')
+
+		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process })
+		await snapshotter.init()
+		const { sessionRef: first } = await snapshotter.snapshot()
+		await writeFile(join(sessionDir, 'notes.txt'), 'second')
+		await git('add', '-A')
+		expect(await git('ls-files')).toBe('notes.txt\n')
+		await git('stash', '-u')
+		await git('clean', '-fdq')
+		await snapshotter.init()
+		const { sessionRef: second } = await snapshotter.snapshot()
+		expect(second).toMatch(/^[0-9a-f]+$/)
+		expect(await run('jj', 'file', 'show', '--ignore-working-copy', '-r', first ?? '', 'notes.txt')).toBe('first')
 	})
 
 	test("every jj command in the session directory carries the exclusion of the host's record", async () => {
@@ -197,14 +220,19 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 			...process,
 			spawn: (_command, args, options) => {
 				commands.push(args.join(' '))
-				return process.spawn('true', [], options)
+				return args.includes('init') ? process.spawn('mkdir', ['.jj'], options) : process.spawn('true', [], options)
 			},
 		}
 		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process: recorded })
 		await snapshotter.init()
 		await snapshotter.snapshot()
 		expect(commands).toHaveLength(3)
-		for (const command of commands) expect(command).toStartWith('--config snapshot.auto-track=~(root:".events" | root:"session.log" | ')
+		for (const command of commands) {
+			expect(command).toStartWith('--config snapshot.auto-track=~(root:".events" | root:"session.log" | ')
+			expect(command).toContain(' --config git.colocate=false ')
+		}
+		expect(await readFile(join(sessionDir, '.jj/.gitignore'), 'utf-8')).toBe('/*\n')
+		expect(await fs.exists(join(sessionDir, '.jj-init'))).toBe(false)
 	})
 
 	test('an uploaded archive is extracted outside the session, and stored without following a link', async () => {

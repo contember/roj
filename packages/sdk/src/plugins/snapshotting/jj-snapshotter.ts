@@ -78,9 +78,8 @@ export class JjSnapshotter implements Snapshotter {
 		const fs = this.confinedFs()
 		// Session dir: always init
 		await fs.mkdir(this.sessionDir, { recursive: true })
-		await this.runInSession(['git', 'init'])
+		if (!(await fs.exists(join(this.sessionDir, '.jj')))) await this.createSessionRepo(fs)
 		await this.untrackHostRecord()
-		this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
 
 		// Workspace dir: only init if .jj/ doesn't exist yet
 		if (this.workspaceDir) {
@@ -123,8 +122,29 @@ export class JjSnapshotter implements Snapshotter {
 		}
 	}
 
-	private runInSession(args: string[]): Promise<string | undefined> {
-		return runCommand(this.process, 'jj', [...SESSION_CONFIG, ...args], this.sessionDir)
+	/** Created in a directory of its own, because jj refuses to start a separate repository beside the agent's `.git`. */
+	private async createSessionRepo(fs: FileSystem): Promise<void> {
+		const staging = join(this.sessionDir, '.jj-init')
+		await fs.rm(staging, { recursive: true, force: true })
+		try {
+			await fs.mkdir(staging)
+			if ((await this.runInSession(['git', 'init'], staging)) === undefined) {
+				this.logger.warn('JJ repo could not be created for session dir', { dir: this.sessionDir })
+				return
+			}
+			// jj writes this only for a shared repository. Without it, git commands of the agent would commit, stash or clean `.jj`.
+			await fs.writeFile(join(staging, '.jj', '.gitignore'), '/*\n')
+			// At once where the platform can: a partial copy would pass for a repository at the next start.
+			if (fs.rename) await fs.rename(join(staging, '.jj'), join(this.sessionDir, '.jj'))
+			else await fs.cp(join(staging, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
+			this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
+		} finally {
+			await fs.rm(staging, { recursive: true, force: true })
+		}
+	}
+
+	private runInSession(args: string[], cwd = this.sessionDir): Promise<string | undefined> {
+		return runCommand(this.process, 'jj', [...SESSION_CONFIG, ...args], cwd)
 	}
 
 	/** The configuration decides about new files only: jj goes on tracking what a repository already holds. */
