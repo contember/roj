@@ -65,7 +65,9 @@ export class ClientAdapter implements IAgentTransport {
 	}
 
 	async start(): Promise<void> {
-		this.logger?.info('Connecting to DO', { url: this.config.url })
+		// The query carries credentials.
+		const { origin, pathname } = new URL(this.config.url)
+		this.logger?.info('Connecting to DO', { url: `${origin}${pathname}` })
 		await this.connection.connect()
 		this.logger?.info('Connected to DO')
 		this.startHeartbeat()
