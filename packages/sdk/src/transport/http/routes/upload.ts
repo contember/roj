@@ -12,6 +12,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import z from 'zod/v4'
 import type { DomainError } from '~/core/errors.js'
 import { parseSessionId } from '~/core/sessions/schema.js'
+import { confineFs } from '~/platform/fs.js'
 import { preventTraversal } from '~/plugins/filesystem/listing.js'
 import { type AppContext, type AppEnv, getServices } from '../context.js'
 import { readBodyWithLimit, safeFetch } from '../fetch-guard.js'
@@ -525,21 +526,24 @@ export function createUploadRoutes(): Hono<AppEnv> {
 		if (!isBasename(filename)) return invalidPathSegment(c, 'Invalid filename')
 
 		// `realPath` returns a Result where `scoped()` throws, so hostile input can never 500 here.
+		const sessionDirResult = dataFileStore.realPath(`sessions/${sessionId}`)
 		const uploadDirResult = dataFileStore.realPath(`sessions/${sessionId}/uploads/${uploadId}`)
-		if (!uploadDirResult.ok) return invalidPathSegment(c, 'Invalid upload id')
+		if (!sessionDirResult.ok || !uploadDirResult.ok) return invalidPathSegment(c, 'Invalid upload id')
+		const sessionDir = sessionDirResult.value
 		const uploadDir = uploadDirResult.value
 
 		const requestedPath = preventTraversal(uploadDir, filename)
 		if (!requestedPath) return forbiddenPath(c, 'Path traversal not allowed')
 
-		// The agent can write into the session directory, so an upload entry may be a symlink out of it.
+		// The agent can write into the session directory, so an upload entry may be a link out of its directory.
 		const canonicalPath = await resolveCanonicalPath(c, uploadDir, requestedPath)
 		if (canonicalPath.status === 'forbidden') return forbiddenPath(c, 'Symlink traversal not allowed')
 		if (canonicalPath.status === 'not_found') return uploadNotFound(c)
 
 		let data: Buffer
 		try {
-			data = await platform.fs.readFile(canonicalPath.path)
+			// The upload directory can be a link too, so the read is held to the session.
+			data = await confineFs(platform.fs, [sessionDir]).readFile(canonicalPath.path)
 		} catch {
 			return uploadNotFound(c)
 		}

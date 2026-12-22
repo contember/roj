@@ -237,6 +237,18 @@ describe('upload download route', () => {
 		expect(await res.text()).not.toContain('ESCAPED-OUTSIDE-DATA-ROOT')
 	})
 
+	it.skipIf(process.platform !== 'linux')('does not serve files from outside the session when the upload directory is a link', async () => {
+		const { app: downloadApp, outsideDir } = currentFixture()
+		await writeFile(join(outsideDir, 'hello.txt'), 'outside body')
+		await rm(uploadDir(), { recursive: true })
+		await symlink(outsideDir, uploadDir())
+
+		const res = await downloadApp.request(`/sessions/${sessionId}/uploads/${uploadId}/hello.txt`)
+
+		expect(res.status).toBe(404)
+		expect(await res.text()).not.toContain('outside body')
+	})
+
 	it('serves a symlink that stays inside the upload directory', async () => {
 		const { app: downloadApp } = currentFixture()
 		await symlink(join(uploadDir(), 'hello.txt'), join(uploadDir(), 'alias.txt'))

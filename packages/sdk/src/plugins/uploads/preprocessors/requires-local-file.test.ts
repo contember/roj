@@ -30,13 +30,13 @@ describe('process-based preprocessors without a local file', () => {
 		range: async (offset, length) => bytes.subarray(offset, offset + length),
 	}
 	const cases: Array<[string, Preprocessor, string]> = [
-		['pdf', new PdfPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process }), 'application/pdf'],
+		['pdf', new PdfPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir }), 'application/pdf'],
 		[
 			'markitdown',
-			new MarkitdownPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process }),
+			new MarkitdownPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir }),
 			'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 		],
-		['zip', new ZipPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process }), 'application/zip'],
+		['zip', new ZipPreprocessor({ registry, logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir }), 'application/zip'],
 	]
 
 	it.each(cases)('%s returns Err before running any tool', async (name, preprocessor, mimeType) => {

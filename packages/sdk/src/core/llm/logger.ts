@@ -19,7 +19,7 @@ import { generateLLMCallId, LLMCallId } from '~/core/llm/schema.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { readTextFilesOrUndefined } from '~/lib/utils/fs-batch.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { LLMCallRow, LLMCallStore } from '~/platform/llm-call-log.js'
 import { omitDocumentData } from './document-content.js'
 import type { LLMCallError, LLMCallLogEntry, LLMCallMessage, LLMCallMetrics, LLMCallRequest, LLMCallResponse } from './llm-log-types.js'
@@ -147,11 +147,9 @@ function parseEntry(content: string): LLMCallLogEntry | null {
  */
 export class LLMLogger {
 	private dirCache = new Set<string>()
-	private readonly fs: FileSystem
 	private readonly store?: LLMCallStore
 
 	constructor(private config: LLMLoggerConfig) {
-		this.fs = config.fs
 		this.store = config.store
 	}
 
@@ -171,9 +169,9 @@ export class LLMLogger {
 	 * Calls are stored in {basePath}/sessions/{sessionId}/calls/
 	 */
 	private async ensureCallsDir(sessionId: SessionId): Promise<string> {
-		const callsDir = join(this.config.basePath, 'sessions', sessionId, 'calls')
+		const callsDir = join(this.getSessionDir(sessionId), 'calls')
 		if (!this.dirCache.has(callsDir)) {
-			await this.fs.mkdir(callsDir, { recursive: true })
+			await this.sessionFs(sessionId).mkdir(callsDir, { recursive: true })
 			this.dirCache.add(callsDir)
 		}
 		return callsDir
@@ -183,7 +181,16 @@ export class LLMLogger {
 	 * Get the path to an individual call file.
 	 */
 	private getCallFilePath(sessionId: SessionId, callId: LLMCallId): string {
-		return join(this.config.basePath, 'sessions', sessionId, 'calls', `${callId}.json`)
+		return join(this.getSessionDir(sessionId), 'calls', `${callId}.json`)
+	}
+
+	private getSessionDir(sessionId: SessionId): string {
+		return join(this.config.basePath, 'sessions', sessionId)
+	}
+
+	/** Agent commands can write to the session directory, so a link in it must not redirect the log. */
+	private sessionFs(sessionId: SessionId): FileSystem {
+		return confineFs(this.config.fs, [this.getSessionDir(sessionId)], { links: 'refuse' })
 	}
 
 	/**
@@ -275,7 +282,7 @@ export class LLMLogger {
 
 		await this.ensureCallsDir(sessionId)
 		const filePath = this.getCallFilePath(sessionId, callId)
-		await this.fs.writeFile(filePath, JSON.stringify(entry, null, 2))
+		await this.sessionFs(sessionId).writeFile(filePath, JSON.stringify(entry, null, 2))
 
 		return callId
 	}
@@ -331,7 +338,7 @@ export class LLMLogger {
 		}
 
 		const filePath = this.getCallFilePath(sessionId, callId)
-		const entry = await this.readEntry(filePath)
+		const entry = await this.readEntry(sessionId, filePath)
 		// File doesn't exist or is invalid - skip update
 		if (entry === null) return
 
@@ -342,7 +349,7 @@ export class LLMLogger {
 		entry.metrics = callMetrics
 		entry.providerRequestId = response.providerRequestId
 
-		await this.fs.writeFile(filePath, JSON.stringify(entry, null, 2))
+		await this.sessionFs(sessionId).writeFile(filePath, JSON.stringify(entry, null, 2))
 	}
 
 	/**
@@ -373,7 +380,7 @@ export class LLMLogger {
 		}
 
 		const filePath = this.getCallFilePath(sessionId, callId)
-		const entry = await this.readEntry(filePath)
+		const entry = await this.readEntry(sessionId, filePath)
 		// File doesn't exist or is invalid - skip update
 		if (entry === null) return
 
@@ -382,7 +389,7 @@ export class LLMLogger {
 		entry.durationMs = durationMs
 		entry.error = callError
 
-		await this.fs.writeFile(filePath, JSON.stringify(entry, null, 2))
+		await this.sessionFs(sessionId).writeFile(filePath, JSON.stringify(entry, null, 2))
 	}
 
 	/**
@@ -397,7 +404,7 @@ export class LLMLogger {
 			return row === null ? null : toEntry(sessionId, row)
 		}
 
-		return this.readEntry(this.getCallFilePath(sessionId, callId))
+		return this.readEntry(sessionId, this.getCallFilePath(sessionId, callId))
 	}
 
 	/**
@@ -429,9 +436,9 @@ export class LLMLogger {
 	}
 
 	/** One stored entry, or null when the file has gone or stopped being JSON. */
-	private async readEntry(filePath: string): Promise<LLMCallLogEntry | null> {
+	private async readEntry(sessionId: SessionId, filePath: string): Promise<LLMCallLogEntry | null> {
 		try {
-			return parseEntry(await this.fs.readFile(filePath, 'utf-8'))
+			return parseEntry(await this.sessionFs(sessionId).readFile(filePath, 'utf-8'))
 		} catch {
 			return null
 		}
@@ -455,11 +462,12 @@ export class LLMLogger {
 			return { calls: page.calls.map((row) => toEntry(sessionId, row)), total: page.total }
 		}
 
-		const callsDir = join(this.config.basePath, 'sessions', sessionId, 'calls')
+		const callsDir = join(this.getSessionDir(sessionId), 'calls')
+		const fs = this.sessionFs(sessionId)
 
 		let files: string[]
 		try {
-			files = await this.fs.readdir(callsDir)
+			files = await fs.readdir(callsDir)
 		} catch {
 			// Directory doesn't exist
 			return { calls: [], total: 0 }
@@ -477,7 +485,7 @@ export class LLMLogger {
 		// The page is a known set of paths, so it is asked for as one where the
 		// platform takes one — the same read the store branch above replaces with
 		// a single query.
-		const contents = await readTextFilesOrUndefined(this.fs, paginated.map((file) => join(callsDir, file)))
+		const contents = await readTextFilesOrUndefined(fs, paginated.map((file) => join(callsDir, file)))
 
 		const calls: LLMCallLogEntry[] = []
 		for (const content of contents) {

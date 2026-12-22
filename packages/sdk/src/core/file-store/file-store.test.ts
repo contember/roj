@@ -175,6 +175,22 @@ describe('SessionFileStore on a link it cannot resolve', () => {
 	})
 })
 
+describe('SessionFileStore.scoped with its own root', () => {
+	it('refuses a link to a sibling that the parent store may touch', async () => {
+		fs.mkdirSync(path.join(root, 'a'))
+		fs.mkdirSync(path.join(root, 'b'))
+		fs.writeFileSync(path.join(root, 'b/file.txt'), 'b')
+		fs.symlinkSync(path.join(root, 'b'), path.join(root, 'a/link'))
+
+		const own = store.scoped('a', { ownRoot: true })
+		expect((await own.read('link/file.txt')).ok).toBe(false)
+		expect((await own.scoped('link').write('new.txt', 'x')).ok).toBe(false)
+		expect((await own.scoped('sub').write('new.txt', 'x')).ok).toBe(true)
+		expect((await store.scoped('a').read('link/file.txt')).ok).toBe(true)
+		expect(fs.readdirSync(path.join(root, 'b'))).toEqual(['file.txt'])
+	})
+})
+
 describe('SessionFileStore atomic write', () => {
 	/** A slow disk lets a reader in while a write is half done. */
 	function halvingFileSystem(options: { rename: boolean }): { fs: FileSystem; midWrite: () => Promise<void>; finish: () => void } {
@@ -190,7 +206,7 @@ describe('SessionFileStore atomic write', () => {
 			await finished
 			await node.writeFile(target, bytes)
 		}
-		return { fs: { ...node, writeFile, rename: options.rename ? node.rename : undefined }, midWrite: () => midWrite, finish }
+		return { fs: { ...node, confine: undefined, writeFile, rename: options.rename ? node.rename : undefined }, midWrite: () => midWrite, finish }
 	}
 
 	it('lets a concurrent read see the old content or the new, never a partial write', async () => {
@@ -212,6 +228,7 @@ describe('SessionFileStore atomic write', () => {
 		const node = createNodeFileSystem()
 		const failing = new SessionFileStore(root, undefined, false, {
 			...node,
+			confine: undefined,
 			rename: async () => { throw new Error('rename refused') },
 		}, 'session')
 

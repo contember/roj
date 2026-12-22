@@ -35,7 +35,7 @@ function watchStagingReads(fs: FileSystem, withScopeReads: boolean): ScopeReport
 	let depth = 0
 	const stat = fs.stat.bind(fs)
 	fs.stat = (path) => {
-		if (path.includes('_tmp_resource_')) {
+		if (path.includes('roj-resource-')) {
 			if (depth > 0) report.statsInsideScope++
 			else report.statsOutsideScope++
 		}

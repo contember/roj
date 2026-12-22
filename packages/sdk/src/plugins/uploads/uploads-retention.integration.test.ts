@@ -6,7 +6,7 @@ import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import { EventAppendError, SessionOwnershipLostError } from '~/core/events/event-store.js'
 import type { DomainEvent } from '~/core/events/types.js'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
-import type { FileEntry, FileStore, WriteOptions } from '~/core/file-store/types.js'
+import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import { SessionManager } from '~/core/sessions/session-manager.js'
@@ -165,9 +165,9 @@ class SelectiveFailureStore implements FileStore {
 		return this.delegate.getRoots()
 	}
 
-	scoped(subPath: string): FileStore {
+	scoped(subPath: string, options?: ScopeOptions): FileStore {
 		const prefix = this.prefix ? `${this.prefix}/${subPath}` : subPath
-		return new SelectiveFailureStore(this.delegate.scoped(subPath), this.faults, prefix)
+		return new SelectiveFailureStore(this.delegate.scoped(subPath, options), this.faults, prefix)
 	}
 
 	get session(): FileStore {

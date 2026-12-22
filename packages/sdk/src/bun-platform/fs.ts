@@ -7,6 +7,7 @@
 
 import * as fsp from 'node:fs/promises'
 import type { FileSystem } from '../platform/index.js'
+import { canConfine, confineFileSystem } from './confined-fs.js'
 
 /** `FileSystem.exists` over `node:fs/promises`: only a missing path or parent answers false. */
 export async function pathExists(path: string): Promise<boolean> {
@@ -52,5 +53,7 @@ export function createBunFileSystem(): FileSystem {
 		exists: pathExists,
 
 		realpath: (path) => fsp.realpath(path),
+
+		...(canConfine ? { confine: confineFileSystem } : {}),
 	}
 }

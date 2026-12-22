@@ -1,3 +1,5 @@
+import { dirname } from 'node:path'
+import { confineFs } from '~/platform/fs.js'
 import type { Platform } from '~/platform/index.js'
 import type { SessionLogStore } from '~/platform/session-log.js'
 import { FileLogger } from './file.js'
@@ -37,6 +39,6 @@ export function createSessionLogger(
 ): Logger {
 	const store = platform.sessionLog
 	return store === undefined
-		? new FileLogger(logPath, platform.fs, { sessionId })
+		? new FileLogger(logPath, confineFs(platform.fs, [dirname(logPath)], { links: 'refuse' }), { sessionId })
 		: new SessionLogStoreLogger(store, sessionId, { sessionId })
 }

@@ -115,6 +115,8 @@ export interface UploadPreprocessorDeps {
 	imageResizer: ImageResizer
 	logger: Logger
 	fs: FileSystem
+	/** For the `tmpDir` of a preprocessor that runs command-line tools. */
+	tmpDir: string
 	/** The default list (image classifier, pdf, markitdown, zip) so a host can keep some of them. */
 	builtins: () => Preprocessor[]
 }
@@ -227,9 +229,9 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 		// match `application/pdf` in principle, but the registry uses first-hit
 		// and PdfPreprocessor's `pdftotext + pdfimages -all + streaming` pipeline
 		// is dramatically faster than markitdown's pdfminer.six backend.
-		new PdfPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process }),
-		new MarkitdownPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process }),
-		new ZipPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process }),
+		new PdfPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process, tmpDir: platform.tmpDir }),
+		new MarkitdownPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process, tmpDir: platform.tmpDir }),
+		new ZipPreprocessor({ registry: preprocessorRegistry, logger, fs: platform.fs, process: platform.process, tmpDir: platform.tmpDir }),
 	]
 	const uploadProcessingTimeoutMs = options?.uploads?.processingTimeoutMs ?? userConfig.uploads?.processingTimeoutMs
 	if (uploadProcessingTimeoutMs !== undefined && (!Number.isSafeInteger(uploadProcessingTimeoutMs) || uploadProcessingTimeoutMs <= 0)) {
@@ -237,7 +239,7 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 	}
 	const createPreprocessors = options?.uploads?.createPreprocessors
 	const preprocessors = createPreprocessors
-		? createPreprocessors({ llmProvider, imageResizer, logger, fs: platform.fs, builtins })
+		? createPreprocessors({ llmProvider, imageResizer, logger, fs: platform.fs, tmpDir: platform.tmpDir, builtins })
 		: builtins()
 	for (const preprocessor of preprocessors) preprocessorRegistry.register(preprocessor)
 

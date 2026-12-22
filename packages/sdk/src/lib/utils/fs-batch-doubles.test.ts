@@ -24,7 +24,7 @@ export type FsCallCounts = Record<string, number | undefined>
 /** Counts every verb the code under test reaches for on `base`. */
 export function countFsCalls(base: FileSystem): { fs: FileSystem; calls: FsCallCounts } {
 	const calls: FsCallCounts = {}
-	const fs = new Proxy(base, {
+	const fs = new Proxy({ ...base, confine: undefined }, {
 		get(target, prop) {
 			const value = Reflect.get(target, prop)
 			if (typeof value !== 'function' || typeof prop !== 'string') return value
@@ -44,12 +44,12 @@ export function withWalk(base: FileSystem): FileSystem {
 
 /** `readFiles`, answered over node:fs. */
 export function withReadFiles(base: FileSystem): FileSystem {
-	return { ...base, readFiles: (paths) => nodeReadFiles(base, paths) }
+	return { ...base, confine: undefined, readFiles: (paths) => nodeReadFiles(base, paths) }
 }
 
 /** `scopeReads`, which for node:fs can only run the block. */
 export function withScopeReads(base: FileSystem): FileSystem {
-	return { ...base, scopeReads: (fn) => fn() }
+	return { ...base, confine: undefined, scopeReads: (fn) => fn() }
 }
 
 /** Every batch verb at once — the platform a call site should be compared against. */

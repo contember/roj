@@ -30,7 +30,7 @@ function countingFileSystem(inner: FileSystem): { fs: FileSystem; metaReads: () 
 		return encoding === undefined ? inner.readFile(path) : inner.readFile(path, encoding)
 	}
 
-	return { fs: { ...inner, readFile }, metaReads: () => metaReads }
+	return { fs: { ...inner, confine: undefined, readFile }, metaReads: () => metaReads }
 }
 
 /** Write a raw meta.json for a session directory, bypassing the store. */
@@ -86,7 +86,7 @@ function holdFirstMetaRead(inner: FileSystem): { fs: FileSystem; captured: Promi
 		})
 	}
 
-	return { fs: { ...inner, readFile }, captured, release: () => openGate() }
+	return { fs: { ...inner, confine: undefined, readFile }, captured, release: () => openGate() }
 }
 
 /** Fails every meta.json read the way a bad permission does — an error that is not ENOENT. */
@@ -100,7 +100,7 @@ function denyingFileSystem(inner: FileSystem): FileSystem {
 		return encoding === undefined ? inner.readFile(path) : inner.readFile(path, encoding)
 	}
 
-	return { ...inner, readFile }
+	return { ...inner, confine: undefined, readFile }
 }
 
 /** Every other test runs on the silent logger, so what the store reports is otherwise unverified. */

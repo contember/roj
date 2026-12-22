@@ -122,6 +122,32 @@ describe('file routes', () => {
 		expect(response.status).toBe(403)
 	})
 
+	it.skipIf(process.platform !== 'linux')('does not follow a file that turns into a link after its check', async () => {
+		const { app, baseDir, services, sessionDir, sessionId, workspaceDir } = currentFixture()
+		const outsidePath = join(baseDir, 'outside.txt')
+		await writeFile(outsidePath, 'secret')
+		const { fs } = services.platform
+		services.platform = {
+			...services.platform,
+			fs: {
+				...fs,
+				realpath: async (path) => {
+					const real = await fs.realpath(path)
+					if (basename(path) === 'swapped.txt') {
+						await rm(path)
+						await symlink(outsidePath, path)
+					}
+					return real
+				},
+			},
+		}
+		for (const [dir, route] of [[sessionDir, 'files'], [workspaceDir, 'workspace']]) {
+			await writeFile(join(dir, 'swapped.txt'), 'own')
+			const response = await app.request(`/sessions/${sessionId}/${route}/swapped.txt`)
+			expect(response.status).toBe(404)
+		}
+	})
+
 	it('rejects lexical parent traversal', async () => {
 		const { app, sessionId } = currentFixture()
 		const traversal = encodeURIComponent('../../outside.txt')

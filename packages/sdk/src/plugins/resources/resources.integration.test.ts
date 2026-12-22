@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Hono } from 'hono'
@@ -468,5 +468,70 @@ describe('resources plugin', () => {
 			await sessionRuntime.shutdown()
 			await rm(baseDir, { recursive: true, force: true })
 		}
+	})
+})
+
+describe.skipIf(process.platform !== 'linux')('resources injected into a changed target', () => {
+	let base: string
+	let workspaceDir: string
+	let outside: string
+
+	async function setUp(): Promise<void> {
+		base = await mkdtemp(join(tmpdir(), 'roj-resources-target-'))
+		workspaceDir = join(base, 'workspace')
+		outside = join(base, 'outside')
+		await mkdir(workspaceDir)
+		await mkdir(outside)
+		await symlink(outside, join(workspaceDir, 'assets'))
+	}
+
+	afterEach(async () => {
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function zipped(name: string): Promise<Buffer> {
+		await writeFile(join(base, name), name)
+		await createNodePlatform().process.execFile('zip', ['-q', '-j', join(base, 'resource.zip'), join(base, name)])
+		return readFile(join(base, 'resource.zip'))
+	}
+
+	it('does not write through a link in place of the target directory', async () => {
+		await setUp()
+		const { session } = await createResourceHarness(workspaceDir, { targetDir: 'assets' })
+		const inputs = [resourceInput(), resourceInput({ filename: 'resource.zip', mimeType: 'application/zip', fileBuffer: await zipped('entry.txt') })]
+		for (const input of inputs) {
+			const result = await session.callPluginMethod('resources.inject', input).then((value) => value.ok, () => false)
+			expect(result).toBe(false)
+		}
+		expect(await readdir(outside)).toEqual([])
+	})
+
+	it('does not unpack a ZIP through a link above the target directory', async () => {
+		await setUp()
+		const { session } = await createResourceHarness(workspaceDir, { targetDir: 'assets/nested' })
+		const input = resourceInput({ filename: 'resource.zip', mimeType: 'application/zip', fileBuffer: await zipped('entry.txt') })
+		expect(await session.callPluginMethod('resources.inject', input).then((value) => value.ok, () => false)).toBe(false)
+		expect(await readdir(outside)).toEqual([])
+	})
+
+	it('unpacks a ZIP outside the session directory and leaves nothing behind', async () => {
+		await setUp()
+		const unpackedIn: string[] = []
+		const { harness, session } = await createResourceHarness(workspaceDir, {})
+		const runner = harness.sessionManager.getPlatform().process
+		const execFile = runner.execFile.bind(runner)
+		runner.execFile = (file, args, options) => {
+			if (args.includes('-d')) unpackedIn.push(args[args.indexOf('-d') + 1])
+			return execFile(file, args, options)
+		}
+		const result = await session.callPluginMethod(
+			'resources.inject',
+			resourceInput({ filename: 'resource.zip', mimeType: 'application/zip', fileBuffer: await zipped('entry.txt') }),
+		)
+		expect(result.ok).toBe(true)
+		expect(await readFile(join(workspaceDir, 'entry.txt'), 'utf8')).toBe('entry.txt')
+		expect(unpackedIn).toHaveLength(1)
+		expect(unpackedIn[0].startsWith(join(tmpdir(), 'roj-resource-'))).toBe(true)
+		expect(await createNodePlatform().fs.exists(dirname(unpackedIn[0]))).toBe(false)
 	})
 })

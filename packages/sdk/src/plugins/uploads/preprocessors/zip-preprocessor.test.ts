@@ -12,12 +12,17 @@ import { type PreprocessorContext, PreprocessorRegistry } from '../preprocessor.
 import type { UploadSource } from '../source.js'
 import { ZipPreprocessor } from './zip-preprocessor.js'
 
-/** Names a path the stubbed process runner answers for; the preprocessor never reads its bytes itself. */
+/** Names a path the stubbed process runner answers for; the bytes copied for the tools do not matter. */
 function localZip(path: string): UploadSource {
 	const unread = () => {
 		throw new Error('The zip preprocessor reads the archive through its tools')
 	}
-	return { size: 0, localPath: path, stream: unread, bytes: unread, range: unread }
+	return { size: 0, localPath: path, stream: unread, bytes: async () => new Uint8Array(), range: unread }
+}
+
+/** The tools work on a private copy, never on the path the upload has in the session directory. */
+function staged(name: string, prefix = '') {
+	return expect.stringMatching(new RegExp(`^${prefix}${tmpdir()}/roj-upload-[^/]+/input/${name.replace('.', '\\.')}$`))
 }
 
 interface ListingEntry {
@@ -101,12 +106,13 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/unsafe.zip'), 'application/zip', createContext())
 
 		expect(result.ok).toBe(false)
-		expect(calls).toEqual([['unzip', '-Z', '-v', '/unsafe.zip']])
+		expect(calls).toEqual([['unzip', '-Z', '-v', staged('unsafe.zip')]])
 		expect(await platform.fs.exists(join(workDir, 'extracted'))).toBe(false)
 		expect(await platform.fs.exists(join(workDir, 'content.txt'))).toBe(false)
 	})
@@ -127,6 +133,7 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/warning.zip'), 'application/zip', createContext())
@@ -155,14 +162,15 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/warning.zip'), 'application/zip', createContext())
 
 		expect(result.ok).toBe(false)
 		expect(calls).toHaveLength(2)
-		expect(calls[0]).toEqual(['unzip', '-Z', '-v', '/warning.zip'])
-		expect(calls[1]?.slice(0, 4)).toEqual(['unzip', '-o', '-q', '/warning.zip'])
+		expect(calls[0]).toEqual(['unzip', '-Z', '-v', staged('warning.zip')])
+		expect(calls[1]?.slice(0, 4)).toEqual(['unzip', '-o', '-q', staged('warning.zip')])
 		expect(await platform.fs.exists(join(workDir, 'content.txt'))).toBe(false)
 	})
 
@@ -186,6 +194,7 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/aborted.zip'), 'application/zip', {
@@ -217,6 +226,7 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/abort-after-listing.zip'), 'application/zip', {
@@ -225,7 +235,7 @@ describe('ZipPreprocessor archive inspection', () => {
 		})
 
 		expect(result).toEqual({ ok: false, error: reason })
-		expect(calls).toEqual([['unzip', '-Z', '-v', '/abort-after-listing.zip']])
+		expect(calls).toEqual([['unzip', '-Z', '-v', staged('abort-after-listing.zip')]])
 		expect(await platform.fs.exists(join(workDir, 'extracted'))).toBe(false)
 	})
 
@@ -267,16 +277,17 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/outer.zip'), 'application/zip', createContext())
 
 		expect(result.ok).toBe(true)
 		expect(calls).toEqual([
-			'inspect:/outer.zip',
-			'extract:/outer.zip',
-			`inspect:${join(workDir, 'extracted/nested.zip')}`,
-			`extract:${join(workDir, 'extracted/nested.zip')}`,
+			staged('outer.zip', 'inspect:'),
+			staged('outer.zip', 'extract:'),
+			staged('nested.zip', 'inspect:'),
+			staged('nested.zip', 'extract:'),
 		])
 	})
 
@@ -308,6 +319,7 @@ describe('ZipPreprocessor archive inspection', () => {
 			logger: silentLogger,
 			fs: platform.fs,
 			process,
+			tmpDir: platform.tmpDir,
 		})
 
 		const result = await preprocessor.process(localZip('/outer.zip'), 'application/zip', {
@@ -319,9 +331,9 @@ describe('ZipPreprocessor archive inspection', () => {
 		if (result.ok) return
 		expect(result.error.message).toContain('aggregate 2 entry limit')
 		expect(calls).toEqual([
-			'inspect:/outer.zip',
-			'extract:/outer.zip',
-			`inspect:${join(workDir, 'extracted/nested.zip')}`,
+			staged('outer.zip', 'inspect:'),
+			staged('outer.zip', 'extract:'),
+			staged('nested.zip', 'inspect:'),
 		])
 	})
 })

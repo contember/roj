@@ -22,6 +22,10 @@ export interface WriteOptions {
 	atomic?: boolean
 }
 
+export interface ScopeOptions {
+	ownRoot?: boolean
+}
+
 export interface FileStore {
 	/**
 	 * Write text or binary content. Auto-creates parent dirs. Returns the agent-visible path.
@@ -65,7 +69,11 @@ export interface FileStore {
 	/** Get the agent-visible root paths (virtual when sandboxed, real otherwise) */
 	getRoots(): { session: string; workspace?: string }
 
-	scoped(subPath: string): FileStore
+	/**
+	 * A store of the paths under `subPath`. Links in it may lead anywhere this store may touch, or with `ownRoot` only
+	 * under `subPath` itself, which nothing but the host may then be able to replace.
+	 */
+	scoped(subPath: string, options?: ScopeOptions): FileStore
 
 	session: FileStore
 	workspace?: FileStore

@@ -94,6 +94,7 @@ describe('agent park boundaries', () => {
 				if (!files) throw new Error('Missing inference files')
 				const fs = host.sessionManager.getPlatform().fs
 				const writeFile = fs.writeFile.bind(fs)
+				fs.confine = undefined
 				fs.writeFile = async (path, data) => {
 					if (path.endsWith('held-inference.txt')) {
 						writeEntered.resolve()

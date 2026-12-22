@@ -25,9 +25,12 @@ import {
 	requireLocalPath,
 } from '../preprocessor.js'
 import { fileUploadSource, type UploadSource } from '../source.js'
+import { type Staging, storeOutput, withStaging } from './staging.js'
 
 const MAX_DEPTH = 3
 const ZIP_FILE_CONCURRENCY = 10
+/** Directory levels whose files are processed and listed in the manifest. */
+const MAX_LISTED_DEPTH = 10
 
 interface ProcessedArchiveEntry {
 	manifestEntry: string
@@ -79,6 +82,8 @@ export interface ZipPreprocessorConfig {
 	/** Reads extracted entries for the preprocessors they are handed to. */
 	fs: FileSystem
 	process: ProcessRunner
+	/** Holds the tools' input and output while they run; must not be a directory agent commands can write to. */
+	tmpDir: string
 	depth?: number
 }
 
@@ -90,6 +95,7 @@ export class ZipPreprocessor implements Preprocessor {
 	private readonly logger: Logger
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
+	private readonly tmpDir: string
 	private readonly exec: (cmd: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string; stderr: string }>
 	private readonly depth: number
 
@@ -98,6 +104,7 @@ export class ZipPreprocessor implements Preprocessor {
 		this.logger = config.logger
 		this.fs = config.fs
 		this.processRunner = config.process
+		this.tmpDir = config.tmpDir
 		this.exec = makeExec(config.process)
 		this.depth = config.depth ?? 0
 	}
@@ -109,12 +116,16 @@ export class ZipPreprocessor implements Preprocessor {
 	): Promise<Result<PreprocessorResult, Error>> {
 		const localPath = requireLocalPath(source, this.name)
 		if (!localPath.ok) return localPath
-		const filePath = localPath.value
 		const signal = getPreprocessingSignal(ctx)
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 		if (this.depth >= MAX_DEPTH) {
 			return Err(new Error(`ZIP nesting depth limit reached (max ${MAX_DEPTH})`))
 		}
+		return withStaging({ fs: this.fs, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, signal))
+	}
+
+	private async processStaged(staging: Staging, ctx: PreprocessorContext, signal: AbortSignal): Promise<Result<PreprocessorResult, Error>> {
+		const filePath = staging.inputPath
 		const archiveBudget = ctx.archiveBudget ?? new ArchiveBudget()
 		const inspection = await inspectZipArchive(this.processRunner, filePath, {
 			signal,
@@ -141,7 +152,7 @@ export class ZipPreprocessor implements Preprocessor {
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
 		try {
-			await this.exec('unzip', ['-o', '-q', filePath, '-d', extractDirResult.value], signal)
+			await this.exec('unzip', ['-o', '-q', filePath, '-d', staging.outputDir], signal)
 		} catch (error) {
 			if (signal.aborted) return Err(preprocessingAbortError(signal))
 			const message = error instanceof Error ? error.message : String(error)
@@ -152,15 +163,11 @@ export class ZipPreprocessor implements Preprocessor {
 		}
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
-		// List extracted files
-		const listResult = await extractStore.list('', { maxDepth: 10 })
-		if (!listResult.ok) {
-			return Err(new Error('Failed to list extracted files'))
-		}
+		const extracted = await storeOutput(staging.output, extractStore)
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
-		const files = listResult.value
-			.filter(e => e.type === 'file')
+		const files = extracted
+			.filter(e => e.name.split('/').length <= MAX_LISTED_DEPTH)
 			.sort((a, b) => a.name.localeCompare(b.name))
 
 		const fileCount = files.length
@@ -172,7 +179,7 @@ export class ZipPreprocessor implements Preprocessor {
 				return { manifestEntry: '', derivedPaths: collectedPaths }
 			}
 
-			const fileRealPath = await extractStore.containedPath(file.name)
+			const fileRealPath = await staging.output.containedPath(file.name)
 			if (!fileRealPath.ok) {
 				return {
 					manifestEntry: `- ${file.name} (path resolution failed)`,
@@ -195,6 +202,7 @@ export class ZipPreprocessor implements Preprocessor {
 						logger: this.logger,
 						fs: this.fs,
 						process: this.processRunner,
+						tmpDir: this.tmpDir,
 						depth: this.depth + 1,
 					})
 				}
