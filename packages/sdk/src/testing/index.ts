@@ -3,5 +3,7 @@ export { createNodeFileSystem, createNodePlatform, createNodeProcessRunner } fro
 export { NotificationCollector } from './notification-collector.js'
 export { createMultiAgentPreset, createTestPreset } from './preset-helpers.js'
 export type { TestAgentDefinition } from './preset-helpers.js'
+export { createSandboxedEnvironment } from './sandboxed-environment.js'
+export type { SandboxedEnvironmentOptions } from './sandboxed-environment.js'
 export { TestHarness, TestSession } from './test-harness.js'
 export { waitForAgentIdle, waitForAllAgentsIdle } from './wait-helpers.js'

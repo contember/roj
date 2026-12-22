@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Breaking for sandboxed presets: services, post-inject commands (including those of a resource manifest) and git status polling run in bwrap**, like the shell tool. Presets without `sandboxed` run them unconfined.
+  - They keep real host paths. The host's home, its data path, `/tmp`, `/run` and processes are out of reach. Writable are the session, the workspace, writable binds, and a home and `/tmp` of their own that end with the command.
+  - They share the shell plugin's `extraBinds` and `writablePaths`, else the top-level `extraBinds`. **Bind** a toolchain, package cache, config file or socket under one of those directories, and the main repository of a git worktree.
+  - A resource's `targetDir` has to be in the session, the workspace or a writable bind.
+  - A service whose sandbox cannot start, for example because a bind is missing, fails to start instead of looking ready. A service ends with its main command: helpers left in the background are killed.
+- **Breaking for sandboxed presets: the directories of sessions follow a layout that the configuration decides.** Nothing that a sandbox mounts may lie inside a directory that commands can write to.
+  - **A host that names a workspace when it creates a session sets `workspacesDir`**, the directory that holds these workspaces directly, in `roj.config.ts` or in the settings passed to `bootstrap`. Without it such a session is refused. A preset's own `workspaceDir` needs nothing, as long as `{sessionId}` is its last part; the standalone server always uses the directory of its worktrees.
+  - The data path's `sessions`, workspaces and writable binds must not contain one another, no bind may lie inside one of them, and none, not even a read-only one, may contain the sessions. Otherwise the host does not start, and the error names both paths.
+  - A session whose directories are reached through a link is not opened. Configure real paths, and use `destPath` to keep another name inside the sandbox. Closed sessions stay readable.
+- The shell tool's sandbox no longer shows the host's data path, or its home outside `/home` and `/root`.
+- A sandboxed session's `environment` carries its `sandbox`, and `ShellExecutor` refuses a sandboxed command without it, or with a bind that the preset's configuration does not have. Pass on the `environment` of a plugin context; a test can build one with `createSandboxedEnvironment` from `@roj-ai/sdk/testing`.
+- `ServiceExecutor` requires the session's `environment`, and `Platform.createServiceExecutor` receives it as a third argument.
+- `ShellMask` of the kind `file` has a `source`: an empty file on the host that a custom `ShellRunner` can mount over the path.
+- **Breaking, for every preset: post-inject commands start with the same explicit environment as services**, not with all variables of the host. A rule or hook that needs another host variable passes it in `env`. Git status polling inherits those basics too, and outside a sandbox also `XDG_CONFIG_HOME` and `GIT_*`.
+- The agent logs a `SANDBOX IS OFF` warning at start for a preset whose shell plugin sets `sandbox: { enabled: true }` without `sandboxed: true` on the preset or the config. That option only tunes the sandbox of a sandboxed session.
 - A turn the model does not answer now ends in a failure the client can show, and the user can send again. Before, an answer that stayed empty ended the turn as if the agent had nothing to say, and a refusal or a content filter stop counted as a normal answer. The agent becomes `errored`; the `agentStopped` notification and `stoppedAgents` in `sessions.get` carry the reason in `inferenceFailure.errorType`: `empty_response`, `refusal` or `content_filter`. A parent agent gets the error as a message.
   - An empty answer is requested three times in total, as before, now also when the model ran out of output tokens. The unanswered turn stays in the conversation, so the next message can refer to it.
   - A refusal or a filtered answer is not retried, and text it cut off is dropped. The message that was refused does not stay in the conversation, an attachment sent with it is left out, and tool results of that turn are replaced by a note.

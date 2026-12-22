@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { ModelId, type Preset } from '@roj-ai/sdk'
+import { ModelId, type Preset, SessionId } from '@roj-ai/sdk'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -132,8 +132,8 @@ function probePreset(sandboxed?: boolean): Preset {
 	}
 }
 
-/** Start a real host from the given config and report the posture its sessions get. */
-async function sessionSandboxedUnder(options: Omit<StartStandaloneOptions, 'config'>): Promise<boolean> {
+/** Start a real host from the given config and hand it over. */
+async function withServer<T>(options: Omit<StartStandaloneOptions, 'config'>, use: (handle: Awaited<ReturnType<typeof startStandaloneServer>>) => Promise<T>): Promise<T> {
 	const dataPath = await mkdtemp(join(tmpdir(), 'roj-standalone-sandbox-'))
 	let handle: Awaited<ReturnType<typeof startStandaloneServer>> | undefined
 	try {
@@ -155,13 +155,20 @@ async function sessionSandboxedUnder(options: Omit<StartStandaloneOptions, 'conf
 			},
 		})
 
-		const created = await handle.sessionManager.createSession('probe')
-		if (!created.ok) throw new Error(`createSession failed: ${JSON.stringify(created.error)}`)
-		return created.value.environment.sandboxed
+		return await use(handle)
 	} finally {
 		await handle?.shutdown()
 		await rm(dataPath, { recursive: true, force: true })
 	}
+}
+
+/** The posture that sessions of the given config get. */
+async function sessionSandboxedUnder(options: Omit<StartStandaloneOptions, 'config'>): Promise<boolean> {
+	return await withServer(options, async (handle) => {
+		const created = await handle.sessionManager.createSession('probe')
+		if (!created.ok) throw new Error(`createSession failed: ${JSON.stringify(created.error)}`)
+		return created.value.environment.sandboxed
+	})
 }
 
 describe('sandbox settings reach the session', () => {
@@ -175,6 +182,20 @@ describe('sandbox settings reach the session', () => {
 
 	it('lets a preset opt out of an enabled top-level flag', async () => {
 		expect(await sessionSandboxedUnder({ presets: [probePreset(false)], sandboxed: true })).toBe(false)
+	}, 15_000)
+
+	it.each([undefined, '/srv/workspaces-of-another-host'])('sandboxes a session in the worktree that the server makes for it (workspacesDir %s)', async (workspacesDir) => {
+		const workspace = await withServer({ presets: [probePreset(true)], workspacesDir }, async (handle) => {
+			const response = await fetch(`http://127.0.0.1:${handle.port}/api/v1/rpc`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ method: 'sessions.create', input: { instanceId: handle.instance.id, presetId: 'probe' } }),
+			})
+			const { value } = z.object({ ok: z.literal(true), value: z.object({ sessionId: z.string() }) }).parse(await response.json())
+			const session = await handle.sessionManager.getSession(SessionId(value.sessionId))
+			return session.ok ? session.value.environment.workspaceDir : undefined
+		})
+		expect(workspace).toContain('/instances/')
 	}, 15_000)
 
 	it('lets a preset opt in when the top-level flag is off', async () => {

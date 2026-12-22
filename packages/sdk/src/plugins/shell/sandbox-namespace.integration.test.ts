@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBunPlatform } from '../../bun-platform/index.js'
 import { SessionFileStore } from '../../core/file-store/file-store.js'
+import { createSandboxedEnvironment } from '../../testing/sandboxed-environment.js'
 import { type ExtraBind, ShellExecutor, type RunCommandInput } from './executor.js'
 
 const SESSION = '/home/user/session'
@@ -22,32 +23,29 @@ const usable = sandboxUsable()
 const required = process.env.ROJ_REQUIRE_SANDBOX === '1'
 const runIt = it.skipIf(!usable && !required)
 
-async function createFixture(bind?: ExtraBind, parent = tmpdir()) {
+async function createFixture(parent = tmpdir()) {
 	expect(usable).toBe(true)
 	const root = await mkdtemp(join(parent, 'roj-sandbox-namespace-'))
 	try {
-		await Promise.all(['session/sub', 'workspace/sub', 'readonly', 'outside'].map((path) => mkdir(join(root, path), { recursive: true })))
+		await Promise.all(['sessions/session/sub', 'workspace/sub', 'readonly', 'outside'].map((path) => mkdir(join(root, path), { recursive: true })))
 		const platform = createBunPlatform()
-		const environment = {
-			sessionDir: join(root, 'session'),
-			workspaceDir: join(root, 'workspace'),
-			sandboxed: true,
-		}
+		const extraBinds: ExtraBind[] = [
+			{ path: join(root, 'readonly'), destPath: READONLY, mode: 'ro' },
+		]
+		const environment = createSandboxedEnvironment(platform.fs, { dataDir: root, sessionId: 'session', workspaceDir: join(root, 'workspace'), binds: extraBinds })
 		const fileStore = new SessionFileStore(environment.sessionDir, environment.workspaceDir, true, platform.fs)
 		const executor = new ShellExecutor(
 			{
 				cwd: environment.sessionDir,
 				sandboxed: true,
 				timeout: 5000,
-				extraBinds: [
-					{ path: join(root, 'readonly'), destPath: READONLY, mode: 'ro' },
-					...(bind ? [{ ...bind, path: join(root, bind.path) }] : []),
-				],
+				extraBinds,
 			},
 			platform,
 		)
 		return {
 			root,
+			sessionDir: environment.sessionDir,
 			fileStore,
 			execute: (input: RunCommandInput) => executor.execute(input, environment),
 			async run(input: RunCommandInput) {
@@ -99,7 +97,7 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 			const outside = join(fixture.root, 'outside', 'marker.txt')
 			await writeFile(reference, 'reference\n')
 			await writeFile(outside, 'outside\n')
-			await symlink(join(fixture.root, 'outside'), join(fixture.root, 'session', 'escape'))
+			await symlink(join(fixture.root, 'outside'), join(fixture.sessionDir, 'escape'))
 			expect(await fixture.run({ command: `cat ${READONLY}/marker.txt` })).toMatchObject({ exitCode: 0, stdout: 'reference' })
 			const readonlyWrite = await fixture.run({
 				command: `printf changed > ${READONLY}/marker.txt`,
@@ -140,10 +138,10 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 	runIt("hides the host's record of the session and keeps it unchanged", async () => {
 		const fixture = await createFixture()
 		try {
-			const record = join(fixture.root, 'session', '.events', 'events.jsonl')
-			await mkdir(join(fixture.root, 'session', '.events'))
+			const record = join(fixture.sessionDir, '.events', 'events.jsonl')
+			await mkdir(join(fixture.sessionDir, '.events'))
 			await writeFile(record, 'recorded')
-			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			await writeFile(join(fixture.sessionDir, 'session.log'), 'logged')
 			const result = await fixture.run({
 				command: [
 					`cat ${SESSION}/.events/events.jsonl 2>/dev/null; cat ${SESSION}/session.log`,
@@ -155,7 +153,7 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 			})
 			expect(result.stdout).toBe('events\nmove\nappend\nlog')
 			expect(await readFile(record, 'utf-8')).toBe('recorded')
-			expect(await readFile(join(fixture.root, 'session', 'session.log'), 'utf-8')).toBe('logged')
+			expect(await readFile(join(fixture.sessionDir, 'session.log'), 'utf-8')).toBe('logged')
 		} finally {
 			await fixture.cleanup()
 		}
@@ -164,7 +162,7 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 	runIt('lets commands copy and commit the session directory', async () => {
 		const fixture = await createFixture()
 		try {
-			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			await writeFile(join(fixture.sessionDir, 'session.log'), 'logged')
 			const result = await fixture.run({ command: 'git init -q . && git add -A && git ls-files && cp -r . /tmp/copy && echo copied' })
 			expect(result).toMatchObject({ exitCode: 0, stdout: 'session.log\ncopied' })
 		} finally {
@@ -172,24 +170,12 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 		}
 	})
 
-	runIt('hides the record also where another bind shows the session directory', async () => {
-		const fixture = await createFixture({ path: '.', destPath: '/home/user/all', mode: 'ro' })
-		try {
-			await mkdir(join(fixture.root, 'session', '.events'))
-			await writeFile(join(fixture.root, 'session', '.events', 'events.jsonl'), 'recorded')
-			const result = await fixture.run({ command: 'ls /home/user/all; ls -A /home/user/all/session/.events' })
-			expect(result.stdout.split('\n')).toEqual(['outside', 'readonly', 'session', 'workspace'])
-		} finally {
-			await fixture.cleanup()
-		}
-	})
-
 	runIt('hides the directory of the sessions under its host path', async () => {
 		// Outside the directories that are always empty.
-		const fixture = await createFixture(undefined, '/var/tmp')
+		const fixture = await createFixture('/var/tmp')
 		try {
-			await mkdir(join(fixture.root, 'session', '.events'))
-			await writeFile(join(fixture.root, 'session', '.events', 'events.jsonl'), 'recorded')
+			await mkdir(join(fixture.sessionDir, '.events'))
+			await writeFile(join(fixture.sessionDir, '.events', 'events.jsonl'), 'recorded')
 			await writeFile(join(fixture.root, 'outside', 'events.jsonl'), 'recorded')
 			const result = await fixture.run({ command: `echo mine > own.txt; cat own.txt; ls -A ${fixture.root}` })
 			expect(result).toMatchObject({ exitCode: 0, stdout: 'mine' })

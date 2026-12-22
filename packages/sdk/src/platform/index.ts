@@ -6,6 +6,7 @@
  * runtime packages (e.g. `@roj-ai/sdk/bun-platform`) and wired in at bootstrap time.
  */
 
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { JsImageResizer as MovedJsImageResizer } from '../core/image/js-resizer.js'
 import type { JsImageResizerOptions as MovedJsImageResizerOptions } from '../core/image/js-resizer.js'
 import type { ImageResizer } from '../core/image/types.js'
@@ -73,8 +74,11 @@ export interface Platform {
 	shell?: ShellRunner
 	/** Git over the host's repositories. Absent on hosts that cannot run git. */
 	git?: GitClient
-	/** Session-scoped service lifecycle for hosts whose services are not OS processes. */
-	createServiceExecutor?: (logger: Logger, portPool: PortPool) => ServiceExecutorPort
+	/**
+	 * Session-scoped service lifecycle for hosts whose services are not OS processes. The host confines
+	 * the services itself when `environment.sandboxed` is set.
+	 */
+	createServiceExecutor?: (logger: Logger, portPool: PortPool, environment: SessionEnvironment) => ServiceExecutorPort
 	/**
 	 * Cheap "has the filesystem changed" counter. Absent on hosts that cannot
 	 * answer it, which then recompute whatever they would have gated on.

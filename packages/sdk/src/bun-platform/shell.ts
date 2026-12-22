@@ -6,7 +6,6 @@
  */
 
 import type { ChildProcess } from 'node:child_process'
-import { closeSync, openSync } from 'node:fs'
 import { type BwrapCommand, buildBwrapCommandArgs, bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { inheritHostEnv } from '../lib/utils/host-env.js'
 import type { ProcessRunner, ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
@@ -61,22 +60,6 @@ function bwrapCommand({ command, ...rest }: BwrapOptions): BwrapCommand {
 
 export function buildBwrapArgs(opts: BwrapOptions): string[] {
 	return buildBwrapCommandArgs(bwrapCommand(opts))
-}
-
-/** The descriptors are copied into the child, so this process keeps none of them. */
-function spawnBwrap(processRunner: ProcessRunner, options: BwrapOptions, env: Record<string, string>, cwd: string | undefined): ChildProcess {
-	const bwrap = bwrapInvocation(bwrapCommand(options), env)
-	const empty = bwrap.emptyFds > 0 ? openSync('/dev/null', 'r') : undefined
-	try {
-		return processRunner.spawn('bwrap', bwrap.args, {
-			cwd,
-			env: bwrap.env,
-			detached: true,
-			stdio: ['pipe', 'pipe', 'pipe', ...Array.from({ length: bwrap.emptyFds }, () => empty)],
-		})
-	} finally {
-		if (empty !== undefined) closeSync(empty)
-	}
 }
 
 /**
@@ -156,14 +139,19 @@ function runCommand(
 		let child: ChildProcess
 		if (confined) {
 			// The prefix runs in the command's own shell: wrap it in a subshell and it limits nothing.
-			child = spawnBwrap(processRunner, {
+			const bwrap = bwrapInvocation(bwrapCommand({
 				command: prefixCommand(buildLimitPrefix(options.limits), options.command),
 				cwd: options.cwd,
 				grants: options.grants,
 				hidden: options.hidden,
 				masks: options.masks,
 				network: options.network,
-			}, env, hostStartDir(options))
+			}), env)
+			child = processRunner.spawn('bwrap', bwrap.args, {
+				cwd: hostStartDir(options),
+				env: bwrap.env,
+				detached: true,
+			})
 		} else {
 			const shell = options.shell ?? (process.platform === 'win32' ? 'cmd.exe' : '/bin/sh')
 			const shellFlag = process.platform === 'win32' ? '/c' : '-c'

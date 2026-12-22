@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import type { Preset } from '~/core/preset/index.js'
 import { filesystemPlugin } from '~/plugins/filesystem/index.js'
 import { shellPlugin } from '~/plugins/shell/index.js'
 import { createTestPreset } from '~/testing/preset-helpers.js'
-import { applySandboxSettings, describeSandboxPosture, parseUploadSettings, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, parseUploadSettings, type RojConfig, sandboxBinds } from './user-config.js'
 
 const bind = { path: '/opt/tools', mode: 'ro' as const }
 const presetBind = { path: '/srv/preset', mode: 'rw' as const }
@@ -53,6 +53,20 @@ describe('applySandboxSettings', () => {
 	})
 
 	describe('extraBinds precedence', () => {
+		it('absolute and empty shell binds do not need a working directory', () => {
+			const cwd = spyOn(process, 'cwd').mockImplementation(() => {
+				throw new Error('no working directory')
+			})
+			try {
+				for (const extraBinds of [[], [presetBind]]) {
+					const config: RojConfig = { presets: [preset('a', { plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds })] })] }
+					expect(sandboxBinds({ ...applySandboxSettings(config)[0], sandboxed: true }, undefined)).toEqual(extraBinds)
+				}
+			} finally {
+				cwd.mockRestore()
+			}
+		})
+
 		it('applies the top-level binds to a shell plugin that declares none', () => {
 			const config: RojConfig = {
 				extraBinds: [bind],
@@ -106,6 +120,32 @@ describe('applySandboxSettings', () => {
 			expect(result.plugins).toBeUndefined()
 		})
 	})
+
+	describe('the binds of a session', () => {
+		const resolved = (overrides: Partial<Preset>, extraBinds?: RojConfig['extraBinds']) =>
+			sandboxBinds(applySandboxSettings({ extraBinds, presets: [preset('a', { sandboxed: true, ...overrides })] })[0], extraBinds)
+
+		it('follow the shell plugin, whose own list wins over the top-level one', () => {
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })] }, [bind])).toEqual([presetBind])
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds: [] })] }, [bind])).toEqual([])
+		})
+
+		it('fall back to the top-level list, also without a shell plugin', () => {
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp' })] }, [bind])).toEqual([bind])
+			expect(resolved({}, [bind])).toEqual([bind])
+			expect(resolved({})).toEqual([])
+		})
+
+		it('include the writable paths of the shell', () => {
+			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [bind], sandbox: { enabled: true, writablePaths: ['/srv/out'] } })]
+			expect(resolved({ plugins })).toEqual([bind, { path: '/srv/out', mode: 'rw' }])
+		})
+
+		it('exist only for a session with confined commands', () => {
+			expect(resolved({ sandboxed: false }, [bind])).toBeUndefined()
+			expect(resolved({ sandboxed: false, plugins: [shellPlugin.configure({ cwd: '/tmp', sandboxed: true })] }, [bind])).toEqual([bind])
+		})
+	})
 })
 
 describe('describeSandboxPosture', () => {
@@ -120,6 +160,29 @@ describe('describeSandboxPosture', () => {
 	it('names both sides when presets disagree', () => {
 		const presets = [preset('a', { sandboxed: true }), preset('b', { sandboxed: false })]
 		expect(describeSandboxPosture(presets)).toBe('on for a; off for b')
+	})
+})
+
+describe('findIneffectiveSandboxes', () => {
+	const asking = { plugins: [shellPlugin.configure({ cwd: '/tmp', sandbox: { enabled: true, network: true } })] }
+	const found = (settings: Omit<RojConfig, 'presets'>, overrides: Partial<Preset>) =>
+		findIneffectiveSandboxes(applySandboxSettings({ ...settings, presets: [preset('a', overrides)] }))
+
+	it('names a preset that enables the shell sandbox without being sandboxed', () => {
+		expect(found({}, asking)).toEqual(['a'])
+		expect(found({ sandboxed: true }, { ...asking, sandboxed: false })).toEqual(['a'])
+	})
+
+	it('is silent when the preset, the config or the shell plugin turns the sandbox on', () => {
+		expect(found({}, { ...asking, sandboxed: true })).toEqual([])
+		expect(found({ sandboxed: true }, asking)).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp', sandboxed: true, sandbox: { enabled: true } })] })).toEqual([])
+	})
+
+	it('is silent when nothing asks for a sandbox', () => {
+		expect(found({}, {})).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp' })] })).toEqual([])
+		expect(found({}, { plugins: [shellPlugin.configure({ cwd: '/tmp', sandbox: { enabled: false } })] })).toEqual([])
 	})
 })
 

@@ -208,10 +208,11 @@ export const servicePlugin = definePlugin('services')
 		const publicationFailures: unknown[] = []
 		let closeActivity: SessionRuntimeActivity | undefined
 		const executor =
-			ctx.platform.createServiceExecutor?.(logger, pluginConfig.portPool) ??
+			ctx.platform.createServiceExecutor?.(logger, pluginConfig.portPool, ctx.environment) ??
 			new ServiceExecutor(logger, pluginConfig.portPool, {
 				fs: ctx.platform.fs,
 				process: ctx.platform.process,
+				environment: ctx.environment,
 				pidRegistry: pluginConfig.pidRegistry,
 			})
 		const beginLifecycle = (serviceType: string, activity = closeActivity ?? runtimeActivity): ServiceLease | undefined => {

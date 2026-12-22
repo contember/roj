@@ -38,7 +38,7 @@ export type { ConsoleLoggerConfig } from '~/lib/logger/index.js'
 export type { LogLevel, Logger } from '~/lib/logger/logger.js'
 
 // User config
-export { defineConfig, parseExtraBinds, parseUploadSettings } from './user-config.js'
+export { defineConfig, parseExtraBinds, parseUploadSettings, parseWorkspacesDir } from './user-config.js'
 export type { LocalResource, RojConfig, SessionDefaults, UploadSettings } from './user-config.js'
 
 // Transport adapters

@@ -17,6 +17,7 @@ import { silentLogger } from '~/lib/logger/logger.js'
 import type { Dirent, FileSystem } from '~/platform/fs.js'
 import type { ExecFileResult, ProcessRunner } from '~/platform/process.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
 import { serviceEvents, servicePlugin } from './plugin.js'
 import type { ServiceAgentConfig, ServicePluginConfig } from './plugin.js'
@@ -25,6 +26,9 @@ import { buildServiceStatusMessage } from './prompt.js'
 import type { ServiceCommandArgs, ServiceConfig, ServiceCwdArgs, ServiceEntry, ServiceStatus } from './schema.js'
 import type { ServiceStatusChangeDetails } from './service.js'
 import { getProcessStartTime, ServiceExecutor, setServiceExecutorObserverForTesting } from './service.js'
+
+/** For executors a test drives directly. */
+const UNCONFINED: SessionEnvironment = { sessionDir: '/tmp', sandboxed: false }
 
 // ============================================================================
 // Test Service Configs
@@ -78,6 +82,11 @@ const neverReadyService: ServiceConfig = {
 
 let currentHarness: TestHarness | undefined
 
+it('a service executor without the session environment is refused, not run unconfined', () => {
+	const { fs, process } = createNodePlatform()
+	expect(() => Reflect.construct(ServiceExecutor, [silentLogger, new PortPool(), { fs, process }])).toThrow('requires the session environment')
+})
+
 describe('service handoff cleanup', () => {
 	for (const reason of ['parked', 'revoked']) {
 		it(`${reason} stops only the old process with the appropriate grace`, async () => {
@@ -89,6 +98,7 @@ describe('service handoff cleanup', () => {
 			const signals: NodeJS.Signals[] = []
 			let alive = true
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: createNodePlatform().fs,
 				process: { spawn: () => child, execFile: async () => { throw new Error('Unexpected exec') } },
 				kill: (_pid, signal) => {
@@ -1169,6 +1179,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 			})
@@ -1225,6 +1236,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 			})
@@ -1274,6 +1286,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 			})
@@ -1316,6 +1329,7 @@ describe('services plugin', () => {
 			const releaseRecord = Promise.withResolvers<void>()
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				pidRegistry: {
@@ -1374,7 +1388,7 @@ describe('services plugin', () => {
 				},
 			}
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: processRunner })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: processRunner })
 
 			try {
 				await executor.start({
@@ -1415,7 +1429,7 @@ describe('services plugin', () => {
 				},
 			}
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: processRunner })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: processRunner })
 
 			try {
 				await executor.start({
@@ -1807,7 +1821,7 @@ describe('services plugin', () => {
 
 		const startNeverReady = async (sessionId: SessionId, service: ServiceConfig, fs?: FileSystem) => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: fs ?? platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: fs ?? platform.fs, process: platform.process })
 			const pids: number[] = []
 			executor.onStatusChanged = (_sessionId, _serviceType, status, details) => {
 				if (status === 'starting' && details.pid !== undefined) pids.push(details.pid)
@@ -1865,6 +1879,7 @@ describe('services plugin', () => {
 			const platform = createNodePlatform()
 			const seam = { killsLand: false }
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: platform.process,
 				kill: (pid, signal) => {
@@ -2020,7 +2035,7 @@ describe('services plugin', () => {
 
 		it('an externally killed service transitions to failed', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const config: ServiceConfig = {
 				type: 'crash-svc',
 				description: 'Process killed externally',
@@ -2053,6 +2068,7 @@ describe('services plugin', () => {
 		it('fails a start whose command resolver never settles', async () => {
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: platform.process,
 				hookTimeoutMs: 50,
@@ -2082,6 +2098,7 @@ describe('services plugin', () => {
 			const platform = createNodePlatform()
 			const killed: Array<{ pid: number; signal: string | number | undefined }> = []
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: platform.process,
 				hookTimeoutMs: 50,
@@ -2135,6 +2152,7 @@ describe('services plugin', () => {
 			let killed = false
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: {
 					spawn: () => {
@@ -2186,6 +2204,7 @@ describe('services plugin', () => {
 			let spawnCount = 0
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: {
 					spawn: () => {
@@ -2219,7 +2238,7 @@ describe('services plugin', () => {
 
 		it('collapses concurrent start() calls onto a single process', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const marker = join(tmpdir(), `roj-svc-mutex-${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
 			const config: ServiceConfig = {
 				type: 'concurrent',
@@ -2248,7 +2267,7 @@ describe('services plugin', () => {
 
 		it('recovers on a fresh port when the chosen port is in use (EADDRINUSE)', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const marker = join(tmpdir(), `roj-svc-eaddr-${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
 			// First spawn fails with an EADDRINUSE-style message; the marker makes the
 			// retry (a fresh process) succeed and match the ready pattern.
@@ -2322,6 +2341,7 @@ describe('services plugin', () => {
 			let recordCount = 0
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				pidRegistry: {
@@ -2419,6 +2439,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				pidRegistry: {
@@ -2519,6 +2540,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				kill: (_pid, signal) => {
@@ -2558,6 +2580,7 @@ describe('services plugin', () => {
 			const platform = createNodePlatform()
 			const portPool = new PortPool()
 			const executor = new ServiceExecutor(silentLogger, portPool, {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				kill: (_pid, signal) => {
@@ -2598,6 +2621,7 @@ describe('services plugin', () => {
 			let mode: 'permission' | 'probe-error' | 'signal-error' | 'gone' = 'permission'
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				kill: (_pid, signal) => {
@@ -2649,6 +2673,7 @@ describe('services plugin', () => {
 			let probeCount = 0
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				kill: (_pid, signal) => {
@@ -2712,6 +2737,7 @@ describe('services plugin', () => {
 			let processGone = false
 			const portPool = new PortPool(12_345, 12_345)
 			const executor = new ServiceExecutor(silentLogger, portPool, {
+				environment: UNCONFINED,
 				fs,
 				process: processRunner,
 				kill: (_pid, signal) => {
@@ -2766,6 +2792,7 @@ describe('services plugin', () => {
 			}
 			const platform = createNodePlatform()
 			const executor = new ServiceExecutor(silentLogger, new PortPool(), {
+				environment: UNCONFINED,
 				fs: platform.fs,
 				process: processRunner,
 				kill: () => {
@@ -2789,7 +2816,7 @@ describe('services plugin', () => {
 
 		const exerciseTermination = async (mode: 'stop' | 'close'): Promise<void> => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const fixtureDir = await mkdtemp(join(tmpdir(), `roj-svc-group-${mode}-`))
 			const childFile = join(fixtureDir, 'child.pid')
 			const grandchildFile = join(fixtureDir, 'grandchild.pid')
@@ -2885,7 +2912,7 @@ describe('services plugin', () => {
 
 		it('revives a crashed service on the port it already holds', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('revive')
 			const config: ServiceConfig = {
 				type: 'revive-svc',
@@ -2915,7 +2942,7 @@ describe('services plugin', () => {
 
 		it('leaves the service failed once the retry budget is spent', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('budget')
 			const config: ServiceConfig = {
 				type: 'budget-svc',
@@ -2941,7 +2968,7 @@ describe('services plugin', () => {
 
 		it('without a policy a crash stays a crash', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('nopolicy')
 			const config: ServiceConfig = {
 				type: 'nopolicy-svc',
@@ -2964,7 +2991,7 @@ describe('services plugin', () => {
 
 		it('a queued revival rides along on the failed status change', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('event')
 			const config: ServiceConfig = {
 				type: 'event-svc',
@@ -3002,7 +3029,7 @@ describe('services plugin', () => {
 
 		it('the failure that spends the budget carries no revival', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('terminal')
 			const config: ServiceConfig = {
 				type: 'terminal-svc',
@@ -3093,7 +3120,7 @@ describe('services plugin', () => {
 
 		it('an explicit stop calls off a queued revival', async () => {
 			const platform = createNodePlatform()
-			const executor = new ServiceExecutor(silentLogger, new PortPool(), { fs: platform.fs, process: platform.process })
+			const executor = new ServiceExecutor(silentLogger, new PortPool(), { environment: UNCONFINED, fs: platform.fs, process: platform.process })
 			const path = marker('stop')
 			const config: ServiceConfig = {
 				type: 'stop-svc',

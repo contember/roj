@@ -44,6 +44,14 @@ const BOOTSTRAP_GIT_ENV = {
 	GIT_COMMITTER_EMAIL: 'standalone@roj.local',
 }
 
+/** The repository can be bound into a sandbox, so this server does not run its hooks. */
+const NO_REPO_PROGRAMS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
+
+/** Holds the worktrees of an instance's sessions, each directly in it. */
+export function sessionWorktreesDir(dataPath: string, instanceId: string): string {
+	return join(dataPath, 'instances', instanceId, 'sessions')
+}
+
 export class GitInstanceFs {
 	constructor(
 		private readonly dataPath: string,
@@ -59,7 +67,7 @@ export class GitInstanceFs {
 	}
 
 	worktreeDir(instanceId: string, sessionId: string): string {
-		return join(this.instanceDir(instanceId), 'sessions', sessionId)
+		return join(sessionWorktreesDir(this.dataPath, instanceId), sessionId)
 	}
 
 	/**
@@ -111,7 +119,7 @@ export class GitInstanceFs {
 			throw new Error(`Path exists but is not a registered worktree of ${repoDir}: ${worktreePath}`)
 		}
 
-		await mkdir(join(this.instanceDir(instanceId), 'sessions'), { recursive: true })
+		await mkdir(sessionWorktreesDir(this.dataPath, instanceId), { recursive: true })
 		await this.git(
 			['worktree', 'add', '-b', `session/${sessionId}`, worktreePath, 'main'],
 			{ cwd: repoDir },
@@ -172,7 +180,7 @@ export class GitInstanceFs {
 		opts: { cwd?: string; input?: string; env?: Record<string, string> } = {},
 	): Promise<string> {
 		const env = opts.env ? { ...process.env, ...opts.env } : process.env
-		const child = execFileAsync('git', args, { cwd: opts.cwd, env })
+		const child = execFileAsync('git', [...NO_REPO_PROGRAMS, ...args], { cwd: opts.cwd, env })
 		if (opts.input !== undefined) {
 			child.child.stdin?.end(opts.input)
 		}

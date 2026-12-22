@@ -10,7 +10,8 @@ import { resolve } from 'node:path'
 import type { SessionCloseReason } from '~/core/plugins/plugin-builder.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import type { Result } from '~/lib/utils/result.js'
-import { inheritHostEnv } from '~/lib/utils/host-env.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
+import { prepareWorkspaceCommand, type PreparedCommand, probeSandbox } from '~/lib/sandbox/workspace-command.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ChildProcess, ProcessRunner } from '~/platform/process.js'
@@ -20,9 +21,6 @@ import type { ServiceConfig, ServiceStartArgs, ServiceStatus, ServiceStopSource 
 import type { ToolError } from '../../core/tools/executor.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import { RingBuffer } from '../../lib/logger/ring-buffer.js'
-
-/** Dev servers and package runners keep scratch files in the host's temp dir, which can be per-user. */
-const SERVICE_ENV_VARS = ['TMPDIR']
 
 // ============================================================================
 // PID start-time helper (Linux only)
@@ -163,6 +161,8 @@ const DEFAULT_RESTART_HEALTHY_AFTER_MS = 60_000
 export interface ServiceExecutorDeps {
 	fs: FileSystem
 	process: ProcessRunner
+	/** The owning session's; its services run confined when it is sandboxed. */
+	environment: SessionEnvironment
 	/** Durable pid record, swept at agent boot. Optional so embedders without a data dir still work. */
 	pidRegistry?: Pick<ServicePidRegistry, 'record' | 'forget'>
 	/** Test seam for process-group failure handling. */
@@ -221,6 +221,7 @@ export class ServiceExecutor {
 	private readonly portPool: PortPool
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
+	private readonly environment: SessionEnvironment
 	private readonly pidRegistry?: Pick<ServicePidRegistry, 'record' | 'forget'>
 	private readonly killProcess: typeof process.kill
 	private readonly hookTimeoutMs: number
@@ -242,6 +243,9 @@ export class ServiceExecutor {
 		this.portPool = portPool
 		this.fs = deps.fs
 		this.processRunner = deps.process
+		// The type cannot stop a JavaScript host, and without the environment a sandboxed session would run unconfined.
+		if (!deps.environment) throw new Error('ServiceExecutor requires the session environment')
+		this.environment = deps.environment
 		this.pidRegistry = deps.pidRegistry
 		this.killProcess = deps.kill ?? process.kill
 		this.hookTimeoutMs = deps.hookTimeoutMs ?? DEFAULT_SERVICE_HOOK_TIMEOUT_MS
@@ -504,16 +508,24 @@ export class ServiceExecutor {
 		}
 
 		let command: string
-		let serviceEnv: Record<string, string> | undefined
+		let prepared: PreparedCommand
+		const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
+		const shellFlag = process.platform === 'win32' ? '/c' : '-c'
 		try {
 			const commandResolver = config.command
 			command = typeof commandResolver === 'function'
 				? await this.withDeadline(`Service '${config.type}' command resolver`, () => commandResolver(startArgs))
 				: commandResolver
 			const envResolver = config.env
-			serviceEnv = typeof envResolver === 'function'
+			const serviceEnv = typeof envResolver === 'function'
 				? await this.withDeadline(`Service '${config.type}' env resolver`, () => envResolver(startArgs))
 				: envResolver
+			prepared = await prepareWorkspaceCommand(
+				{ file: shell, args: [shellFlag, command], cwd, env: { ...serviceEnv, PORT: String(port) }, network: true, longRunning: true },
+				{ ...this.environment, workspaceDir },
+			)
+			// A live launcher is no sign of a live service: one that cannot set its sandbox up would look ready.
+			if (prepared.probe) await probeSandbox(this.processRunner, prepared.probe, cwd)
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error)
 			const errorMessage = `Service '${config.type}' start resolver failed: ${message}`
@@ -532,12 +544,9 @@ export class ServiceExecutor {
 			return Err({ message: 'Service executor is closing', recoverable: false })
 		}
 
-		const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
-		const shellFlag = process.platform === 'win32' ? '/c' : '-c'
-
-		const child = this.processRunner.spawn(shell, [shellFlag, command], {
+		const child = this.processRunner.spawn(prepared.file, prepared.args, {
 			cwd,
-			env: { ...inheritHostEnv(SERVICE_ENV_VARS), ...serviceEnv, PORT: String(port) },
+			env: prepared.env,
 			detached: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		})
@@ -655,6 +664,16 @@ export class ServiceExecutor {
 		child.stdout?.on('data', onStdout)
 		child.stderr?.on('data', onStderr)
 		child.on('close', bufferClose)
+		if (prepared.confined) {
+			// The sandbox outlives its main command while a helper runs, and keeps the output open, so `close` would
+			// never report the crash. During a stop the group is still shutting down gracefully.
+			child.on('exit', () => {
+				const current = this.services.get(config.type)
+				if (current?.process === child && current.status === 'stopping') return
+				const killed = this.killProcessGroup(pid)
+				if (!killed.ok) this.logger.error('Could not end the sandbox of an exited service', killed.error, { serviceType: config.type, pid })
+			})
+		}
 
 		// Capture start time immediately so a later PID-reuse check can distinguish
 		// "our process" from "an unrelated process that grabbed this PID after ours died"

@@ -29,11 +29,16 @@
 import { definePlugin } from '~/core/plugins/index.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import { sessionIdSchema } from '~/core/sessions/schema.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { Logger } from '~/lib/logger/logger.js'
+import { SandboxError } from '~/lib/sandbox/layout.js'
+import { prepareWorkspaceCommand, probeSandbox, stderrOf } from '~/lib/sandbox/workspace-command.js'
+import { inheritHostEnv } from '~/lib/utils/host-env.js'
 import { Ok } from '~/lib/utils/result.js'
+import type { FileSystem } from '~/platform/fs.js'
 import type { FsRevision } from '~/platform/fs-revision.js'
 import type { GitClient } from '~/platform/git.js'
-import type { ProcessRunner } from '~/platform/process.js'
+import type { ExecFileResult, ProcessRunner } from '~/platform/process.js'
 import { isLiveScheduler } from '~/platform/scheduler.js'
 import z from 'zod/v4'
 
@@ -93,7 +98,8 @@ export interface GitStatusPluginConfig {
 interface GitStatusCallContext {
 	sessionId: SessionId
 	sessionState: { workspaceDir?: string }
-	platform: { git?: GitClient; process: ProcessRunner; fsRevision?: FsRevision }
+	environment: SessionEnvironment
+	platform: { fs: FileSystem; git?: GitClient; process: ProcessRunner; fsRevision?: FsRevision }
 	logger: Logger
 	notify: (type: 'git_status_changed', payload: GitStatusChanged) => void
 	pluginContext: GitStatusPluginContext
@@ -166,20 +172,20 @@ async function refresh(ctx: GitStatusCallContext): Promise<GitStatusSnapshot | n
 		if (revision !== undefined && gated?.revision === revision) return gated.snapshot
 
 		const git = ctx.platform.git
-		const processRunner = ctx.platform.process
+		const gitRunner = workspaceGitRunner(ctx)
 
 		let baseBranch = ctx.pluginConfig?.baseBranch ?? entry.defaultBranch
 		if (!baseBranch) {
 			const detected = git
 				? await detectDefaultBranchOverPort(git, workdir)
-				: await detectDefaultBranch(processRunner, workdir)
+				: await detectDefaultBranch(gitRunner)
 			baseBranch = detected ?? DEFAULT_BRANCH_FALLBACK
 			entry.defaultBranch = baseBranch
 		}
 
 		const snapshot = git
 			? await computeGitStatusOverPort(git, workdir, baseBranch, ctx.pluginConfig?.missingBase)
-			: await computeGitStatus(processRunner, workdir, baseBranch, ctx.pluginConfig?.missingBase)
+			: await computeGitStatus(gitRunner, baseBranch, ctx.pluginConfig?.missingBase)
 		if (!snapshot) {
 			ctx.logger.warn('git-status: snapshot failed', { sessionId, workdir, baseBranch })
 			return null
@@ -254,20 +260,20 @@ async function detectDefaultBranchOverPort(git: GitClient, workdir: string): Pro
 	}
 }
 
-async function computeGitStatus(process: ProcessRunner, workdir: string, baseBranch: string, missingBase?: 'all'): Promise<GitStatusSnapshot | null> {
-	let countOutput = await runGit(process, workdir, ['rev-list', '--count', `${baseBranch}..HEAD`])
-	if (countOutput === null && missingBase === 'all' && await isMissingRef(process, workdir, baseBranch)) {
-		countOutput = await runGit(process, workdir, ['rev-list', '--count', 'HEAD'])
+async function computeGitStatus(git: GitRunner, baseBranch: string, missingBase?: 'all'): Promise<GitStatusSnapshot | null> {
+	let countOutput = await runGit(git, ['rev-list', '--count', `${baseBranch}..HEAD`])
+	if (countOutput === null && missingBase === 'all' && await isMissingRef(git, baseBranch)) {
+		countOutput = await runGit(git, ['rev-list', '--count', 'HEAD'])
 	}
 	if (countOutput === null) return null
 	const committedAhead = Number.parseInt(countOutput.trim(), 10)
 	if (!Number.isFinite(committedAhead)) return null
 
-	const statusOutput = await runGit(process, workdir, ['status', '--porcelain'])
+	const statusOutput = await runGit(git, ['status', '--porcelain'])
 	if (statusOutput === null) return null
 	const uncommittedFiles = countNonEmptyLines(statusOutput)
 
-	const logOutput = await runGit(process, workdir, ['log', '-1', '--format=%ct|%s', 'HEAD'])
+	const logOutput = await runGit(git, ['log', '-1', '--format=%ct|%s', 'HEAD'])
 	if (logOutput === null) return null
 
 	let lastCommitAt: number | null = null
@@ -283,9 +289,39 @@ async function computeGitStatus(process: ProcessRunner, workdir: string, baseBra
 	return { committedAhead, uncommittedFiles, lastCommitAt, lastCommitMessage }
 }
 
-async function isMissingRef(process: ProcessRunner, workdir: string, ref: string): Promise<boolean> {
+/** `execFile` of git over the session's workspace, whose repository configuration can name programs for git to run. */
+type GitRunner = (args: string[], options: { timeout: number; maxBuffer?: number }) => Promise<ExecFileResult>
+
+function workspaceGitRunner(ctx: GitStatusCallContext): GitRunner {
+	return async (args, options) => {
+		const prepared = await prepareWorkspaceCommand(
+			{
+				file: 'git',
+				args: [...GIT_READ, ...args],
+				cwd: ctx.sessionState.workspaceDir,
+				env: ctx.environment.sandboxed ? undefined : hostGitEnv(),
+				network: false,
+			},
+			ctx.environment,
+		)
+		try {
+			return await ctx.platform.process.execFile(prepared.file, prepared.args, { ...options, cwd: ctx.sessionState.workspaceDir, env: prepared.env })
+		} catch (error) {
+			// A program of the workspace can print the same, so only the probe, which runs none, says whether it is true.
+			if (prepared.probe && stderrOf(error).startsWith('bwrap: ')) await probeSandbox(ctx.platform.process, prepared.probe, ctx.sessionState.workspaceDir)
+			throw error
+		}
+	}
+}
+
+/** Where a host's own git looks for configuration, e.g. to switch off hooks; a confined one starts clean. */
+function hostGitEnv(): Record<string, string> {
+	return inheritHostEnv(['XDG_CONFIG_HOME', ...Object.keys(process.env).filter(name => name.startsWith('GIT_'))])
+}
+
+async function isMissingRef(git: GitRunner, ref: string): Promise<boolean> {
 	try {
-		await process.execFile('git', [...GIT_READ, 'rev-parse', '--verify', '--quiet', ref], { cwd: workdir, timeout: GIT_TIMEOUT_MS })
+		await git(['rev-parse', '--verify', '--quiet', ref], { timeout: GIT_TIMEOUT_MS })
 		return false
 	} catch (error) {
 		if (error instanceof Error && 'code' in error && error.code === 1) return true
@@ -293,8 +329,8 @@ async function isMissingRef(process: ProcessRunner, workdir: string, ref: string
 	}
 }
 
-async function detectDefaultBranch(process: ProcessRunner, workdir: string): Promise<string | null> {
-	const output = await runGit(process, workdir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+async function detectDefaultBranch(git: GitRunner): Promise<string | null> {
+	const output = await runGit(git, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
 	if (output === null) return null
 	const trimmed = output.trim()
 	if (!trimmed.startsWith('origin/')) return null
@@ -302,13 +338,19 @@ async function detectDefaultBranch(process: ProcessRunner, workdir: string): Pro
 	return branch.length > 0 ? branch : null
 }
 
-async function runGit(process: ProcessRunner, workdir: string, args: string[]): Promise<string | null> {
+async function runGit(git: GitRunner, args: string[]): Promise<string | null> {
 	try {
-		const { stdout } = await process.execFile('git', [...GIT_READ, ...args], { cwd: workdir, timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 })
+		const { stdout } = await git(args, { timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 })
 		return stdout
-	} catch {
+	} catch (error) {
+		// Not a matter of this repository: the refresh logs what the host has to change.
+		if (error instanceof SandboxError || isMissingProgram(error)) throw error
 		return null
 	}
+}
+
+function isMissingProgram(error: unknown): boolean {
+	return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
 function subjectOf(message: string): string | null {

@@ -54,7 +54,7 @@ export function isUnder(root: string, target: string): boolean {
  * a not-yet-created file is judged by the directory it would land in.
  * Null when a component exists but cannot be resolved.
  */
-async function canonicalize(fs: FileSystem, path: string): Promise<string | null> {
+export async function canonicalize(fs: FileSystem, path: string): Promise<string | null> {
 	const missing: string[] = []
 	let current = path
 	for (;;) {
