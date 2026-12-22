@@ -969,7 +969,9 @@ export class ServiceExecutor {
 			await this.processRunner.execFile(probe.file, probe.args, { cwd, env: probe.env, timeout: SANDBOX_PROBE_TIMEOUT_MS })
 		} catch (error) {
 			// The message of a failed execFile repeats the whole command line.
-			const reason = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : ''
+			const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+			const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : ''
+			const reason = missing ? `${probe.file} is not on the host's PATH, or the working directory is missing` : stderr
 			throw new Error(`the sandbox cannot start${reason ? `: ${reason}` : ''}`, { cause: error })
 		}
 	}

@@ -184,8 +184,8 @@ describe('sandbox settings reach the session', () => {
 		expect(await sessionSandboxedUnder({ presets: [probePreset(false)], sandboxed: true })).toBe(false)
 	}, 15_000)
 
-	it('sandboxes a session in the worktree that the server makes for it', async () => {
-		const workspace = await withServer({ presets: [probePreset(true)] }, async (handle) => {
+	it.each([undefined, '/srv/workspaces-of-another-host'])('sandboxes a session in the worktree that the server makes for it (workspacesDir %s)', async (workspacesDir) => {
+		const workspace = await withServer({ presets: [probePreset(true)], workspacesDir }, async (handle) => {
 			const response = await fetch(`http://127.0.0.1:${handle.port}/api/v1/rpc`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },

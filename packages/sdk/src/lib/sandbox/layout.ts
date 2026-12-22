@@ -10,7 +10,7 @@
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { canonicalize, isUnder } from '~/core/file-store/containment.js'
-import type { FileSystem } from '~/platform/fs.js'
+import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ShellGrant, ShellMask } from '~/platform/shell.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
 
@@ -20,8 +20,8 @@ export const VIRTUAL_WORKSPACE = '/home/user/workspace'
 
 export const SESSION_ID_PLACEHOLDER = '{sessionId}'
 
-export class SandboxLayoutError extends Error {
-	override readonly name = 'SandboxLayoutError'
+export class SandboxError extends Error {
+	override readonly name = 'SandboxError'
 }
 
 export interface SandboxedPreset {
@@ -67,7 +67,7 @@ export class SandboxLayout {
 	private readonly presets: ReadonlyMap<string, readonly ExtraBind[]>
 	private homes: Promise<HostHomes> | undefined
 
-	/** Throws {@link SandboxLayoutError} when commands could change what a later command mounts. */
+	/** Throws {@link SandboxError} when commands could change what a later command mounts. */
 	constructor(private readonly fs: FileSystem, options: SandboxLayoutOptions) {
 		this.dataDir = resolve(options.dataDir)
 		this.sessionsDir = join(this.dataDir, 'sessions')
@@ -78,14 +78,15 @@ export class SandboxLayout {
 			const path = resolve(workspaceDir)
 			if (!path.includes(SESSION_ID_PLACEHOLDER)) shared.push(path)
 			else if (dirname(path).includes(SESSION_ID_PLACEHOLDER)) {
-				throw new SandboxLayoutError(`Cannot sandbox preset '${id}': only the last part of its workspaceDir may contain ${SESSION_ID_PLACEHOLDER}, not ${workspaceDir}.`)
+				throw new SandboxError(`Cannot sandbox preset '${id}': only the last part of its workspaceDir may contain ${SESSION_ID_PLACEHOLDER}, not ${workspaceDir}.`)
 			} else parents.push(dirname(path))
 		}
 		this.workspaceParents = [...new Set(parents)]
 		this.sharedWorkspaces = [...new Set(shared)]
 		this.presets = new Map(options.presets.map(({ id, binds }) => [id, binds]))
 		this.assertApart([...this.presets.values()].flat())
-		for (const binds of this.presets.values()) this.assertPlaces(binds)
+		const all = [...this.presets.values()].flat()
+		for (const binds of this.presets.values()) this.assertPlaces(binds, all)
 	}
 
 	/** Undefined for a preset that is not sandboxed. */
@@ -114,19 +115,19 @@ export class SandboxLayout {
 		const configured = [...this.presets.values()].flat()
 		if (binds.every((bind) => configured.some((known) => isSameBind(known, bind)))) return
 		this.assertApart([...configured, ...binds])
-		this.assertPlaces(binds)
+		this.assertPlaces(binds, [...configured, ...binds])
 	}
 
 	assertSession({ sessionDir, workspaceDir }: SessionDirectories): void {
 		if (dirname(resolve(sessionDir)) !== this.sessionsDir) {
-			throw new SandboxLayoutError(`Cannot sandbox the session: ${sessionDir} is not directly in ${this.sessionsDir}.`)
+			throw new SandboxError(`Cannot sandbox the session: ${sessionDir} is not directly in ${this.sessionsDir}.`)
 		}
 		if (!workspaceDir) return
 		const path = resolve(workspaceDir)
 		if (path === resolve(sessionDir) || this.sharedWorkspaces.includes(path)) return
 		if (this.workspaceParents.includes(dirname(path)) && dirname(path) !== this.sessionsDir) return
 		const known = [...this.workspaceParents.map((parent) => `directly in ${parent}`), ...this.sharedWorkspaces]
-		throw new SandboxLayoutError(
+		throw new SandboxError(
 			`Cannot sandbox the session: its workspace ${workspaceDir} is not where the configuration places workspaces (${known.join(' or ') || 'none is configured'}). Set 'workspacesDir' to the directory that holds the workspaces.`,
 		)
 	}
@@ -145,27 +146,28 @@ export class SandboxLayout {
 		}
 		for (const { path, mode } of binds) {
 			if (mode === 'rw' || !isUnder(resolve(path), this.sessionsDir)) continue
-			throw new SandboxLayoutError(`Cannot sandbox the sessions: the bind ${path} contains ${this.sessionsDir}, so commands could read other sessions there. Bind the directory they need instead.`)
+			throw new SandboxError(`Cannot sandbox the sessions: the bind ${path} contains ${this.sessionsDir}, so commands could read other sessions there. Bind the directory they need instead.`)
 		}
 		for (const mounted of [...shared, ...binds.map(bindSource)]) {
 			for (const other of [...parents, ...writable]) if (isInside(other.path, mounted.path)) throw conflict(mounted, other)
 		}
 	}
 
-	/** Mounting creates a missing place, so no place may lie where commands can write either. */
-	private assertPlaces(binds: readonly ExtraBind[]): void {
+	/** Mounting creates a missing place, so no place may lie where commands of any preset can write either. */
+	private assertPlaces(binds: readonly ExtraBind[], all: readonly ExtraBind[]): void {
 		const virtual = [VIRTUAL_SESSION, VIRTUAL_WORKSPACE]
 		const parents = [this.sessionsDir, ...this.workspaceParents]
+		const writable = [...this.sharedWorkspaces, ...all.filter((bind) => bind.mode === 'rw').map((bind) => resolve(bind.path))]
 		for (const bind of binds) {
 			const place = bindPlace(bind)
 			const refuse = (other: string): never => {
-				throw new SandboxLayoutError(`Cannot sandbox the sessions: the bind ${bind.path} is mounted at ${place}, which overlaps ${other}. Mount it somewhere else.`)
+				throw new SandboxError(`Cannot sandbox the sessions: the bind ${bind.path} is mounted at ${place}, which overlaps ${other}. Mount it somewhere else.`)
 			}
 			for (const other of virtual) if (isUnder(other, place)) refuse(other)
-			for (const other of parents) if (isInside(other, place)) refuse(other)
-			for (const other of this.sharedWorkspaces) {
-				if (isInside(other, place) || (other === place && resolve(bind.path) !== other)) refuse(other)
-			}
+			// A place inside another bind is created in that bind's source.
+			const created = [place, ...binds.flatMap((outer) => isInside(bindPlace(outer), place) ? [join(resolve(outer.path), relative(bindPlace(outer), place))] : [])]
+			for (const path of created) for (const other of [...parents, ...writable]) if (isInside(other, path)) refuse(other)
+			for (const other of this.sharedWorkspaces) if (other === place && resolve(bind.path) !== other) refuse(other)
 			if (bind.mode === 'ro') continue
 			for (const other of [...virtual, ...parents]) if (isUnder(place, other)) refuse(other)
 			for (const other of [...this.sharedWorkspaces, ...binds.map(bindPlace)]) if (isInside(place, other)) refuse(other)
@@ -229,20 +231,31 @@ export class SessionSandbox {
 		return { hidden, grants: grants.sort((a, b) => depth(a.path) - depth(b.path)), masks }
 	}
 
-	/** Masks over the host's own record of the session, at every place where a grant exposes it. */
+	/**
+	 * Masks over the host's own record of the session, at every place where a grant exposes it.
+	 * No command starts without them, so none can replace what a later mask is mounted on.
+	 */
 	private async recordMasks(grants: readonly ShellGrant[], sessionDir: string): Promise<ShellMask[]> {
-		// What is missing, or is no longer what the host made, holds no record.
-		const present: { name: string; mask: (path: string) => ShellMask }[] = []
-		for (const entry of await this.fs.readdir(sessionDir, { withFileTypes: true })) {
-			if (entry.name === EVENTS_DIR && entry.isDirectory()) present.push({ name: entry.name, mask: (path) => ({ path, kind: 'directory' }) })
-			if (entry.name === SESSION_LOG_FILE && entry.isFile()) {
-				const source = await this.layout.emptyFile()
-				present.push({ name: entry.name, mask: (path) => ({ path, kind: 'file', source }) })
-			}
+		await this.createRecord(sessionDir)
+		const source = await this.layout.emptyFile()
+		return grants.flatMap(({ path, source: from = path }): ShellMask[] => {
+			if (!isUnder(from, sessionDir)) return []
+			const place = join(path, relative(from, sessionDir))
+			return [{ path: join(place, EVENTS_DIR), kind: 'directory' }, { path: join(place, SESSION_LOG_FILE), kind: 'file', source }]
+		})
+	}
+
+	/** The host writes its record when it has something to say, which can be after the first command. */
+	private async createRecord(sessionDir: string): Promise<void> {
+		const fs = confineFs(this.fs, [sessionDir], { links: 'refuse' })
+		const kinds = async () => new Map((await fs.readdir(sessionDir, { withFileTypes: true })).map((entry) => [entry.name, entry]))
+		const before = await kinds()
+		if (!before.has(EVENTS_DIR)) await fs.mkdir(join(sessionDir, EVENTS_DIR), { recursive: true })
+		if (!before.has(SESSION_LOG_FILE)) await fs.appendFile(join(sessionDir, SESSION_LOG_FILE), '')
+		const after = await kinds()
+		if (!after.get(EVENTS_DIR)?.isDirectory() || !after.get(SESSION_LOG_FILE)?.isFile()) {
+			throw new SandboxError(`Cannot sandbox the session: ${EVENTS_DIR} has to be a directory and ${SESSION_LOG_FILE} a file in ${sessionDir}. Something else took their place.`)
 		}
-		return grants.flatMap(({ path, source = path }) =>
-			isUnder(source, sessionDir) ? present.map(({ name, mask }) => mask(join(path, relative(source, sessionDir), name))) : []
-		)
 	}
 
 	private async assertReal(paths: readonly (string | undefined)[]): Promise<void> {
@@ -251,7 +264,7 @@ export class SessionSandbox {
 			const expected = resolve(path)
 			const target = await canonicalize(this.fs, expected)
 			if (target === expected) continue
-			throw new SandboxLayoutError(
+			throw new SandboxError(
 				`Cannot sandbox the session: ${path} is reached through a link${target === null ? ' that leads nowhere' : `. Configure its real path, ${target}`}.`,
 			)
 		}
@@ -270,9 +283,9 @@ function isSameBind(a: ExtraBind, b: ExtraBind): boolean {
 	return resolve(a.path) === resolve(b.path) && a.mode === b.mode && bindPlace(a) === bindPlace(b)
 }
 
-function conflict(mounted: Directory, writable: Directory): SandboxLayoutError {
+function conflict(mounted: Directory, writable: Directory): SandboxError {
 	const where = mounted.path === writable.path ? 'is also' : 'lies inside'
-	return new SandboxLayoutError(
+	return new SandboxError(
 		`Cannot sandbox the sessions: ${mounted.label} ${mounted.path} ${where} ${writable.label} ${writable.path}, where their commands can write. Move one of them, so that neither contains the other.`,
 	)
 }

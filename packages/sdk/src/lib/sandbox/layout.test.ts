@@ -7,7 +7,7 @@ import { SessionId } from '~/core/sessions/schema.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
-import { SandboxLayout, SandboxLayoutError, type SandboxedPreset, type SandboxLayoutOptions } from './layout.js'
+import { SandboxLayout, SandboxError, type SandboxedPreset, type SandboxLayoutOptions } from './layout.js'
 
 const { fs } = createNodePlatform()
 const rw = (path: string, destPath?: string): ExtraBind => ({ path, destPath, mode: 'rw' })
@@ -48,10 +48,13 @@ describe('sandbox layout of a configuration', () => {
 		['a session placeholder above the last part', { workspaceDir: '/srv/{sessionId}/work' }, {}, 'only the last part of its workspaceDir'],
 		['a bind over the session', { binds: [ro('/srv/tools', '/home/user/session')] }, {}, 'which overlaps /home/user/session'],
 		['a writable bind inside the workspace', { binds: [rw('/srv/tools', '/home/user/workspace/tools')] }, {}, 'which overlaps /home/user/workspace'],
+		['a bind mounted inside a writable bind of another preset', {}, { presets: [{ id: 'a', binds: [rw('/srv/a')] }, { id: 'b', binds: [ro('/srv/tools', '/srv/a/tools')] }] }, 'which overlaps /srv/a'],
+		['a bind mounted inside a shared workspace of another preset', {}, { presets: [{ id: 'a', workspaceDir: '/srv/p', binds: [] }, { id: 'b', binds: [ro('/srv/tools', '/srv/p/tools')] }] }, 'which overlaps /srv/p'],
+		['a bind mounted in a workspace that another bind shows', { workspaceDir: '/srv/projects/one', binds: [ro('/srv/projects', '/mnt'), ro('/srv/tools', '/mnt/one/tools')] }, {}, 'which overlaps /srv/projects/one'],
 		['a bind over a shared workspace', { workspaceDir: '/srv/project', binds: [ro('/srv/tools', '/srv/project')] }, {}, 'which overlaps /srv/project'],
 	])('refuses %s', (_name, preset, options, message) => {
 		const build = () => layout(preset, options)
-		expect(build).toThrow(SandboxLayoutError)
+		expect(build).toThrow(SandboxError)
 		expect(build).toThrow(message)
 	})
 
@@ -119,7 +122,7 @@ describe('sessions of a sandboxed preset', () => {
 	})
 
 	it('keep a host with a refused configuration from starting', () => {
-		expect(() => start({ workspaceDir: '/' })).toThrow(SandboxLayoutError)
+		expect(() => start({ workspaceDir: '/' })).toThrow(SandboxError)
 		expect(() => start({ workspaceDir: '/', sandboxed: false })).not.toThrow()
 	})
 

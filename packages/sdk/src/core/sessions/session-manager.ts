@@ -34,7 +34,7 @@ import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
-import { SandboxLayout, SandboxLayoutError } from '~/lib/sandbox/layout.js'
+import { SandboxLayout, SandboxError } from '~/lib/sandbox/layout.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
 import { confineFs } from '~/platform/fs.js'
@@ -1575,7 +1575,7 @@ export class SessionManager {
 		try {
 			await this.sandboxLayout?.forPreset(preset.id)?.assertUsable({ sessionDir: this.getSessionDir(sessionId), workspaceDir })
 		} catch (error) {
-			if (error instanceof SandboxLayoutError) throw new SessionLoadError(ValidationErrors.invalid(error.message))
+			if (error instanceof SandboxError) throw new SessionLoadError(ValidationErrors.invalid(error.message))
 			throw error
 		}
 	}

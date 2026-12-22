@@ -173,8 +173,8 @@ export const resourcesPlugin = definePlugin('resources')
 				workspaceDir: ctx.environment.workspaceDir,
 			})
 			// Refused before anything is written there.
-			const { sandbox } = ctx.environment
-			if (sandbox instanceof SessionSandbox && !sandbox.coversWriting(ctx.environment, targetDir)) {
+			const { sandboxed, sandbox } = ctx.environment
+			if (sandboxed && sandbox instanceof SessionSandbox && !sandbox.coversWriting(ctx.environment, targetDir)) {
 				throw new Error(`Cannot inject into ${targetDir}: commands of a sandboxed session cannot write there. Choose a directory in the session or the workspace, or list it in 'extraBinds' with mode 'rw'.`)
 			}
 			const exec = makeExec(ctx.platform.process, ctx.environment)

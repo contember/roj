@@ -31,6 +31,7 @@ import type { SessionId } from '~/core/sessions/schema.js'
 import { sessionIdSchema } from '~/core/sessions/schema.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { Logger } from '~/lib/logger/logger.js'
+import { SandboxError } from '~/lib/sandbox/layout.js'
 import { prepareWorkspaceCommand } from '~/lib/sandbox/workspace-command.js'
 import { inheritHostEnv } from '~/lib/utils/host-env.js'
 import { Ok } from '~/lib/utils/result.js'
@@ -335,9 +336,15 @@ async function runGit(git: GitRunner, args: string[]): Promise<string | null> {
 	try {
 		const { stdout } = await git(args, { timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 })
 		return stdout
-	} catch {
+	} catch (error) {
+		// Not a matter of this repository: the refresh logs what the host has to change.
+		if (error instanceof SandboxError || isMissingProgram(error)) throw error
 		return null
 	}
+}
+
+function isMissingProgram(error: unknown): boolean {
+	return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
 function subjectOf(message: string): string | null {

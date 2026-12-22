@@ -5,9 +5,11 @@
  * Unlike the shell tool, paths keep their host names: presets and worktrees refer to them.
  */
 
+import { resolve } from 'node:path'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import { inheritHostEnv } from '~/lib/utils/host-env.js'
 import { bwrapInvocation } from './bwrap.js'
+import { SandboxError } from './layout.js'
 
 export interface WorkspaceCommand {
 	file: string
@@ -34,12 +36,12 @@ export async function prepareWorkspaceCommand(command: WorkspaceCommand, environ
 	if (!environment.sandboxed) return unconfined(command)
 	const { sandbox } = environment
 	if (sandbox === 'host') return unconfined(command)
-	if (!sandbox) throw new Error('This session runs commands sandboxed, but the host cannot confine them.')
+	if (!sandbox) throw new SandboxError('This session runs commands sandboxed, but the host cannot confine them.')
 
 	const { home, ...mounts } = await sandbox.hostMounts(environment)
 	const sandboxed = {
 		...mounts,
-		cwd: command.cwd ?? environment.workspaceDir ?? environment.sessionDir,
+		cwd: resolve(command.cwd ?? environment.workspaceDir ?? environment.sessionDir),
 		network: command.network,
 		dieWithParent: !command.longRunning,
 		newSession: !command.longRunning,

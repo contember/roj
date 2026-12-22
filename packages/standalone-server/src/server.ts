@@ -91,7 +91,8 @@ export async function startStandaloneServer(options: StartStandaloneOptions): Pr
 	})
 
 	// Forwarded whole: bootstrap folds the SessionDefaults, so nothing is dropped here.
-	const workspacesDir = options.workspacesDir ?? sessionWorktreesDir(config.dataPath, instance.id)
+	// Not the configured one: this server makes the workspaces itself, always there.
+	const workspacesDir = sessionWorktreesDir(config.dataPath, instance.id)
 	const services = bootstrap(config, { ...options, presets, workspacesDir }, createBunPlatform())
 	const { logger } = services
 	warnIfStandaloneExposed(config.host, logger)

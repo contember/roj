@@ -3,7 +3,7 @@
  * workspace's git configuration names must all find neither the host's processes nor its home directory.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
+import { silentLogger } from '~/lib/logger/logger.js'
 import { gitStatusPlugin } from '~/plugins/git-status/index.js'
 import { postInjectRules } from '~/plugins/resources/post-inject.js'
 import { resourcesPlugin } from '~/plugins/resources/plugin.js'
@@ -207,6 +208,18 @@ describe('workspace process isolation', () => {
 		expect(await readFile(join(targetDir, 'written.txt'), 'utf-8')).toBe('ok\n')
 	})
 
+	it('unsandboxed: a resource goes anywhere, also when only the shell tool is sandboxed', async () => {
+		const targetDir = join(root, 'target')
+		await mkdir(targetDir)
+		harness = new TestHarness({
+			presets: [{ ...createTestPreset({ workspaceDir, plugins: [resourcesPlugin.configure({ targetDir }), shellPlugin.configure({ cwd: '/tmp', sandboxed: true })] }), sandboxed: false }],
+			llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			systemPlugins: [resourcesPlugin, shellPlugin],
+		})
+		expect((await inject(await harness.createSession('test'))).ok).toBe(true)
+		expect(await platform.fs.readdir(targetDir)).toEqual(['a.txt'])
+	})
+
 	describe('sandboxed: what the command controls cannot widen its sandbox', () => {
 		/** A stand-in for bwrap that the workspace brings along. */
 		const plantLauncher = async () => {
@@ -306,6 +319,21 @@ describe('workspace process isolation', () => {
 			expect(await readFile(join(sessionDir, 'session.log'), 'utf-8')).toBe('logged')
 		})
 
+		runIt("the host's record is covered before the host writes it", async () => {
+			const { sessionDir } = await sandboxedEnvironment()
+			const script = [`cat '${sessionDir}/session.log' && echo readable`, `mv '${sessionDir}/session.log' '${sessionDir}/moved' 2>/dev/null || echo log`, `rmdir '${sessionDir}/.events' 2>/dev/null || echo events`].join('; ')
+			expect(await confinedShell(script)).toBe('readable\nlog\nevents\n')
+		})
+
+		for (const name of ['session.log', '.events']) {
+			it(`does not run a command when something else took the place of ${name}`, async () => {
+				const environment = await sandboxedEnvironment()
+				await symlink(join(root, 'elsewhere'), join(environment.sessionDir, name))
+				await expect(prepareWorkspaceCommand({ file: 'true', args: [], network: false }, environment)).rejects.toThrow('took their place')
+				expect(await platform.fs.exists(join(root, 'elsewhere'))).toBe(false)
+			})
+		}
+
 		for (const replaced of ['session', 'workspace']) {
 			it(`does not mount a ${replaced} directory that became a link`, async () => {
 				const environment = await sandboxedEnvironment()
@@ -398,6 +426,24 @@ describe('workspace process isolation', () => {
 		const beat = await readFile(join(workspaceDir, 'beat.txt'), 'utf-8')
 		await Bun.sleep(300)
 		expect(await readFile(join(workspaceDir, 'beat.txt'), 'utf-8')).toBe(beat)
+	})
+
+	it('sandboxed: a host without bubblewrap learns what is missing', async () => {
+		await git(workspaceDir, 'init', '-q', '-b', 'main')
+		await git(workspaceDir, 'commit', '-q', '--allow-empty', '-m', 'first')
+		const service: ServiceConfig = { type: 'plain', description: 'plain', command: 'sleep 60' }
+		const warn = spyOn(silentLogger, 'warn')
+		const path = process.env.PATH
+		process.env.PATH = join(root, 'empty')
+		try {
+			const session = await startSession(true, [servicePlugin.configure({ services: [service], portPool: new PortPool() })], ['plain'])
+			expect(JSON.stringify(await session.callPluginMethod('services.start', { serviceType: 'plain' }))).toContain("bwrap is not on the host's PATH")
+			await session.callPluginMethod('git-status.refresh', {})
+			expect(JSON.stringify(warn.mock.calls)).toContain('bwrap')
+		} finally {
+			process.env.PATH = path
+			warn.mockRestore()
+		}
 	})
 
 	runIt('sandboxed: a service whose sandbox cannot start is not reported ready', async () => {

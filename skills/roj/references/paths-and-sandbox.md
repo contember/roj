@@ -70,7 +70,7 @@ A sandbox is assembled from host paths each time a command starts, so none of th
 |---|---|
 | Session directory | `<dataPath>/sessions/<sessionId>`; nothing to configure |
 | Workspace set by the preset | One fixed `workspaceDir` that all its sessions share, or `/some/dir/{sessionId}`: the placeholder may only be the last part |
-| Workspace the host names when it creates a session | Directly in `workspacesDir`, a top-level setting next to `presets` |
+| Workspace the host names when it creates a session | Directly in `workspacesDir`, a top-level setting next to `presets`. The standalone server makes the workspaces itself and does not use the setting |
 | Bind (`extraBinds`, `sandbox.writablePaths`) | Anywhere outside the directories that commands write to |
 
 - **No nesting.** The directory of the sessions, the directories of the workspaces, shared workspaces and writable binds must not contain one another, and no bind may lie inside one of them. The same goes for the places binds are mounted at (`destPath`). A read-only bind around workspaces or other binds is fine, and so is naming the very same directory twice; no bind may contain the sessions, not even a read-only one.
@@ -87,9 +87,10 @@ In a sandboxed session these run in bwrap too, whatever `sandbox.enabled` of the
 - Paths keep their **real host names** (service `cwd`, `targetDir`, worktree pointers); there is no `/home/user/workspace` alias.
 - Writable: `sessionDir`, `workspaceDir`, writable binds, `/tmp` and the home directory. A resource's `targetDir` has to be in one of the first three, or the injection is refused.
 - `/tmp` and home start empty for every command and end with it. To keep a package cache, bind a directory for it: `{ path: '/srv/cache/bun', destPath: '/home/user/.bun', mode: 'rw' }`. All sessions of the preset share it.
+- The host's own git reads the configuration of a repository it works on. When that repository is a writable bind, commands can change it, so bind it read-only unless they have to commit.
 - A toolchain, config file or socket under `/home`, `/root`, `/tmp`, `/run`, the host's home or the data path needs a bind. So does the main repository of a git worktree, or git status reports nothing.
 - They get the shell plugin's `extraBinds` and `writablePaths`, else the top-level `extraBinds`: one list for the whole session. A bind whose source is missing keeps the command from starting; a service then reports `the sandbox cannot start`.
-- Services and post-inject commands have network, git polling has none. With network a command reaches everything that listens on the host's loopback, so a program there that acts on files or processes for its callers needs a sandbox of its own.
+- Services and post-inject commands have network, git polling has none. With network a command reaches everything that listens on the host's loopback or on an abstract socket, so a program there that acts on files or processes for its callers needs a sandbox of its own.
 - A service ends with its main command: helpers it left in the background are killed.
 - From the host's environment they inherit only the basics listed for services in `presets.md`, without `TMPDIR`.
 
