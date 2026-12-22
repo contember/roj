@@ -22,8 +22,8 @@ class BunWebSocketClientAdapter implements IWebSocket {
 	onerror: ((error: Error) => void) | null = null
 	onmessage: ((data: string) => void) | null = null
 
-	constructor(url: string) {
-		this.ws = new WebSocket(url)
+	constructor(url: string, headers: Record<string, string>) {
+		this.ws = new WebSocket(url, { headers })
 
 		this.ws.onopen = () => {
 			this.onopen?.()
@@ -65,10 +65,18 @@ class BunWebSocketClientAdapter implements IWebSocket {
 /**
  * Bun WebSocket client factory.
  */
-export const bunWebSocketFactory: IWebSocketFactory = {
-	create(url: string): IWebSocket {
-		return new BunWebSocketClientAdapter(url)
-	},
+export const bunWebSocketFactory: IWebSocketFactory = createBunWebSocketFactory(() => ({}))
+
+/**
+ * Create a Bun WebSocket client factory that sends HTTP headers with the upgrade request.
+ * `getHeaders` runs for each connection, reconnects included.
+ */
+export function createBunWebSocketFactory(getHeaders: () => Record<string, string>): IWebSocketFactory {
+	return {
+		create(url: string): IWebSocket {
+			return new BunWebSocketClientAdapter(url, getHeaders())
+		},
+	}
 }
 
 /**

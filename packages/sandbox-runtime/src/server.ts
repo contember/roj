@@ -8,8 +8,8 @@
 import type { Config, LLMMiddleware, Logger, SessionDefaults, SessionId } from '@roj-ai/sdk'
 import { bootstrap, createSystemFromServices, loadConfig, validateConfig } from '@roj-ai/sdk'
 import { type AppEnv, createApp } from '@roj-ai/sdk/transport/http/app'
-import { createAgentTransport, type IAgentTransport, ServerAdapter } from '@roj-ai/sdk/transport/adapter'
-import { bunWebSocketFactory, createBunWebSocketHandlers } from '@roj-ai/transport/bun'
+import { CONNECTION_ID_HEADER, ConnectionConfirmation, createAgentTransport, type IAgentTransport, ServerAdapter } from '@roj-ai/sdk/transport/adapter'
+import { createBunWebSocketFactory, createBunWebSocketHandlers } from '@roj-ai/transport/bun'
 import type { Hono } from 'hono'
 import { createBunPlatform, createServerLifecycle, runServerStartup, shutdownFromSignal } from '@roj-ai/sdk/bun-platform'
 import { SANDBOX_RUNTIME_NAME, SANDBOX_RUNTIME_VERSION } from './info.js'
@@ -69,7 +69,8 @@ export async function startServer(options: StartServerOptions): Promise<ServerHa
 
 	// Auto-detect mode from config
 	const isWorkerMode = !!(config.workerUrl && config.agentToken)
-	const transport = createTransport(config, logger, isWorkerMode)
+	const connectionConfirmation = isWorkerMode ? new ConnectionConfirmation() : undefined
+	const transport = createTransport(config, logger, connectionConfirmation)
 
 	const system = createSystemFromServices(services, {
 		onUserOutput: (message) => transport.broadcast(message),
@@ -80,6 +81,7 @@ export async function startServer(options: StartServerOptions): Promise<ServerHa
 		...services,
 		sessionRuntime: sessionManager,
 		agentToken: config.agentToken,
+		connectionConfirmation,
 	})
 
 	const server = startBunServer(config, app, transport)
@@ -133,28 +135,32 @@ export async function startServer(options: StartServerOptions): Promise<ServerHa
 // Internal helpers
 // ============================================================================
 
-function createTransport(config: Config, logger: Logger, isWorkerMode: boolean): IAgentTransport {
-	if (isWorkerMode) {
+function createTransport(config: Config, logger: Logger, connectionConfirmation: ConnectionConfirmation | undefined): IAgentTransport {
+	if (connectionConfirmation) {
 		const sandboxId = process.env.SANDBOX_ID
 		if (!sandboxId) {
 			throw new Error('SANDBOX_ID is required in worker mode')
 		}
 
 		const url = new URL('/ws/agent', config.workerUrl!)
-		url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+		url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:'
 		url.searchParams.set('sandboxId', sandboxId)
-		url.searchParams.set('token', config.agentToken!)
 
 		return createAgentTransport({
 			mode: 'worker',
 			url: url.toString(),
-			wsFactory: bunWebSocketFactory,
+			wsFactory: createBunWebSocketFactory(() => ({
+				Authorization: `Bearer ${config.agentToken!}`,
+				[CONNECTION_ID_HEADER]: connectionConfirmation.issue(),
+			})),
 			reconnect: {
 				baseDelayMs: config.wsReconnectBaseDelayMs ?? 1000,
 				maxDelayMs: config.wsReconnectMaxDelayMs ?? 30000,
 				maxAttempts: Infinity,
 				jitterFactor: 0.3,
 			},
+			handshakeTimeoutMs: config.wsHandshakeTimeoutMs,
+			connectionConfirmation,
 			logger,
 		})
 	}

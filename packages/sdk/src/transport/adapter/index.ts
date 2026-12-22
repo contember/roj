@@ -13,6 +13,8 @@ export type { ServerAdapterConfig } from './server-adapter.js'
 export { ClientAdapter } from './client-adapter.js'
 export type { ClientAdapterConfig } from './client-adapter.js'
 
+export { CONNECTION_ID_HEADER, ConnectionConfirmation } from './connection-confirmation.js'
+
 // ============================================================================
 // Factory
 // ============================================================================

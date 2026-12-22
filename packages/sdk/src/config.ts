@@ -92,6 +92,7 @@ export interface Config {
 	wsReconnectBaseDelayMs?: number
 	wsReconnectMaxDelayMs?: number
 	wsHeartbeatIntervalMs?: number
+	/** How long the host may take to accept a connection. It may ask the agent about it meanwhile. */
 	wsHandshakeTimeoutMs?: number
 }
 
@@ -134,7 +135,7 @@ export const loadConfig = (): Config => {
 		wsReconnectBaseDelayMs: parseInt(process.env.WS_RECONNECT_BASE_DELAY_MS ?? '1000', 10),
 		wsReconnectMaxDelayMs: parseInt(process.env.WS_RECONNECT_MAX_DELAY_MS ?? '30000', 10),
 		wsHeartbeatIntervalMs: parseInt(process.env.WS_HEARTBEAT_INTERVAL_MS ?? '30000', 10),
-		wsHandshakeTimeoutMs: parseInt(process.env.WS_HANDSHAKE_TIMEOUT_MS ?? '10000', 10),
+		wsHandshakeTimeoutMs: parseInt(process.env.WS_HANDSHAKE_TIMEOUT_MS ?? '30000', 10),
 	}
 }
 
@@ -187,6 +188,12 @@ export const validateConfig = (config: Config): string[] => {
 	const writeQueueTimeoutMs = config.writeQueueTimeoutMs
 	if (writeQueueTimeoutMs !== undefined && !isValidWriteQueueTimeoutMs(writeQueueTimeoutMs)) {
 		errors.push(`Invalid writeQueueTimeoutMs: ${writeQueueTimeoutMs}`)
+	}
+
+	// A timer turns 0, NaN and anything longer into about 1 ms, and the agent would never connect.
+	const { wsHandshakeTimeoutMs } = config
+	if (wsHandshakeTimeoutMs !== undefined && !(Number.isInteger(wsHandshakeTimeoutMs) && wsHandshakeTimeoutMs > 0 && wsHandshakeTimeoutMs <= 2 ** 31 - 1)) {
+		errors.push(`Invalid wsHandshakeTimeoutMs: ${wsHandshakeTimeoutMs}`)
 	}
 
 	return errors

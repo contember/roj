@@ -10,7 +10,7 @@ import type { ConnectionConfig } from '../core/connection.js'
 import type { ProtocolDef } from '../core/protocol.js'
 import type { ReconnectOptions } from '../core/types.js'
 import { DEFAULT_RECONNECT_OPTIONS } from '../core/types.js'
-import type { IWebSocketFactory } from '../platform/types.js'
+import type { IWebSocket, IWebSocketFactory } from '../platform/types.js'
 import { WebSocketReadyState } from '../platform/types.js'
 
 /**
@@ -20,6 +20,8 @@ export interface ClientConnectionConfig<TReceive extends ProtocolDef, TSend exte
 	url: string
 	wsFactory: IWebSocketFactory
 	reconnect?: Partial<ReconnectOptions>
+	/** How long one attempt may wait for the server to accept it. Without it, as long as the platform's WebSocket waits. */
+	handshakeTimeoutMs?: number
 }
 
 /**
@@ -35,6 +37,9 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null
 	private reconnectStopped = false
 
+	private readonly handshakeTimeoutMs: number | undefined
+	private handshakeTimer: ReturnType<typeof setTimeout> | null = null
+
 	// Connect promise
 	private connectPromise: Promise<void> | null = null
 	private connectResolve: (() => void) | null = null
@@ -45,6 +50,7 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		super(config)
 		this.url = config.url
 		this.wsFactory = config.wsFactory
+		this.handshakeTimeoutMs = config.handshakeTimeoutMs
 		this.reconnectOptions = config.reconnect
 			? { ...DEFAULT_RECONNECT_OPTIONS, ...config.reconnect }
 			: null
@@ -91,6 +97,7 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 
 	// Override to resolve connect promise and reset reconnect
 	protected override handleOpen(): void {
+		this.stopHandshakeTimer()
 		const wasReconnecting = this.reconnectAttempts > 0
 		super.handleOpen()
 		this.reconnectAttempts = 0
@@ -150,7 +157,7 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		const delay = this.calculateReconnectDelay()
 		this.reconnectAttempts++
 
-		this.emit('reconnecting', { delay, attempt: this.reconnectAttempts })
+		this.emit('reconnecting', { delay, attempt: this.reconnectAttempts, reason: cause?.message })
 
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = null
@@ -166,9 +173,32 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 			const ws = this.wsFactory.create(this.url)
 			this.setupWebSocket(ws)
 			ws.onopen = () => this.handleOpen()
+			this.startHandshakeTimer(ws)
 		} catch (error) {
 			this.handleConnectionLost(error instanceof Error ? error : new Error('Connection failed'))
 		}
+	}
+
+	private startHandshakeTimer(ws: IWebSocket): void {
+		this.stopHandshakeTimer()
+		if (this.handshakeTimeoutMs === undefined) return
+		this.handshakeTimer = setTimeout(() => {
+			// Its handlers go first: a late answer must not open or close the next attempt.
+			this.cleanup()
+			ws.close()
+			this.handleConnectionLost(new Error(`The server did not accept the connection in ${this.handshakeTimeoutMs} ms`))
+		}, this.handshakeTimeoutMs)
+	}
+
+	private stopHandshakeTimer(): void {
+		if (this.handshakeTimer === null) return
+		clearTimeout(this.handshakeTimer)
+		this.handshakeTimer = null
+	}
+
+	protected override cleanup(): void {
+		this.stopHandshakeTimer()
+		super.cleanup()
 	}
 
 	private calculateReconnectDelay(): number {

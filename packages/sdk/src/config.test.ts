@@ -311,6 +311,13 @@ describe('config', () => {
 			}
 		})
 
+		test('rejects handshake timeouts setTimeout cannot honour', () => {
+			for (const wsHandshakeTimeoutMs of [0, -1, Number.NaN, 1.5, Number.POSITIVE_INFINITY, 2 ** 31]) {
+				expect(validateConfig({ ...validConfig, wsHandshakeTimeoutMs })).toContain(`Invalid wsHandshakeTimeoutMs: ${wsHandshakeTimeoutMs}`)
+			}
+			expect(validateConfig({ ...validConfig, wsHandshakeTimeoutMs: 30_000 })).toEqual([])
+		})
+
 		test('rejects write queue timeouts setTimeout cannot honour', () => {
 			for (const writeQueueTimeoutMs of [0, -1, Number.NaN, 1.5, Number.POSITIVE_INFINITY, 2 ** 31]) {
 				expect(validateConfig({ ...validConfig, writeQueueTimeoutMs })).toContain(
