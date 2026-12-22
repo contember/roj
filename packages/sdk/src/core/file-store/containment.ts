@@ -23,12 +23,19 @@ export async function containmentOf(
 	fs: FileSystem,
 	roots: readonly string[],
 	path: string,
+	/** Paths in the roots that count as `outside`, also when a link leads there. */
+	reserved: readonly string[] = [],
 ): Promise<Containment> {
 	// A path that is one of its own roots is inside it whatever it resolves to.
 	if (roots.includes(path)) return 'inside'
 
 	const target = await canonicalize(fs, path)
 	if (target === null) return 'unresolvable'
+
+	for (const path of reserved) {
+		const parent = await canonicalize(fs, dirname(path))
+		if (parent !== null && isUnder(join(parent, basename(path)), target)) return 'outside'
+	}
 
 	for (const root of roots) {
 		const canonicalRoot = await canonicalize(fs, root)

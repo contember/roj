@@ -18,7 +18,8 @@
 
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
-import { containmentOf } from '~/core/file-store/containment.js'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
+import { containmentOf, isUnder } from '~/core/file-store/containment.js'
 import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
 import { confineFs, type FileSystem, type WalkEntry } from '~/platform/fs.js'
 import { replaceViaRename } from '~/platform/replace-file.js'
@@ -56,19 +57,21 @@ export class SessionFileStore implements FileStore {
 		private readonly scope: FileStoreScope = 'full',
 		/** Set by `scoped()` so a sub-store cannot escape the roots it was carved out of. */
 		private readonly containmentRoots?: readonly string[],
+		/** The host's record of the session, which no store may touch. */
+		private readonly reserved: readonly string[] = [EVENTS_DIR, SESSION_LOG_FILE].map((name) => join(resolve(sessionDir), name)),
 	) {
-		this.confined = confineFs(fs, this.allowedRoots())
+		this.confined = confineFs(fs, this.allowedRoots(), { reserved })
 	}
 
 	/** Create a session-scoped FileStore (relative paths → sessionDir) */
 	get session(): SessionFileStore {
-		return new SessionFileStore(this.sessionDir, this.workspaceDir, this.sandboxed, this.fs, 'session', this.containmentRoots)
+		return new SessionFileStore(this.sessionDir, this.workspaceDir, this.sandboxed, this.fs, 'session', this.containmentRoots, this.reserved)
 	}
 
 	/** Create a workspace-scoped FileStore (relative paths → workspaceDir), or undefined if no workspace */
 	get workspace(): SessionFileStore | undefined {
 		if (!this.workspaceDir) return undefined
-		return new SessionFileStore(this.sessionDir, this.workspaceDir, this.sandboxed, this.fs, 'workspace', this.containmentRoots)
+		return new SessionFileStore(this.sessionDir, this.workspaceDir, this.sandboxed, this.fs, 'workspace', this.containmentRoots, this.reserved)
 	}
 
 	async write(path: string, content: string | Buffer, options?: WriteOptions): Promise<Result<{ path: string }, string>> {
@@ -163,7 +166,7 @@ export class SessionFileStore implements FileStore {
 			if (this.confined.walk) {
 				const base = resolved.value
 				const found = await this.confined.walk(base, { depth: maxDepth })
-				return Ok(found.map((entry) => toFileEntry(entry, base)))
+				return Ok(found.filter((entry) => !this.isReserved(entry.path)).map((entry) => toFileEntry(entry, base)))
 			}
 
 			const entries: FileEntry[] = []
@@ -183,6 +186,7 @@ export class SessionFileStore implements FileStore {
 	): Promise<void> {
 		const items = await this.confined.readdir(absDir, { withFileTypes: true })
 		for (const item of items) {
+			if (this.isReserved(join(absDir, item.name))) continue
 			const relName = relPrefix ? `${relPrefix}/${item.name}` : item.name
 			let type: FileEntry['type']
 			let size: number | undefined
@@ -249,7 +253,9 @@ export class SessionFileStore implements FileStore {
 			throw new Error(`Cannot scope to invalid path: ${basePath}`)
 		}
 		const { absolute, roots } = resolved.value
-		return new SessionFileStore(absolute, undefined, false, this.fs, 'session', options?.ownRoot ? [absolute] : roots)
+		return options?.ownRoot
+			? new SessionFileStore(absolute, undefined, false, this.fs, 'session', [absolute])
+			: new SessionFileStore(absolute, undefined, false, this.fs, 'session', roots, this.reserved)
 	}
 
 	// ============================================================================
@@ -266,7 +272,7 @@ export class SessionFileStore implements FileStore {
 
 		const { absolute, roots } = resolved.value
 		const subject = mode === 'entry' ? dirname(absolute) : absolute
-		switch (await containmentOf(this.fs, roots, subject)) {
+		switch (await containmentOf(this.fs, roots, subject, this.reserved)) {
 			case 'outside':
 				return Err(`Path '${path}' resolves outside allowed directories`)
 			case 'unresolvable':
@@ -274,6 +280,10 @@ export class SessionFileStore implements FileStore {
 			case 'inside':
 				return Ok(absolute)
 		}
+	}
+
+	private isReserved(absolute: string): boolean {
+		return this.reserved.some((path) => isUnder(path, absolute))
 	}
 
 	/** The area this store may touch — both roots where a workspace is configured. */

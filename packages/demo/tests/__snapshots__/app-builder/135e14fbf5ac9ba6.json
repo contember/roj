@@ -5,7 +5,7 @@
 		"messages": [
 			{
 				"role": "user",
-				"content": "## Directory Structure\n\n### Workspace (/tmp/roj-demo-e2e)\n```\n/tmp/roj-demo-e2e/\n\n```\n\n### Session (/tmp/roj-demo-e2e-data/sessions/__UUID__)\n```\n/tmp/roj-demo-e2e-data/sessions/__UUID__/\n└── session.log (__SIZE__)\n```",
+				"content": "## Directory Structure\n\n### Workspace (/tmp/roj-demo-e2e)\n```\n/tmp/roj-demo-e2e/\n\n```\n\n### Session (/tmp/roj-demo-e2e-data/sessions/__UUID__)\n```\n/tmp/roj-demo-e2e-data/sessions/__UUID__/\n\n```",
 				"cacheControl": {
 					"type": "ephemeral"
 				}

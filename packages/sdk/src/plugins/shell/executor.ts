@@ -1,9 +1,11 @@
-import { isAbsolute, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
+import { isUnder } from '~/core/file-store/containment.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ToolError } from '~/core/tools/executor.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
-import type { ShellGrant, ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
+import type { ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 
 // ============================================================================
 // Constants
@@ -14,6 +16,12 @@ const VIRTUAL_WORKSPACE = '/home/user/workspace'
 
 /** The sandbox covers these with a tmpfs, so only what a grant mounts back exists under them. */
 const HIDDEN_ROOTS = ['/home', '/root']
+
+/** The directory of the sessions, unless that is the root itself. */
+function hiddenSessions(sessionDir: string): string[] {
+	const sessions = dirname(sessionDir)
+	return sessions === '/' ? [] : [sessions]
+}
 
 function isWithin(path: string, root: string): boolean {
 	return path === root || path.startsWith(root + '/')
@@ -226,7 +234,7 @@ export class ShellExecutor {
 		// A sandboxed agent sends virtual paths: the shell presents them, or we resolve them here.
 		let cwd: string
 		if (sandboxEnabled) {
-			const cwdResult = await this.resolveSandboxCwd(input.cwd ?? VIRTUAL_SESSION, sessionDir, workspaceDir)
+			const cwdResult = await this.resolveSandboxCwd(input.cwd ?? VIRTUAL_SESSION, sessionDir, workspaceDir, confineByPaths)
 			if (!cwdResult.ok) return cwdResult
 			cwd = cwdResult.value
 		} else if (this.config.sandboxed && input.cwd) {
@@ -263,6 +271,17 @@ export class ShellExecutor {
 		}
 		if (confineByPaths) {
 			runOptions.grants = this.grants(cwd, sessionDir, workspaceDir)
+			try {
+				if (sessionDir) {
+					const realSessionDir = await this.fs.realpath(sessionDir)
+					// The sandbox shows the host read-only, so without this the sessions could be read under their host paths.
+					runOptions.hidden = hiddenSessions(realSessionDir)
+					runOptions.masks = await this.recordMasks(runOptions.grants, realSessionDir)
+				}
+			} catch {
+				// The error can name a host path, which the agent must not see.
+				return Err({ message: 'The sandbox cannot be prepared: the session directory cannot be read.', recoverable: false })
+			}
 			runOptions.network = this.config.sandbox?.network
 			runOptions.limits = this.config.sandbox?.limits
 		}
@@ -294,7 +313,7 @@ export class ShellExecutor {
 	 * Paths under the hidden home roots exist only where a grant mounts them back; the rest of
 	 * the tree the sandbox binds read-only, so a directory there grants nothing.
 	 */
-	private async resolveSandboxCwd(agentCwd: string, sessionDir: string, workspaceDir: string | undefined): Promise<Result<string, ToolError>> {
+	private async resolveSandboxCwd(agentCwd: string, sessionDir: string, workspaceDir: string | undefined, confineByPaths: boolean): Promise<Result<string, ToolError>> {
 		if (!isAbsolute(agentCwd)) {
 			return Err({ message: `Working directory '${agentCwd}' must be an absolute path`, recoverable: false })
 		}
@@ -315,7 +334,9 @@ export class ShellExecutor {
 			return this.requireExists(hostPath, agentCwd, normalized)
 		}
 
-		if (HIDDEN_ROOTS.some((root) => isWithin(normalized, root))) {
+		// A shell that confines by itself shows the host paths, so only a mounted sandbox hides the sessions.
+		const sessions = confineByPaths ? hiddenSessions(resolve(sessionDir)) : []
+		if ([...HIDDEN_ROOTS, ...sessions].some((root) => isWithin(normalized, root))) {
 			const mounted = [VIRTUAL_SESSION, ...(workspaceDir ? [VIRTUAL_WORKSPACE] : []), ...this.boundRoots().map((root) => root.seen)]
 			return Err({
 				message: `Path '${agentCwd}' is not mounted in this sandbox. Mounted roots: ${mounted.join(', ')}`,
@@ -344,6 +365,27 @@ export class ShellExecutor {
 			...(this.config.extraBinds ?? []).map((bind) => ({ seen: resolve(bind.destPath ?? bind.path), host: resolve(bind.path) })),
 			...(this.config.sandbox?.writablePaths ?? []).map((path) => ({ seen: resolve(path), host: resolve(path) })),
 		]
+	}
+
+	/** Masks over the host's own record of the session, at every place where a grant exposes it. */
+	private async recordMasks(grants: readonly ShellGrant[], realSessionDir: string): Promise<ShellMask[]> {
+		// What is missing, or is no longer what the host made, holds no record.
+		const present: { name: string; kind: ShellMask['kind'] }[] = []
+		for (const entry of await this.fs.readdir(realSessionDir, { withFileTypes: true })) {
+			if (entry.name === EVENTS_DIR && entry.isDirectory()) present.push({ name: entry.name, kind: 'directory' })
+			if (entry.name === SESSION_LOG_FILE && entry.isFile()) present.push({ name: entry.name, kind: 'file' })
+		}
+		if (present.length === 0) return []
+
+		const masks: ShellMask[] = []
+		for (const grant of grants) {
+			// A bind of a missing path fails when bwrap starts, with a message that says which one.
+			const source = await this.fs.realpath(grant.source ?? grant.path).catch(() => undefined)
+			if (source === undefined || !isUnder(source, realSessionDir)) continue
+			const place = join(grant.path, relative(source, realSessionDir))
+			for (const { name, kind } of present) masks.push({ path: join(place, name), kind })
+		}
+		return masks
 	}
 
 	/** Session and workspace keep their agent-visible names; everything else stays where it is. */

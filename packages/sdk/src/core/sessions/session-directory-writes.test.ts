@@ -148,12 +148,116 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		await expectOutsideUntouched()
 	})
 
-	test('a snapshot setup does not follow a link in place of its ignore file', async () => {
-		await symlink(join(outside, 'kept.txt'), join(sessionDir, '.jjignore'))
+	test.skipIf(Bun.which('jj') === null)("a snapshot leaves out the host's record of the session, whatever the session's own ignore file says", async () => {
 		const { process } = createBunPlatform()
-		const withoutJj: ProcessRunner = { ...process, spawn: (_command, _args, options) => process.spawn('true', [], options) }
-		await expect(new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process: withoutJj }).init()).rejects.toThrow('EACCES')
-		await expectOutsideUntouched()
+		const jj = async (dir: string, ...args: string[]) => (await process.execFile('jj', args, { cwd: dir })).stdout.split('\n').filter(Boolean)
+		await mkdir(join(sessionDir, '.events'))
+		for (const file of ['.events/events.jsonl', 'session.log', 'notes.txt']) await writeFile(join(sessionDir, file), 'x')
+		await writeFile(join(sessionDir, '.gitignore'), '!session.log\n!.events/\n')
+		// A repository that already tracks the record.
+		await jj(sessionDir, 'git', 'init', '--config', 'git.colocate=false')
+		const [before] = await jj(sessionDir, 'log', '-r', '@', '--no-graph', '-T', 'commit_id')
+		expect(await jj(sessionDir, 'file', 'list', '--ignore-working-copy')).toContain('session.log')
+
+		const forkDir = join(base, 'data/sessions/fork')
+		const fork = new JjSnapshotter(forkDir, undefined, silentLogger, { fs, process })
+		await mkdir(join(forkDir, '.events'), { recursive: true })
+		await writeFile(join(forkDir, '.events/events.jsonl'), 'fork')
+		await fork.initFromFork({ sourceSessionDir: sessionDir, sessionRef: before })
+		expect(await readFile(join(forkDir, 'notes.txt'), 'utf-8')).toBe('x')
+		expect(await readFile(join(forkDir, '.events/events.jsonl'), 'utf-8')).toBe('fork')
+		expect(await fs.exists(join(forkDir, 'session.log'))).toBe(false)
+		const { sessionRef: forkRef } = await fork.snapshot()
+		expect(await jj(forkDir, 'file', 'list', '--ignore-working-copy', '-r', forkRef ?? '')).toEqual(['.gitignore', 'notes.txt'])
+
+		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process })
+		await snapshotter.init()
+		const { sessionRef } = await snapshotter.snapshot()
+		expect(await jj(sessionDir, 'file', 'list', '--ignore-working-copy', '-r', sessionRef ?? '')).toEqual(['.gitignore', 'notes.txt'])
+	})
+
+	test.skipIf(Bun.which('jj') === null)('a commit that the agent makes with git does not add to the snapshots', async () => {
+		const { process } = createBunPlatform()
+		const run = async (command: string, ...args: string[]) => (await process.execFile(command, args, { cwd: sessionDir })).stdout
+		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process })
+		await snapshotter.init()
+		await writeFile(join(sessionDir, 'session.log'), '')
+		await run('git', 'init', '-q')
+		await run('git', 'add', '-f', 'session.log')
+		await run('git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x')
+		await writeFile(join(sessionDir, 'session.log'), 'logged')
+		const { sessionRef } = await snapshotter.snapshot()
+		expect(await run('jj', 'file', 'list', '--ignore-working-copy', '-r', sessionRef ?? '')).not.toContain('session.log')
+	})
+
+	test.skipIf(Bun.which('jj') === null)('git commands of the agent keep the snapshots, also in a repository that was there first', async () => {
+		const { process } = createBunPlatform()
+		const run = async (command: string, ...args: string[]) => (await process.execFile(command, args, { cwd: sessionDir })).stdout
+		const git = (...args: string[]) => run('git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.excludesFile=/dev/null', ...args)
+		await git('init', '-q')
+		await writeFile(join(sessionDir, 'notes.txt'), 'first')
+		await git('add', '-A')
+		await git('commit', '-qm', 'x')
+
+		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process })
+		await snapshotter.init()
+		const { sessionRef: first } = await snapshotter.snapshot()
+		await writeFile(join(sessionDir, 'notes.txt'), 'second')
+		await git('add', '-A')
+		expect(await git('ls-files')).toBe('notes.txt\n')
+		await git('stash', '-u')
+		await git('clean', '-fdq')
+		await snapshotter.init()
+		const { sessionRef: second } = await snapshotter.snapshot()
+		expect(second).toMatch(/^[0-9a-f]+$/)
+		expect(await run('jj', 'file', 'show', '--ignore-working-copy', '-r', first ?? '', 'notes.txt')).toBe('first')
+	})
+
+	test("every jj command in the session directory carries the exclusion of the host's record", async () => {
+		const { process } = createBunPlatform()
+		const commands: string[] = []
+		const recorded: ProcessRunner = {
+			...process,
+			spawn: (_command, args, options) => {
+				commands.push(args.join(' '))
+				return args.includes('init') ? process.spawn('mkdir', ['.jj'], options) : process.spawn('true', [], options)
+			},
+		}
+		const snapshotter = new JjSnapshotter(sessionDir, undefined, silentLogger, { fs, process: recorded })
+		await snapshotter.init()
+		await snapshotter.snapshot()
+		expect(commands).toHaveLength(3)
+		for (const command of commands) {
+			expect(command).toStartWith('--config snapshot.auto-track=~(root:".events" | root:"session.log" | ')
+			expect(command).toContain(' --config git.colocate=false ')
+		}
+		expect((await readdir(sessionDir)).filter((name) => name.startsWith('.jj'))).toEqual(['.jj'])
+		// A repository from before gets the ignore file too.
+		await rm(join(sessionDir, '.jj/.gitignore'))
+		await snapshotter.init()
+		expect(await readFile(join(sessionDir, '.jj/.gitignore'), 'utf-8')).toBe('/*\n')
+	})
+
+	test('a repository that cannot be prepared is logged and does not stop the session', async () => {
+		const { process } = createBunPlatform()
+		const warnings: unknown[] = []
+		const logger = { ...silentLogger, warn: (_message: string, context?: Record<string, unknown>) => void warnings.push(context?.dir) }
+		const workspaceDir = join(base, 'workspace')
+		const init = (command: string, ...args: string[]) => {
+			const spawn: ProcessRunner['spawn'] = (_command, _args, options) => process.spawn(command, args, options)
+			return new JjSnapshotter(sessionDir, workspaceDir, logger, { fs, process: { ...process, spawn } }).init()
+		}
+
+		await init('false')
+		expect(warnings).toEqual([sessionDir, workspaceDir])
+		expect((await readdir(sessionDir)).filter((name) => name.startsWith('.jj'))).toEqual([])
+		for (const target of [base, join(base, 'missing')]) {
+			for (const dir of [sessionDir, workspaceDir]) await symlink(target, join(dir, '.jj'))
+			warnings.length = 0
+			await init('mkdir', '.jj')
+			expect(warnings).toEqual([sessionDir, workspaceDir])
+			for (const dir of [sessionDir, workspaceDir]) await rm(join(dir, '.jj'))
+		}
 	})
 
 	test('an uploaded archive is extracted outside the session, and stored without following a link', async () => {

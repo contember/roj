@@ -1,12 +1,22 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { IMAGE_CACHE_DIR } from '~/core/image/resize-cache.js'
 import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import type { ForkSnapshotOptions, SnapshotRefs, Snapshotter } from './snapshotter.js'
 
-// The resize cache is rebuilt on demand, so a snapshot need not keep a copy of every image in it.
-const JJ_IGNORE_CONTENT = `.roj/\n.events/\n${IMAGE_CACHE_DIR}/\n`
+/** The host's record of the session is not the agent's to read or restore. */
+const HOST_RECORD = [EVENTS_DIR, SESSION_LOG_FILE].map((path) => `root:"${path}"`)
+/** Passed with each command, because an ignore file or the repository's configuration is the agent's to change. */
+const SESSION_CONFIG = [
+	'--config',
+	`snapshot.auto-track=~(${[...HOST_RECORD, 'root:".roj"', `root:"${IMAGE_CACHE_DIR}"`].join(' | ')})`,
+	// A git repository shared with the agent would make jj track what the agent commits there; a fork copies only `.jj`.
+	'--config',
+	'git.colocate=false',
+]
 
 /**
  * Run a command and return stdout as string.
@@ -67,33 +77,46 @@ export class JjSnapshotter implements Snapshotter {
 
 	async init(): Promise<void> {
 		const fs = this.confinedFs()
-		// Session dir: always init + create .jjignore
 		await fs.mkdir(this.sessionDir, { recursive: true })
-		await runCommand(this.process, 'jj', ['git', 'init'], this.sessionDir)
-		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
-		this.logger.debug('JJ repo initialized for session dir', { dir: this.sessionDir })
+		await this.prepareRepo(this.sessionDir, async () => {
+			const repo = join(this.sessionDir, '.jj')
+			if (!(await fs.exists(repo))) await this.createSessionRepo(fs, repo)
+			// jj writes this only for a shared repository. Without it, git commands of the agent would commit, stash or clean `.jj`.
+			const ignore = join(repo, '.gitignore')
+			if (!(await fs.exists(ignore))) await fs.writeFile(ignore, '/*\n')
+			await this.untrackHostRecord()
+		})
 
-		// Workspace dir: only init if .jj/ doesn't exist yet
-		if (this.workspaceDir) {
-			if (!(await fs.exists(join(this.workspaceDir, '.jj')))) {
-				await fs.mkdir(this.workspaceDir, { recursive: true })
-				await runCommand(this.process, 'jj', ['git', 'init'], this.workspaceDir)
-				this.logger.debug('JJ repo initialized for workspace dir', { dir: this.workspaceDir })
-			} else {
-				this.logger.debug('JJ repo already exists for workspace dir', { dir: this.workspaceDir })
-			}
+		const { workspaceDir } = this
+		if (workspaceDir) {
+			await fs.mkdir(workspaceDir, { recursive: true })
+			await this.prepareRepo(workspaceDir, async () => {
+				if (await fs.exists(join(workspaceDir, '.jj'))) return
+				if ((await runCommand(this.process, 'jj', ['git', 'init'], workspaceDir)) === undefined) throw new Error('jj could not create a repository')
+			})
+		}
+	}
+
+	/** A session works without snapshots, and the agent can put anything at `.jj`, so a failure is only logged. */
+	private async prepareRepo(dir: string, prepare: () => Promise<void>): Promise<void> {
+		try {
+			await prepare()
+			this.logger.debug('JJ repo ready', { dir })
+		} catch (error) {
+			this.logger.warn('JJ repo could not be prepared', { dir, error: error instanceof Error ? error.message : String(error) })
 		}
 	}
 
 	async initFromFork(options: ForkSnapshotOptions): Promise<void> {
 		const fs = this.confinedFs(options)
-		// Session dir: copy .jj/ from source, write .jjignore, restore working copy
+		// Session dir: copy .jj/ from source, restore working copy
 		await fs.mkdir(this.sessionDir, { recursive: true })
 		await fs.cp(join(options.sourceSessionDir, '.jj'), join(this.sessionDir, '.jj'), { recursive: true })
-		await fs.writeFile(join(this.sessionDir, '.jjignore'), JJ_IGNORE_CONTENT)
 
+		await this.untrackHostRecord()
 		if (options.sessionRef) {
-			await runCommand(this.process, 'jj', ['edit', options.sessionRef], this.sessionDir)
+			// Not `edit`: it would bring the source's record along and replace the fork's own.
+			await this.runInSession(['restore', '--from', options.sessionRef, `~(${HOST_RECORD.join(' | ')})`])
 			this.logger.debug('JJ fork: session dir restored', { dir: this.sessionDir, ref: options.sessionRef })
 		} else {
 			this.logger.debug('JJ fork: session dir copied (no ref to restore)', { dir: this.sessionDir })
@@ -113,17 +136,43 @@ export class JjSnapshotter implements Snapshotter {
 		}
 	}
 
+	/** Created in a directory of its own, because jj refuses to start a separate repository beside the agent's `.git`. */
+	private async createSessionRepo(fs: FileSystem, repo: string): Promise<void> {
+		const create = async (dir: string): Promise<void> => {
+			if ((await this.runInSession(['git', 'init'], dir)) === undefined) throw new Error('jj could not create a repository')
+		}
+		// Not a copy: an interrupted one would pass for a repository at the next start.
+		if (!fs.rename) return await create(this.sessionDir)
+		const staging = join(this.sessionDir, `.jj-init-${randomUUID()}`)
+		await fs.mkdir(staging)
+		try {
+			await create(staging)
+			await fs.rename(join(staging, '.jj'), repo)
+		} finally {
+			await fs.rm(staging, { recursive: true, force: true })
+		}
+	}
+
+	private runInSession(args: string[], cwd = this.sessionDir): Promise<string | undefined> {
+		return runCommand(this.process, 'jj', [...SESSION_CONFIG, ...args], cwd)
+	}
+
+	/** The configuration decides about new files only: jj goes on tracking what a repository already holds. */
+	private async untrackHostRecord(): Promise<void> {
+		await this.runInSession(['file', 'untrack', ...HOST_RECORD])
+	}
+
 	async snapshot(): Promise<SnapshotRefs> {
 		const [sessionRef, workspaceRef] = await Promise.all([
-			this.snapshotDir(this.sessionDir),
+			this.snapshotDir(this.sessionDir, SESSION_CONFIG),
 			this.workspaceDir ? this.snapshotDir(this.workspaceDir) : Promise.resolve(undefined),
 		])
 
 		return { sessionRef, workspaceRef }
 	}
 
-	private async snapshotDir(dir: string): Promise<string | undefined> {
-		const result = await runCommand(this.process, 'jj', ['log', '-r', '@', '--no-graph', '-T', 'commit_id'], dir)
+	private async snapshotDir(dir: string, config: string[] = []): Promise<string | undefined> {
+		const result = await runCommand(this.process, 'jj', [...config, 'log', '-r', '@', '--no-graph', '-T', 'commit_id'], dir)
 		if (!result) {
 			this.logger.warn('JJ snapshot failed', { dir })
 		}

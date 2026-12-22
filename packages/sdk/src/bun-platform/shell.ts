@@ -6,9 +6,10 @@
  */
 
 import type { ChildProcess } from 'node:child_process'
-import { resolve } from 'node:path'
+import { closeSync, openSync } from 'node:fs'
+import { type BwrapCommand, buildBwrapCommandArgs, bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { inheritHostEnv } from '../lib/utils/host-env.js'
-import type { ProcessRunner, ShellGrant, ShellLimits, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
+import type { ProcessRunner, ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions, ShellRunResult } from '../platform/index.js'
 import { createBunProcessRunner } from './process.js'
 
 /** Maximum output size per stream in bytes (1 MB) */
@@ -44,47 +45,38 @@ export interface BwrapOptions {
 	command: string
 	/** Working directory, as the command sees it. */
 	cwd: string
+	/** Host directories to present empty, before the grants. */
+	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
+	/** What to hide inside the grants. */
+	masks?: readonly ShellMask[]
 	/** Allow network access (default: false) */
 	network?: boolean
 }
 
+function bwrapCommand({ command, ...rest }: BwrapOptions): BwrapCommand {
+	return { argv: ['/bin/sh', '-c', command], ...rest }
+}
+
 export function buildBwrapArgs(opts: BwrapOptions): string[] {
-	const args: string[] = [
-		'--ro-bind',
-		'/',
-		'/',
-		'--dev',
-		'/dev',
-		'--proc',
-		'/proc',
-		'--tmpfs',
-		'/tmp',
-	]
+	return buildBwrapCommandArgs(bwrapCommand(opts))
+}
 
-	// Overrides --ro-bind / / for these paths, keeping user home dirs and root out of reach
-	args.push('--tmpfs', '/home')
-	args.push('--tmpfs', '/root')
-
-	for (const grant of opts.grants ?? []) {
-		args.push(grant.mode === 'ro' ? '--ro-bind' : '--bind', resolve(grant.source ?? grant.path), grant.path)
+/** The descriptors are copied into the child, so this process keeps none of them. */
+function spawnBwrap(processRunner: ProcessRunner, options: BwrapOptions, env: Record<string, string>, cwd: string | undefined): ChildProcess {
+	const bwrap = bwrapInvocation(bwrapCommand(options), env)
+	const empty = bwrap.emptyFds > 0 ? openSync('/dev/null', 'r') : undefined
+	try {
+		return processRunner.spawn('bwrap', bwrap.args, {
+			cwd,
+			env: bwrap.env,
+			detached: true,
+			stdio: ['pipe', 'pipe', 'pipe', ...Array.from({ length: bwrap.emptyFds }, () => empty)],
+		})
+	} finally {
+		if (empty !== undefined) closeSync(empty)
 	}
-
-	args.push('--unshare-all')
-
-	if (opts.network) {
-		args.push('--share-net')
-	}
-
-	args.push('--die-with-parent')
-
-	// Set working directory inside the namespace
-	args.push('--chdir', opts.cwd)
-
-	args.push('/bin/sh', '-c', opts.command)
-
-	return args
 }
 
 /**
@@ -164,17 +156,14 @@ function runCommand(
 		let child: ChildProcess
 		if (confined) {
 			// The prefix runs in the command's own shell: wrap it in a subshell and it limits nothing.
-			const bwrapArgs = buildBwrapArgs({
+			child = spawnBwrap(processRunner, {
 				command: prefixCommand(buildLimitPrefix(options.limits), options.command),
 				cwd: options.cwd,
 				grants: options.grants,
+				hidden: options.hidden,
+				masks: options.masks,
 				network: options.network,
-			})
-			child = processRunner.spawn('bwrap', bwrapArgs, {
-				cwd: hostStartDir(options),
-				env,
-				detached: true,
-			})
+			}, env, hostStartDir(options))
 		} else {
 			const shell = options.shell ?? (process.platform === 'win32' ? 'cmd.exe' : '/bin/sh')
 			const shellFlag = process.platform === 'win32' ? '/c' : '-c'

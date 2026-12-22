@@ -53,7 +53,8 @@ Bwrap binds:
 ```
 /                  ← / (--ro-bind)
 /dev, /proc        ← from host
-/tmp, /home, /root ← tmpfs (host home is masked)
+/tmp, /home, /root, /run ← tmpfs (host home is masked)
+the directory holding the sessions ← tmpfs
 real sessionDir    → /home/user/session   (rw)
 real workspaceDir  → /home/user/workspace (rw)
 extraBinds[]       → as configured
@@ -110,6 +111,13 @@ shellPlugin.configure(shell)
 | `git commit` from inside bwrap (author identity) | `/home/user/.gitconfig` ro |
 | Credential helper for `git push` | `/home/user/.git-credential-helper` ro (if it exists at session start) |
 | Custom toolchain installed outside session | the binary's directory rw or ro |
+
+### What a sandboxed command does not get
+
+- `/home`, `/root`, `/tmp`, `/run` and the directory that holds the sessions start empty; the session, the workspace and `extraBinds` are mounted there. `/run` also keeps the files name resolution needs and, on NixOS, the system's programs. A socket such as `/run/docker.sock` needs its own bind.
+- Commands start without capabilities, even when the host runs as root: `chown` to another user and mounting fail.
+- `.events/` and `session.log` in the session directory look empty and cannot be changed. The file tools refuse them.
+- This holds while no bind, writable or read-only, contains the data path, so bind the directory a command needs, not one above it.
 
 ### Links in session and workspace directories
 

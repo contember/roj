@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { ChildProcess } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { ExecFileResult, ProcessRunner, ShellRunOptions } from '../platform/index.js'
+import { bwrapInvocation } from '../lib/sandbox/bwrap.js'
 import { buildBwrapArgs, buildLimitPrefix, createBunShellRunner, splitLimitNotices } from './shell.js'
 
 // ============================================================================
@@ -50,7 +52,27 @@ describe('buildBwrapArgs', () => {
 		expect(chdirIdx).toBeGreaterThan(0)
 		expect(args[chdirIdx + 1]).toBe('/home/user/session')
 		// Command at the end
-		expect(args.slice(-3)).toEqual(['/bin/sh', '-c', 'echo hello'])
+		expect(args.slice(-4)).toEqual(['--', '/bin/sh', '-c', 'echo hello'])
+	})
+
+	it('drops every capability', () => {
+		const args = buildBwrapArgs({ command: 'ls', cwd: '/', grants: [] })
+		expect(args[args.indexOf('--cap-drop') + 1]).toBe('ALL')
+	})
+
+	it('puts masks over the grants, each file with a descriptor of its own', () => {
+		const args = buildBwrapArgs({
+			command: 'ls',
+			cwd: '/w',
+			grants: [{ path: '/w', mode: 'rw' }],
+			masks: [{ path: '/w/record', kind: 'directory' }, { path: '/w/a.log', kind: 'file' }, { path: '/w/b.log', kind: 'file' }],
+		})
+		const bindIdx = args.indexOf('--bind')
+		expect(args.slice(bindIdx + 3, args.indexOf('--unshare-all'))).toEqual([
+			'--tmpfs', '/w/record', '--remount-ro', '/w/record',
+			'--ro-bind-data', '3', '/w/a.log',
+			'--ro-bind-data', '4', '/w/b.log',
+		])
 	})
 
 	it('includes --share-net when network enabled', () => {
@@ -206,6 +228,49 @@ describe('createBunShellRunner', () => {
 		expect(spawned?.args.slice(-2, -1)).toEqual(['-c'])
 		// What the limits do is asserted against /proc/self/limits in shell-limits.smoke.test.ts.
 		expect(spawned?.args[spawned.args.length - 1]).toBe(`${buildLimitPrefix()}\nls`)
+	})
+
+	it("keeps the command's own variables from choosing or steering the sandbox program", async () => {
+		let spawned: { args: string[]; env: NodeJS.ProcessEnv | undefined } | undefined
+		const child = new ChildProcess()
+		Object.defineProperties(child, {
+			pid: { value: 424_253 },
+			stdin: { value: null },
+			stdout: { value: null },
+			stderr: { value: null },
+		})
+		const runner = createBunShellRunner(stubProcessRunner((_command, args, options) => {
+			spawned = { args, env: options?.env }
+			setTimeout(() => child.emit('close', 0, null), 0)
+			return child
+		}))
+
+		await runner.run(runOptions({
+			command: 'ls',
+			grants: [{ path: '/tmp', mode: 'rw' }],
+			env: { PATH: '/workspace/bin', LD_PRELOAD: '/workspace/lib.so', API_MODE: 'test' },
+		}))
+
+		expect(spawned?.env?.PATH?.split(':')).toEqual((process.env.PATH ?? '').split(':').filter((entry) => isAbsolute(entry)))
+		expect(spawned?.env).toMatchObject({ API_MODE: 'test' })
+		expect(spawned?.env).not.toHaveProperty('LD_PRELOAD')
+		expect(spawned?.args.slice(0, 6)).toEqual(['--setenv', 'PATH', '/workspace/bin', '--setenv', 'LD_PRELOAD', '/workspace/lib.so'])
+		expect(spawned?.args).not.toContain('API_MODE')
+	})
+
+	it('looks for bwrap in the system directories when the host has no usable PATH', () => {
+		const original = process.env.PATH
+		try {
+			for (const unusable of [undefined, 'bin:.']) {
+				if (unusable === undefined) delete process.env.PATH
+				else process.env.PATH = unusable
+				const entries = bwrapInvocation({ argv: ['true'], cwd: '/' }, {}).env.PATH.split(':')
+				expect(entries).toContain('/usr/bin')
+				expect(entries.every((entry) => isAbsolute(entry))).toBe(true)
+			}
+		} finally {
+			process.env.PATH = original
+		}
 	})
 
 	it('applies the caps the run options carry, and prefixes nothing when they are all off', async () => {

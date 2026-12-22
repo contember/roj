@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { ICloseEvent, IServerWebSocket, IWebSocket, IWebSocketFactory } from '@roj-ai/transport'
 import { WebSocketReadyState } from '@roj-ai/transport'
+import { type Logger, silentLogger } from '~/lib/logger/logger.js'
 import { ClientAdapter } from './client-adapter.js'
 import { encodeAck, HEARTBEAT_ACK_TYPE, HEARTBEAT_TYPE, isProbeFrame } from './heartbeat.js'
 import { ServerAdapter } from './server-adapter.js'
@@ -115,6 +116,25 @@ function createAdapter(factory: MockWsFactory): ClientAdapter {
 		reconnect: { baseDelayMs: 5, maxDelayMs: 10, maxAttempts: Infinity, jitterFactor: 0 },
 	})
 }
+
+describe('ClientAdapter logging', () => {
+	it('names the host it connects to without the query', async () => {
+		const logged: string[] = []
+		const record = (message: string, context?: unknown): void => {
+			logged.push(JSON.stringify([message, context]))
+		}
+		const logger: Logger = { ...silentLogger, info: record, warn: record, child: () => logger }
+		const factory = new MockWsFactory(true)
+		const adapter = new ClientAdapter({ url: 'wss://host.example/ws/agent?token=marker', wsFactory: factory, logger })
+		const started = adapter.start()
+		factory.sockets[0].open()
+		await started
+		await adapter.stop()
+
+		expect(logged.join()).toContain('wss://host.example/ws/agent')
+		expect(logged.join()).not.toContain('marker')
+	})
+})
 
 describe('ClientAdapter heartbeat', () => {
 	it('holds the connection while the host acks', async () => {

@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import z from 'zod/v4'
+import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import { Ok } from '~/lib/utils/result.js'
 import { confineFs } from '~/platform/fs.js'
@@ -19,7 +20,7 @@ export const logsPlugin = definePlugin('logs')
 				return Ok(await store.read(String(ctx.sessionId), since))
 			}
 
-			const logPath = resolve(ctx.environment.sessionDir, 'session.log')
+			const logPath = resolve(ctx.environment.sessionDir, SESSION_LOG_FILE)
 			const fs = confineFs(ctx.platform.fs, [ctx.environment.sessionDir], { links: 'refuse' })
 
 			let fileSize: number

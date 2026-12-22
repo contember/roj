@@ -21,7 +21,8 @@ export async function startRepl(client: RpcClient, baseUrl: string): Promise<voi
 		output: process.stdout,
 	})
 
-	console.log(`${DIM}Connected to ${baseUrl}${RESET}`)
+	const { origin, pathname } = new URL(baseUrl)
+	console.log(`${DIM}Connected to ${origin}${pathname}${RESET}`)
 	console.log(`${DIM}Commands: /quit, /sessions, /new, /messages, /help${RESET}`)
 
 	let sessionId = await pickSession(client, rl)

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBunPlatform } from '../../bun-platform/index.js'
 import { SessionFileStore } from '../../core/file-store/file-store.js'
-import { ShellExecutor, type RunCommandInput } from './executor.js'
+import { type ExtraBind, ShellExecutor, type RunCommandInput } from './executor.js'
 
 const SESSION = '/home/user/session'
 const WORKSPACE = '/home/user/workspace'
@@ -22,9 +22,9 @@ const usable = sandboxUsable()
 const required = process.env.ROJ_REQUIRE_SANDBOX === '1'
 const runIt = it.skipIf(!usable && !required)
 
-async function createFixture() {
+async function createFixture(bind?: ExtraBind, parent = tmpdir()) {
 	expect(usable).toBe(true)
-	const root = await mkdtemp(join(tmpdir(), 'roj-sandbox-namespace-'))
+	const root = await mkdtemp(join(parent, 'roj-sandbox-namespace-'))
 	try {
 		await Promise.all(['session/sub', 'workspace/sub', 'readonly', 'outside'].map((path) => mkdir(join(root, path), { recursive: true })))
 		const platform = createBunPlatform()
@@ -39,7 +39,10 @@ async function createFixture() {
 				cwd: environment.sessionDir,
 				sandboxed: true,
 				timeout: 5000,
-				extraBinds: [{ path: join(root, 'readonly'), destPath: READONLY, mode: 'ro' }],
+				extraBinds: [
+					{ path: join(root, 'readonly'), destPath: READONLY, mode: 'ro' },
+					...(bind ? [{ ...bind, path: join(root, bind.path) }] : []),
+				],
 			},
 			platform,
 		)
@@ -129,6 +132,80 @@ describe('Bun sandbox virtual namespace compatibility', () => {
 				expect(write.exitCode).not.toBe(0)
 				expect(await readFile(outside, 'utf8')).toBe('outside\n')
 			}
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt("hides the host's record of the session and keeps it unchanged", async () => {
+		const fixture = await createFixture()
+		try {
+			const record = join(fixture.root, 'session', '.events', 'events.jsonl')
+			await mkdir(join(fixture.root, 'session', '.events'))
+			await writeFile(record, 'recorded')
+			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			const result = await fixture.run({
+				command: [
+					`cat ${SESSION}/.events/events.jsonl 2>/dev/null; cat ${SESSION}/session.log`,
+					`(echo x > ${SESSION}/.events/events.jsonl) 2>/dev/null || echo events`,
+					`mv ${SESSION}/.events ${SESSION}/moved 2>/dev/null || echo move`,
+					`(echo x > ${SESSION}/session.log) 2>/dev/null || echo append`,
+					`rm -f ${SESSION}/session.log 2>/dev/null || echo log`,
+				].join('; '),
+			})
+			expect(result.stdout).toBe('events\nmove\nappend\nlog')
+			expect(await readFile(record, 'utf-8')).toBe('recorded')
+			expect(await readFile(join(fixture.root, 'session', 'session.log'), 'utf-8')).toBe('logged')
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt('lets commands copy and commit the session directory', async () => {
+		const fixture = await createFixture()
+		try {
+			await writeFile(join(fixture.root, 'session', 'session.log'), 'logged')
+			const result = await fixture.run({ command: 'git init -q . && git add -A && git ls-files && cp -r . /tmp/copy && echo copied' })
+			expect(result).toMatchObject({ exitCode: 0, stdout: 'session.log\ncopied' })
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt('hides the record also where another bind shows the session directory', async () => {
+		const fixture = await createFixture({ path: '.', destPath: '/home/user/all', mode: 'ro' })
+		try {
+			await mkdir(join(fixture.root, 'session', '.events'))
+			await writeFile(join(fixture.root, 'session', '.events', 'events.jsonl'), 'recorded')
+			const result = await fixture.run({ command: 'ls /home/user/all; ls -A /home/user/all/session/.events' })
+			expect(result.stdout.split('\n')).toEqual(['outside', 'readonly', 'session', 'workspace'])
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt('hides the directory of the sessions under its host path', async () => {
+		// Outside the directories that are always empty.
+		const fixture = await createFixture(undefined, '/var/tmp')
+		try {
+			await mkdir(join(fixture.root, 'session', '.events'))
+			await writeFile(join(fixture.root, 'session', '.events', 'events.jsonl'), 'recorded')
+			await writeFile(join(fixture.root, 'outside', 'events.jsonl'), 'recorded')
+			const result = await fixture.run({ command: `echo mine > own.txt; cat own.txt; ls -A ${fixture.root}` })
+			expect(result).toMatchObject({ exitCode: 0, stdout: 'mine' })
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	runIt('gives commands no capabilities, no host sockets, and only the declared environment', async () => {
+		const fixture = await createFixture()
+		try {
+			const result = await fixture.run({ command: 'grep CapEff /proc/self/status; ls -A /run; tr "\\0" "\\n" < /proc/1/environ | cut -d= -f1' })
+			const [capabilities, ...rest] = result.stdout.split('\n')
+			expect(capabilities).toBe('CapEff:\t0000000000000000')
+			const allowed = ['PATH', 'HOME', 'USER', 'SHELL', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'systemd', 'NetworkManager', 'resolvconf', 'connman', 'current-system']
+			expect(rest.filter((line) => !allowed.includes(line))).toEqual([])
 		} finally {
 			await fixture.cleanup()
 		}

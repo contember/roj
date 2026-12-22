@@ -262,6 +262,16 @@ describe('ShellExecutor', () => {
 		expect(calls[0].grants).toBeUndefined()
 	})
 
+	it('refuses the directory of the sessions as a working directory only where the sandbox hides it', async () => {
+		const run = async (confinement: ShellConfinement, sessionDir: string, cwd: string) =>
+			(await new ShellExecutor(sandboxedConfig, { fs: testPlatform.fs, shell: recordingRunner(confinement).runner }).execute({ command: 'pwd', cwd }, { sessionDir, sandboxed: true })).ok
+
+		expect(await run('paths', '/usr/share', '/usr/share')).toBe(false)
+		expect(await run('host', '/usr/share', '/usr/share')).toBe(true)
+		// Sessions directly in the root: hiding it would hide everything.
+		expect(await run('paths', '/usr', '/')).toBe(true)
+	})
+
 	it('hands the caps the preset declares to the runner', async () => {
 		const { runner, calls } = recordingRunner('paths')
 		const executor = new ShellExecutor({

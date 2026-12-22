@@ -8,7 +8,7 @@ import { Err, Ok, Result } from '../../lib/utils/result.js'
 // Constants
 // ============================================================================
 
-export const EVENTS_DIR = '.events'
+export { EVENTS_DIR } from '~/core/events/session-record.js'
 export const CALLS_DIR = 'calls'
 
 /** Directory/file names that are always skipped when listing, regardless of gitignore. */

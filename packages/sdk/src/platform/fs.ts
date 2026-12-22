@@ -120,6 +120,8 @@ export interface ConfineOptions {
 	 * it, for files only the host writes: following one could redirect the write to another file in the same root.
 	 */
 	links?: 'inside' | 'refuse'
+	/** Paths in the roots that stay off limits, whatever name or link leads there. */
+	reserved?: readonly string[]
 }
 
 /** `fs` limited to `roots`, or `fs` itself on a platform that needs no such limit. */

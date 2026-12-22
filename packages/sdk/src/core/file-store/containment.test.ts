@@ -41,4 +41,15 @@ describe('containmentOf', () => {
 
 		expect(await containmentOf(createNodeFileSystem(), [root], join(root, 'dangling', 'a.png'))).toBe('unresolvable')
 	})
+
+	test('a reserved path is outside, by name and through a link', async () => {
+		mkdirSync(join(root, '.events'))
+		symlinkSync(join(root, '.events'), join(root, 'notes'))
+		const fs = createNodeFileSystem()
+		const reserved = [join(root, '.events')]
+
+		expect(await containmentOf(fs, [root], join(root, '.events', 'events.jsonl'), reserved)).toBe('outside')
+		expect(await containmentOf(fs, [root], join(root, 'notes', 'events.jsonl'), reserved)).toBe('outside')
+		expect(await containmentOf(fs, [root], join(root, '.events-notes'), reserved)).toBe('inside')
+	})
 })
