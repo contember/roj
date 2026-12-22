@@ -1,9 +1,11 @@
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
+import { isUnder } from '~/core/file-store/containment.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ToolError } from '~/core/tools/executor.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
-import type { ShellGrant, ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
+import type { ShellGrant, ShellLimits, ShellMask, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 
 // ============================================================================
 // Constants
@@ -263,6 +265,12 @@ export class ShellExecutor {
 		}
 		if (confineByPaths) {
 			runOptions.grants = this.grants(cwd, sessionDir, workspaceDir)
+			try {
+				runOptions.masks = await this.recordMasks(runOptions.grants, sessionDir)
+			} catch {
+				// The error can name a host path, which the agent must not see.
+				return Err({ message: 'The sandbox cannot be prepared: the session directory cannot be read.', recoverable: false })
+			}
 			runOptions.network = this.config.sandbox?.network
 			runOptions.limits = this.config.sandbox?.limits
 		}
@@ -344,6 +352,29 @@ export class ShellExecutor {
 			...(this.config.extraBinds ?? []).map((bind) => ({ seen: resolve(bind.destPath ?? bind.path), host: resolve(bind.path) })),
 			...(this.config.sandbox?.writablePaths ?? []).map((path) => ({ seen: resolve(path), host: resolve(path) })),
 		]
+	}
+
+	/** Masks over the host's own record of the session, at every place where a grant exposes it. */
+	private async recordMasks(grants: readonly ShellGrant[], sessionDir: string): Promise<ShellMask[]> {
+		if (!sessionDir) return []
+		// What is missing, or is no longer what the host made, holds no record.
+		const present: { name: string; kind: ShellMask['kind'] }[] = []
+		for (const entry of await this.fs.readdir(sessionDir, { withFileTypes: true })) {
+			if (entry.name === EVENTS_DIR && entry.isDirectory()) present.push({ name: entry.name, kind: 'directory' })
+			if (entry.name === SESSION_LOG_FILE && entry.isFile()) present.push({ name: entry.name, kind: 'file' })
+		}
+		if (present.length === 0) return []
+
+		const realSessionDir = await this.fs.realpath(sessionDir)
+		const masks: ShellMask[] = []
+		for (const grant of grants) {
+			// A bind of a missing path fails when bwrap starts, with a message that says which one.
+			const source = await this.fs.realpath(grant.source ?? grant.path).catch(() => undefined)
+			if (source === undefined || !isUnder(source, realSessionDir)) continue
+			const place = join(grant.path, relative(source, realSessionDir))
+			for (const { name, kind } of present) masks.push({ path: join(place, name), kind })
+		}
+		return masks
 	}
 
 	/** Session and workspace keep their agent-visible names; everything else stays where it is. */

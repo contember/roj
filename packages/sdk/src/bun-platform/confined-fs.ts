@@ -61,8 +61,17 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 	const roots = absoluteRoots.filter((root) => !absoluteRoots.some((other) => other !== root && isUnder(other, root)))
 	const isRoot = (path: string): boolean => roots.includes(resolve(path))
 
+	async function isReserved(real: string): Promise<boolean> {
+		for (const path of options.reserved ?? []) {
+			const parent = await fsp.realpath(dirname(path)).catch(() => null)
+			if (parent !== null && isUnder(join(parent, basename(path)), real)) return true
+		}
+		return false
+	}
+
 	async function assertAllowed(handle: FileHandle, path: string): Promise<void> {
 		const real = await fsp.readlink(heldPath(handle))
+		if (await isReserved(real)) throw new PathNotAllowedError(path)
 		for (const root of roots) {
 			const realRoot = await fsp.realpath(root).catch(() => null)
 			if (realRoot === null) continue
@@ -92,7 +101,11 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 	/** For operations on the entry itself, a link included: its directory is held, the entry only named in it. */
 	function withEntry<T>(path: string, use: (entry: string) => Promise<T>): Promise<T> {
 		const absolute = resolve(path)
-		return withHeld(dirname(absolute), constants.O_DIRECTORY, (parent) => use(heldPath(parent, basename(absolute))))
+		return withHeld(dirname(absolute), constants.O_DIRECTORY, async (parent) => {
+			const name = basename(absolute)
+			if (await isReserved(join(await fsp.readlink(heldPath(parent)), name))) throw new PathNotAllowedError(path)
+			return use(heldPath(parent, name))
+		})
 	}
 
 	/** Only a regular file: opening a pipe or a device could block or act on it. */

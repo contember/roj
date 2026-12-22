@@ -267,6 +267,27 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		expect((await readFile(path, 'utf-8')).trim().split('\n')).toHaveLength(40)
 	})
 
+	test('a reserved path is off limits by name, through a link and as an entry', async () => {
+		await mkdir(join(root, 'record'))
+		await writeFile(join(root, 'record/log'), 'original')
+		await symlink('record', join(root, 'link'))
+		const limited = confineFs(createBunFileSystem(), [root], { reserved: [join(root, 'record')] })
+		for (const operation of [
+			() => limited.readFile(join(root, 'record/log')),
+			() => limited.appendFile(join(root, 'link/log'), 'x'),
+			() => limited.writeFile(join(root, 'link/new'), 'x'),
+			() => limited.readdir(join(root, 'link')),
+			() => limited.unlink(join(root, 'record/log')),
+			() => limited.rm(join(root, 'record'), { recursive: true }),
+			() => limited.rename?.(join(root, 'record'), join(root, 'moved')),
+			() => limited.rename?.(join(root, 'link'), join(root, 'record')),
+		]) expect(await outcome(operation())).toBe('EACCES')
+		expect(await readdir(join(root, 'record'))).toEqual(['log'])
+		expect(await readFile(join(root, 'record/log'), 'utf-8')).toBe('original')
+		await limited.writeFile(join(root, 'record-notes'), 'x')
+		await limited.unlink(join(root, 'link'))
+	})
+
 	test('holds while a link keeps changing its target', async () => {
 		const dir = join(root, 'dir')
 		await mkdir(join(root, 'real'))

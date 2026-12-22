@@ -111,6 +111,12 @@ shellPlugin.configure(shell)
 | Credential helper for `git push` | `/home/user/.git-credential-helper` ro (if it exists at session start) |
 | Custom toolchain installed outside session | the binary's directory rw or ro |
 
+### What a sandboxed command does not get
+
+- `/home`, `/root`, `/tmp` and `/run` start empty; only the session, the workspace and `extraBinds` are mounted there. A socket such as `/run/docker.sock` needs its own bind.
+- No capabilities, even when the host runs as root: `chown` to another user and mounting fail.
+- `.events/` and `session.log` in the session directory look empty and cannot be changed.
+
 ### Links in session and workspace directories
 
 Keep the data path (session directories) and the workspaces apart: the rules below hold while neither contains the other.

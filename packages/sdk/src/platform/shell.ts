@@ -31,6 +31,12 @@ export interface ShellGrant {
 	mode: 'rw' | 'ro'
 }
 
+/** A path inside the grants, as the command sees it, that the command finds empty and cannot change. */
+export interface ShellMask {
+	path: string
+	kind: 'directory' | 'file'
+}
+
 export interface ShellRunOptions {
 	/** One command line, already assembled and escaped by the caller. */
 	command: string
@@ -45,6 +51,11 @@ export interface ShellRunOptions {
 	 * narrow an earlier one.
 	 */
 	grants?: readonly ShellGrant[]
+	/**
+	 * What to hide inside the grants: the host's own record of the session. Applied after all of them.
+	 * A host that keeps the record outside the command's filesystem may ignore it.
+	 */
+	masks?: readonly ShellMask[]
 	/** Whether a confined command may reach the network. Default: false. */
 	network?: boolean
 	/** Interpreter for `command`. A host with a single interpreter ignores it. */
