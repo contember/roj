@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
 import { ArchiveBudget } from '~/lib/archive/index.js'
 import { SYMLINK_INFO_ZIP_6_FIXTURE } from '~/lib/archive/archive-inspection.fixtures.js'
@@ -170,7 +170,7 @@ describe('ZipPreprocessor archive inspection', () => {
 		expect(result.ok).toBe(false)
 		expect(calls).toHaveLength(2)
 		expect(calls[0]).toEqual(['unzip', '-Z', '-v', staged('warning.zip')])
-		expect(calls[1]?.slice(0, 4)).toEqual(['unzip', '-o', '-q', staged('warning.zip')])
+		expect(calls[1]?.slice(0, 4)).toEqual(['unzip', '-q', '-o', staged('warning.zip')])
 		expect(await platform.fs.exists(join(workDir, 'content.txt'))).toBe(false)
 	})
 
@@ -259,6 +259,44 @@ describe('ZipPreprocessor archive inspection', () => {
 		const read = await context.files.read('extracted/closed.txt')
 		if (read.ok) stored.push(read.value)
 		expect(stored).toEqual(['text'])
+	})
+
+	it('deletes its copy also when extraction fails and leaves a closed directory', async () => {
+		let staging = ''
+		const process: ProcessRunner = {
+			...platform.process,
+			async execFile(command, args, options) {
+				if (command === 'chmod') return platform.process.execFile(command, args, options)
+				if (args[0] === '-Z') return { stdout: zipListing([{ name: 'closed/a.txt', size: 4 }]), stderr: '' }
+				staging = args[args.indexOf('-d') + 1]
+				await mkdir(join(staging, 'closed'))
+				await writeFile(join(staging, 'closed/a.txt'), 'text')
+				await chmod(join(staging, 'closed'), 0)
+				throw new Error('bad CRC')
+			},
+		}
+		const preprocessor = new ZipPreprocessor({ registry: new PreprocessorRegistry(), logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir })
+		const result = await preprocessor.process(localZip('/damaged.zip'), 'application/zip', createContext())
+		expect(result).toMatchObject({ ok: false, error: { message: 'unzip failed: bad CRC' } })
+		expect(await platform.fs.exists(dirname(staging))).toBe(false)
+	})
+
+	it('stores a read-only entry as read-only', async () => {
+		const process: ProcessRunner = {
+			...platform.process,
+			async execFile(command, args, options) {
+				if (command === 'chmod') return platform.process.execFile(command, args, options)
+				if (args[0] === '-Z') return { stdout: zipListing([{ name: 'fixed.sh', size: 4 }]), stderr: '' }
+				const path = join(args[args.indexOf('-d') + 1], 'fixed.sh')
+				await writeFile(path, 'text')
+				await chmod(path, 0o555)
+				return { stdout: '', stderr: '' }
+			},
+		}
+		const preprocessor = new ZipPreprocessor({ registry: new PreprocessorRegistry(), logger: silentLogger, fs: platform.fs, process, tmpDir: platform.tmpDir })
+		const result = await preprocessor.process(localZip('/fixed.zip'), 'application/zip', createContext())
+		if (!result.ok) throw result.error
+		expect((await stat(join(workDir, 'extracted/fixed.sh'))).mode & 0o777).toBe(0o555)
 	})
 
 	it('inspects each nested archive before extracting that depth', async () => {

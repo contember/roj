@@ -7,6 +7,7 @@ export {
 	resolveArchiveLimits,
 	validateArchiveEntries,
 } from './archive-inspection.js'
+export { removeUnpacked, unpackZip } from './unpack.js'
 export type {
 	ArchiveEntry,
 	ArchiveInspection,

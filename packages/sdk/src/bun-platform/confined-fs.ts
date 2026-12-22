@@ -174,6 +174,18 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 		await withEntry(path, (entry) => fsp.rmdir(entry))
 	}
 
+	/** Whether `dest`, or the nearest part of its path that exists, is `source` or lies in it, through links too. */
+	async function leadsInto(source: string, dest: string): Promise<boolean> {
+		if (isUnder(source, dest)) return true
+		if (!(await fs.lstat(source)).isDirectory()) return false
+		let existing = dest
+		while (!(await fs.exists(existing))) {
+			if (isRoot(existing)) return false
+			existing = dirname(existing)
+		}
+		return isUnder(await fs.realpath(source), await fs.realpath(existing))
+	}
+
 	async function copy(source: string, dest: string, options: { recursive?: boolean; force?: boolean }): Promise<void> {
 		const stats = await fs.lstat(source)
 		const existing = await fs.lstat(dest).catch((error: unknown) => {
@@ -243,7 +255,7 @@ export function confineFileSystem(rootPaths: readonly string[], options: Confine
 			}
 		},
 		cp: async (source, dest, options) => {
-			if (isUnder(resolve(source), resolve(dest))) throw new InvalidCopyError(source, dest)
+			if (await leadsInto(resolve(source), resolve(dest))) throw new InvalidCopyError(source, dest)
 			await copy(resolve(source), resolve(dest), options ?? {})
 		},
 

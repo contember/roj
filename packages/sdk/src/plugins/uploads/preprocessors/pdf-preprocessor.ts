@@ -102,7 +102,7 @@ export class PdfPreprocessor implements Preprocessor {
 		const imagesDirResult = await ctx.files.scoped('images').containedPath('')
 		if (!imagesDirResult.ok) return Err(new Error('Failed to resolve images output path'))
 
-		return withStaging({ fs: this.fs, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, totalStart))
+		return withStaging({ fs: this.fs, process: this.processRunner, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, totalStart))
 	}
 
 	private async processStaged(staging: Staging, ctx: PreprocessorContext, totalStart: number): Promise<Result<PreprocessorResult, Error>> {

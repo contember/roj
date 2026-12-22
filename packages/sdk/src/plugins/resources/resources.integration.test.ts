@@ -400,7 +400,7 @@ describe('resources plugin', () => {
 				if (file !== 'unzip') return originalExec(file, args, options)
 				if (args[0] === '-Z') return { stdout: listing, stderr: '' }
 
-				const stagingDir = args[3]
+				const stagingDir = args[args.indexOf('-d') + 1]
 				if (stagingDir === undefined) throw new Error('missing staging directory')
 				await mkdir(join(stagingDir, '.git'), { recursive: true })
 				await writeFile(join(stagingDir, '.git', 'HEAD'), 'git')

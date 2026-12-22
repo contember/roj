@@ -8,7 +8,7 @@
  */
 
 import { extname } from 'node:path'
-import { ArchiveBudget, inspectZipArchive } from '~/lib/archive/index.js'
+import { ArchiveBudget, inspectZipArchive, unpackZip } from '~/lib/archive/index.js'
 import { mapWithConcurrency } from '~/lib/utils/concurrency.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
@@ -66,10 +66,6 @@ function getMimeType(filename: string): string | null {
 	return MIME_MAP[ext] ?? null
 }
 
-function makeExec(processRunner: ProcessRunner) {
-	return (cmd: string, args: string[], signal?: AbortSignal) => processRunner.execFile(cmd, args, { timeout: 60_000, maxBuffer: 50 * 1024 * 1024, signal })
-}
-
 function formatSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes}B`
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`
@@ -96,7 +92,6 @@ export class ZipPreprocessor implements Preprocessor {
 	private readonly fs: FileSystem
 	private readonly processRunner: ProcessRunner
 	private readonly tmpDir: string
-	private readonly exec: (cmd: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string; stderr: string }>
 	private readonly depth: number
 
 	constructor(config: ZipPreprocessorConfig) {
@@ -105,7 +100,6 @@ export class ZipPreprocessor implements Preprocessor {
 		this.fs = config.fs
 		this.processRunner = config.process
 		this.tmpDir = config.tmpDir
-		this.exec = makeExec(config.process)
 		this.depth = config.depth ?? 0
 	}
 
@@ -121,7 +115,7 @@ export class ZipPreprocessor implements Preprocessor {
 		if (this.depth >= MAX_DEPTH) {
 			return Err(new Error(`ZIP nesting depth limit reached (max ${MAX_DEPTH})`))
 		}
-		return withStaging({ fs: this.fs, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, signal))
+		return withStaging({ fs: this.fs, process: this.processRunner, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, ctx, signal))
 	}
 
 	private async processStaged(staging: Staging, ctx: PreprocessorContext, signal: AbortSignal): Promise<Result<PreprocessorResult, Error>> {
@@ -152,9 +146,7 @@ export class ZipPreprocessor implements Preprocessor {
 		if (signal.aborted) return Err(preprocessingAbortError(signal))
 
 		try {
-			await this.exec('unzip', ['-o', '-q', filePath, '-d', staging.outputDir], signal)
-			// An archive can carry permissions that keep its owner from reading what was extracted.
-			await this.exec('chmod', ['-R', 'u+rwX', staging.outputDir], signal)
+			await unpackZip(this.processRunner, filePath, staging.outputDir, { signal })
 		} catch (error) {
 			if (signal.aborted) return Err(preprocessingAbortError(signal))
 			const message = error instanceof Error ? error.message : String(error)

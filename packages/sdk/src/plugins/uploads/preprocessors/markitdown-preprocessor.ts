@@ -140,7 +140,7 @@ export class MarkitdownPreprocessor implements Preprocessor {
 			return Err(new Error('Failed to resolve output path'))
 		}
 
-		return withStaging({ fs: this.fs, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, mimeType, ctx, totalStart))
+		return withStaging({ fs: this.fs, process: this.processRunner, tmpDir: this.tmpDir }, source, localPath.value, (staging) => this.processStaged(staging, mimeType, ctx, totalStart))
 	}
 
 	private async processStaged(

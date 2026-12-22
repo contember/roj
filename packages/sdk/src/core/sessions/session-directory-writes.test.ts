@@ -31,6 +31,8 @@ import { JjSnapshotter } from '~/plugins/snapshotting/jj-snapshotter.js'
 import { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import { withStaging } from '~/plugins/uploads/preprocessors/staging.js'
 import { ZipPreprocessor } from '~/plugins/uploads/preprocessors/zip-preprocessor.js'
+import { resourcesPlugin } from '~/plugins/resources/plugin.js'
+import { skillsPlugin } from '~/plugins/skills/plugin.js'
 import { uploadsPlugin } from '~/plugins/uploads/plugin.js'
 import { fileUploadSource } from '~/plugins/uploads/source.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
@@ -262,7 +264,7 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		await writeFile(join(sessionDir, 'upload.txt'), 'content')
 		const source = await fileUploadSource(fs, join(sessionDir, 'upload.txt'))
 		if (!source.ok) throw source.error
-		const mode = await withStaging({ fs, tmpDir: base }, source.value, 'upload.txt', async ({ outputDir }) =>
+		const mode = await withStaging({ fs, process: createBunPlatform().process, tmpDir: base }, source.value, 'upload.txt', async ({ outputDir }) =>
 			(await stat(dirname(outputDir))).mode & 0o777)
 		expect(mode).toBe(0o700)
 	})
@@ -284,7 +286,84 @@ describe.skipIf(process.platform !== 'linux')('host writes in a session director
 		expect(await discovered(hostSkills)).toBe(1)
 
 		const skillPath = join(agentSkills, 'linked/SKILL.md')
-		await expect(loadSkillContent(skillFileSystem(fs, skillPath, [sessionDir]), skillPath)).rejects.toThrow('EACCES')
+		expect((await loadSkillContent(skillFileSystem(fs, skillPath, [sessionDir]), skillPath)).ok).toBe(false)
+	})
+
+	test('a skill in the workspace is confined also when the source is the directory above it', async () => {
+		const skill = (name: string) => `---\nname: ${name}\ndescription: d\n---\nbody`
+		const workspace = join(base, 'projects/workspace')
+		await mkdir(join(base, 'projects/shared'), { recursive: true })
+		await mkdir(workspace)
+		await writeFile(join(base, 'projects/shared/SKILL.md'), skill('shared'))
+		await writeFile(join(outside, 'SKILL.md'), skill('linked'))
+		await symlink(join(outside, 'SKILL.md'), join(workspace, 'SKILL.md'))
+		const result = await discoverSkills(fs, [join(base, 'projects')], base, [sessionDir, workspace])
+		if (!result.ok) throw new Error(result.error.message)
+		expect(result.value.map((found) => found.name)).toEqual(['shared'])
+	})
+
+	test('a skills directory that leads out of the workspace is skipped, and the session still opens', async () => {
+		const workspaceDir = join(base, 'workspace')
+		await mkdir(join(outside, 'linked'), { recursive: true })
+		await writeFile(join(outside, 'linked/SKILL.md'), '---\nname: linked\ndescription: d\n---\nbody')
+		await mkdir(join(workspaceDir, 'skills/own'), { recursive: true })
+		await writeFile(join(workspaceDir, 'skills/own/SKILL.md'), '---\nname: own\ndescription: d\n---\nbody')
+		const presets = [createTestPreset({ workspaceDir, plugins: [skillsPlugin.configure({ sources: ['{{workspaceDir}}/skills', '{{workspaceDir}}/linked'] })] })]
+		const harness = new TestHarness({ presets, systemPlugins: [skillsPlugin] })
+		const reopened = new TestHarness({ presets, systemPlugins: [skillsPlugin], eventStore: harness.eventStore })
+		try {
+			await symlink(outside, join(workspaceDir, 'linked'))
+			const session = await harness.createSession('test')
+			for (const opened of [session, await reopened.openSession(session.sessionId)]) {
+				const listed = await opened.callPluginMethod('skills.list', { sessionId: String(session.sessionId), agentId: String(opened.getEntryAgentId()) })
+				expect(JSON.stringify(listed)).toContain('own')
+				expect(JSON.stringify(listed)).not.toContain('linked')
+			}
+		} finally {
+			await reopened.shutdown()
+			await harness.shutdown()
+		}
+	})
+
+	test('an injected resource is unpacked in private, keeps its permissions and leaves nothing behind', async () => {
+		const platform = createBunPlatform()
+		await mkdir(join(base, 'content/fixed'), { recursive: true })
+		await writeFile(join(base, 'content/fixed/run.sh'), 'content')
+		await chmod(join(base, 'content/fixed/run.sh'), 0o555)
+		await chmod(join(base, 'content/fixed'), 0o555)
+		await platform.process.execFile('zip', ['-q', '-r', join(base, 'resource.zip'), 'fixed'], { cwd: join(base, 'content') })
+		await chmod(join(base, 'content/fixed'), 0o755)
+
+		const workspaceDir = join(base, 'workspace')
+		const harness = new TestHarness({ presets: [createTestPreset({ workspaceDir, plugins: [resourcesPlugin.configure({})] })] })
+		let tempRoot = ''
+		let tempMode = 0
+		const { process } = harness.sessionManager.getPlatform()
+		const execFile = process.execFile.bind(process)
+		process.execFile = async (file, args, options) => {
+			if (file === 'unzip' && args[0] === '-q') {
+				tempRoot = dirname(args[2])
+				tempMode = (await stat(tempRoot)).mode & 0o777
+			}
+			return execFile(file, args, options)
+		}
+		try {
+			const session = await harness.createSession('test')
+			const injected = await session.callPluginMethod('resources.inject', {
+				sessionId: String(session.sessionId),
+				filename: 'resource.zip',
+				mimeType: 'application/zip',
+				size: 1,
+				fileBuffer: await readFile(join(base, 'resource.zip')),
+			})
+			expect(injected).toMatchObject({ ok: true })
+			expect(tempMode).toBe(0o700)
+			expect(await fs.exists(tempRoot)).toBe(false)
+			expect((await stat(join(workspaceDir, 'fixed/run.sh'))).mode & 0o777).toBe(0o555)
+		} finally {
+			await chmod(join(workspaceDir, 'fixed'), 0o755).catch(() => {})
+			await harness.shutdown()
+		}
 	})
 
 	test('uploads of one session do not reach the uploads of another through a link', async () => {

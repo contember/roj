@@ -2,7 +2,7 @@ import { join, posix, resolve } from 'node:path'
 import { isUnder } from '~/core/file-store/containment.js'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
-import { type ArchiveLimitOverrides, inspectZipArchive } from '~/lib/archive/index.js'
+import { type ArchiveLimitOverrides, inspectZipArchive, removeUnpacked, unpackZip } from '~/lib/archive/index.js'
 import { Ok } from '~/lib/utils/result.js'
 import { confineFs, type FileSystem } from '~/platform/fs.js'
 import type { ProcessRunner } from '~/platform/process.js'
@@ -195,7 +195,7 @@ export const resourcesPlugin = definePlugin('resources')
 					// `-x .git .git/*` so a stray .git entry in the ZIP can't overwrite the
 					// worktree's gitdir pointer (which silently breaks every subsequent git
 					// command in the workspace).
-					await exec('unzip', ['-q', tempPath, '-d', stagingDir, '-x', '.git', '.git/*'])
+					await unpackZip(ctx.platform.process, tempPath, stagingDir, { exclude: ['.git', '.git/*'], timeoutMs: ARCHIVE_TIMEOUT_MS })
 
 					paths = await verifiedExtractedPaths(
 						fs,
@@ -229,7 +229,7 @@ export const resourcesPlugin = definePlugin('resources')
 					await fs.rm(join(stagingDir, '.git'), { recursive: true, force: true })
 					await confineFs(fs, [stagingDir, ...targetRoots]).cp(stagingDir, targetDir, { recursive: true, force: true })
 				} finally {
-					await fs.rm(tempRoot, { recursive: true, force: true })
+					await removeUnpacked(ctx.platform, tempRoot)
 				}
 			} else {
 				// Keep this check adjacent to the filesystem write as defense in depth.

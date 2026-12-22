@@ -8,7 +8,9 @@
 import { basename, join } from 'node:path'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
 import type { FileEntry, FileStore } from '~/core/file-store/types.js'
+import { removeUnpacked } from '~/lib/archive/index.js'
 import type { FileSystem } from '~/platform/fs.js'
+import type { ProcessRunner } from '~/platform/process.js'
 import type { UploadSource } from '../source.js'
 
 export interface Staging {
@@ -21,7 +23,7 @@ export interface Staging {
 }
 
 export async function withStaging<T>(
-	host: { fs: FileSystem; tmpDir: string },
+	host: { fs: FileSystem; process: ProcessRunner; tmpDir: string },
 	source: UploadSource,
 	filename: string,
 	use: (staging: Staging) => Promise<T>,
@@ -38,7 +40,7 @@ export async function withStaging<T>(
 		await host.fs.writeFile(inputPath, await source.bytes())
 		return await use({ inputPath, outputDir, output: new SessionFileStore(outputDir, undefined, false, host.fs, 'session') })
 	} finally {
-		await host.fs.rm(root, { recursive: true, force: true })
+		await removeUnpacked(host, root)
 	}
 }
 

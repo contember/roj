@@ -226,7 +226,7 @@ describe.skipIf(!canConfine)('confined file system', () => {
 		await mkdir(join(root, 'dir'))
 		await writeFile(join(root, 'dir/a'), 'kept')
 		await symlink('dir', join(root, 'link'))
-		for (const [source, dest] of [['dir/a', 'dir/a'], ['dir/a', 'link/a'], ['dir', 'dir/copy'], ['dir', 'dir']]) {
+		for (const [source, dest] of [['dir/a', 'dir/a'], ['dir/a', 'link/a'], ['dir', 'dir/copy'], ['dir', 'dir'], ['dir', 'link/new/copy']]) {
 			expect(await outcome(fs.cp(join(root, source), join(root, dest), { recursive: true, force: true }))).toBe('EINVAL')
 		}
 		expect(await readdir(join(root, 'dir'))).toEqual(['a'])
