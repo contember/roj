@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
 import type { ShellConfinement, ShellRunner, ShellRunOptions, ShellRunResult } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { ShellExecutor } from './executor.js'
@@ -39,7 +40,7 @@ describe('legacy shell runner compatibility', () => {
 				},
 				{ fs, shell: runner },
 			)
-			const environment = { sessionDir: join(root, 'session'), workspaceDir: join(root, 'workspace'), sandboxed: true }
+			const environment = await createSandboxedEnvironment(fs, { sessionDir: join(root, 'session'), workspaceDir: join(root, 'workspace') })
 			for (const directory of ['session', 'workspace', 'readonly']) {
 				const result = await executor.execute({ command: 'cat', cwd: `/home/user/${directory}/sub`, stdin: 'input', timeout: 300 }, environment)
 				expect(result.ok).toBe(true)

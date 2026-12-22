@@ -2,7 +2,6 @@ import type { AnyAgentDefinition, CommunicatorConfig, OrchestratorConfig } from 
 import type { LLMMiddleware } from '~/core/llm/middleware.js'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
 import type { CreatePresetInput } from './preset-builder.js'
-import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { collectFromTree } from './preset-builder.js'
 
 /**
@@ -18,13 +17,6 @@ export interface PresetDefinition {
 
 	/** When true, agents see virtual paths (/home/user/session, /home/user/workspace) instead of real filesystem paths */
 	sandboxed?: boolean
-
-	/**
-	 * Host paths that services, post-inject commands and git polling of a sandboxed session reach besides the
-	 * session and workspace directories. `bootstrap` fills it from the shell plugin's `extraBinds`, else the
-	 * config's, so they see what the shell tool sees.
-	 */
-	extraBinds?: readonly ExtraBind[]
 
 	/**
 	 * Session-level plugin configurations.

@@ -40,7 +40,7 @@ import { SessionFileStore } from '../file-store/file-store.js'
 import type { SessionContext } from '../sessions/context.js'
 import { RuntimeFileStore } from '../sessions/context.js'
 import type { SessionEnvironment } from '../sessions/session-environment.js'
-import { removeWorkspaceScratch } from '~/lib/sandbox/workspace-command.js'
+import type { SessionSandbox } from '~/lib/sandbox/session-sandbox.js'
 import type { ToolExecutor } from '../tools/executor.js'
 import { SessionStore } from './session-store.js'
 import { type RuntimeLeaseRelease, type SessionRuntimeActivity, SessionRuntimeActivityController, SessionRuntimeUnavailableError } from './runtime-activity.js'
@@ -86,6 +86,8 @@ export interface SessionDependencies {
 	onUserOutput?: UserOutputCallback
 	/** Absolute path to session directory */
 	sessionDir: string
+	/** What a sandboxed session's commands reach */
+	sandbox?: SessionSandbox
 	/** Configured plugins for this session */
 	plugins: ConfiguredPlugin[]
 	/** Event store for loading/querying events */
@@ -118,6 +120,7 @@ export class Session {
 	private readonly logger: Logger
 	private readonly onUserOutput?: UserOutputCallback
 	private readonly sessionDir: string
+	private readonly sandbox: SessionSandbox | undefined
 	private readonly plugins: ConfiguredPlugin[]
 	private readonly eventStore: EventStore
 	private readonly llmLogger?: LLMLogger
@@ -154,6 +157,7 @@ export class Session {
 		this.logger = deps.logger
 		this.onUserOutput = deps.onUserOutput
 		this.sessionDir = deps.sessionDir
+		this.sandbox = deps.sandbox
 		this.plugins = deps.plugins
 		this.eventStore = deps.eventStore
 		this.llmLogger = deps.llmLogger
@@ -613,6 +617,7 @@ export class Session {
 			this.pluginContexts.clear()
 			this.store.clearListeners()
 			this.localCleanup = undefined
+			if (!this.cleanupFailed) this.sandbox?.close()
 		})
 		void this.localCleanup.catch((error: unknown) => this.logger.error('Revoked runtime cleanup failed', error instanceof Error ? error : new Error(String(error))))
 	}
@@ -969,9 +974,11 @@ export class Session {
 	 */
 	private async performDisposal(reason: SessionCloseReason): Promise<void> {
 		const teardown = this.runtimeActivity.beginLegacyTeardown()
+		let stopped = true
 		try {
 			await this.runCloseHooks(reason, teardown.activity)
 		} catch (error) {
+			stopped = false
 			this.logger.error('Session close hooks failed', error instanceof Error ? error : new Error(String(error)))
 		}
 
@@ -1005,12 +1012,14 @@ export class Session {
 		}
 
 		if (reason === 'closed') await this.removeScratch()
+		// After a failed cleanup a process may be left that still writes, so its directories stay reserved.
+		if (stopped) this.sandbox?.close()
 		this.logger.info('Session runtime disposed', { sessionId: this.id, reason })
 	}
 
 	private async removeScratch(): Promise<void> {
 		try {
-			await removeWorkspaceScratch(this.environment, this.platform.fs)
+			await this.sandbox?.removeScratch()
 		} catch (error) {
 			this.logger.warn('Could not remove the caches of a closed session', { sessionId: this.id, error })
 		}
@@ -1302,7 +1311,7 @@ export class Session {
 			sessionDir: this.sessionDir,
 			workspaceDir: this.state.workspaceDir,
 			sandboxed: this.preset.sandboxed ?? false,
-			extraBinds: this.preset.extraBinds,
+			sandbox: this.sandbox,
 		}
 	}
 

@@ -1,11 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBunShellRunner } from '~/bun-platform/shell.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ShellConfinement, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
+import { createSandboxedEnvironment } from '~/testing/sandboxed-environment.js'
 import { type ShellConfig, ShellExecutor } from './executor.js'
 
 const testPlatform = createNodePlatform()
@@ -55,6 +56,16 @@ function recordingRunner(confinement: ShellConfinement): { runner: ShellRunner; 
 // ============================================================================
 
 describe('ShellExecutor', () => {
+	let root = ''
+
+	beforeEach(async () => {
+		root = await realpath(await mkdtemp(join(tmpdir(), 'roj-shell-')))
+	})
+
+	afterEach(async () => {
+		await rm(root, { recursive: true, force: true })
+	})
+
 	it('executes simple echo command', async () => {
 		const executor = new ShellExecutor(defaultConfig, testExecutorDeps)
 		const environment = createTestEnvironment()
@@ -271,7 +282,7 @@ describe('ShellExecutor', () => {
 
 		const result = await executor.execute(
 			{ command: 'echo hi' },
-			{ sessionDir: '/tmp', sandboxed: true },
+			await createSandboxedEnvironment(testPlatform.fs, { sessionDir: root }),
 		)
 
 		expect(result.ok).toBe(true)
@@ -280,47 +291,72 @@ describe('ShellExecutor', () => {
 
 	it('grants a path-confined shell the session under its agent-visible name', async () => {
 		const { runner, calls } = recordingRunner('paths')
+		const [sessionDir, workspaceDir, project, shared] = ['session', 'workspace', 'project', 'shared'].map(name => join(root, name))
 		const executor = new ShellExecutor({
 			...sandboxedConfig,
-			extraBinds: [{ path: '/tmp/project', mode: 'rw' }, { path: '/tmp/shared', mode: 'ro' }],
+			extraBinds: [{ path: project, mode: 'rw' }, { path: shared, mode: 'ro' }],
 			sandbox: { enabled: true, network: true },
 		}, { fs: testPlatform.fs, shell: runner })
+		await mkdir(sessionDir)
+		await mkdir(workspaceDir)
 
-		const result = await executor.execute(
-			{ command: 'echo hi' },
-			{ sessionDir: '/tmp', workspaceDir: '/tmp', sandboxed: true },
-		)
+		const environment = await createSandboxedEnvironment(testPlatform.fs, { sessionDir, workspaceDir, dataDir: '/srv/data' })
+		const result = await executor.execute({ command: 'echo hi' }, environment)
 
 		expect(result.ok).toBe(true)
-		expect(calls[0].grants).toEqual([
-			{ path: '/home/user/session', source: '/tmp', mode: 'rw' },
-			{ path: '/home/user/workspace', source: '/tmp', mode: 'rw' },
-			{ path: '/tmp/project', source: '/tmp/project', mode: 'rw' },
-			{ path: '/tmp/shared', source: '/tmp/shared', mode: 'ro' },
-		])
+		expect(calls[0].grants).toHaveLength(4)
+		expect(calls[0].grants).toEqual(expect.arrayContaining([
+			{ path: '/home/user/session', source: sessionDir, mode: 'rw' },
+			{ path: '/home/user/workspace', source: workspaceDir, mode: 'rw' },
+			{ path: project, source: project, mode: 'rw' },
+			{ path: shared, source: shared, mode: 'ro' },
+		]))
+		expect(calls[0].hidden).toContain('/srv/data')
 		expect(calls[0].network).toBe(true)
 	})
 
 	it('keeps a read-only bind ahead of a legacy writable path that would widen it', async () => {
 		const { runner, calls } = recordingRunner('paths')
+		const shared = join(root, 'shared')
+		await mkdir(join(root, 'session'))
 		const executor = new ShellExecutor({
 			...sandboxedConfig,
-			extraBinds: [{ path: '/tmp/secret', mode: 'ro' }],
-			sandbox: { enabled: true, writablePaths: ['/tmp/secret'] },
+			extraBinds: [{ path: shared, mode: 'ro' }],
+			sandbox: { enabled: true, writablePaths: [shared] },
 		}, { fs: testPlatform.fs, shell: runner })
 
-		const result = await executor.execute({ command: 'echo hi' }, { sessionDir: '/tmp', sandboxed: true })
+		const result = await executor.execute({ command: 'echo hi' }, await createSandboxedEnvironment(testPlatform.fs, { sessionDir: join(root, 'session') }))
 
 		expect(result.ok).toBe(true)
-		expect(calls[0].grants).toEqual([
-			{ path: '/home/user/session', source: '/tmp', mode: 'rw' },
-			{ path: '/tmp/secret', source: '/tmp/secret', mode: 'ro' },
-			{ path: '/tmp/secret', mode: 'rw' },
-		])
+		expect(calls[0].grants?.filter(grant => grant.path === shared).map(grant => grant.mode)).toEqual(['ro', 'rw'])
+	})
+
+	it('refuses a sandboxed command whose environment has no sandbox', async () => {
+		const { runner, calls } = recordingRunner('paths')
+		const executor = new ShellExecutor(sandboxedConfig, { fs: testPlatform.fs, shell: runner })
+
+		const result = await executor.execute({ command: 'echo hi' }, { sessionDir: root, sandboxed: true })
+
+		expect(result.ok).toBe(false)
+		if (!result.ok) expect(result.error.message).toContain('has no sandbox')
+		expect(calls).toEqual([])
+	})
+
+	it("refuses a bind of its own that lies inside what the session's commands write to", async () => {
+		const { runner, calls } = recordingRunner('paths')
+		const sessionDir = join(root, 'session')
+		await mkdir(sessionDir)
+		const executor = new ShellExecutor({ ...sandboxedConfig, extraBinds: [{ path: join(sessionDir, 'tools'), mode: 'ro' }] }, { fs: testPlatform.fs, shell: runner })
+
+		const result = await executor.execute({ command: 'echo hi' }, await createSandboxedEnvironment(testPlatform.fs, { sessionDir }))
+
+		expect(result.ok).toBe(false)
+		if (!result.ok) expect(result.error.message).toContain('lies inside the session directory')
+		expect(calls).toEqual([])
 	})
 
 	describe('sandbox cwd containment', () => {
-		let root = ''
+		let cwdRoot = ''
 		let sessionDir = ''
 		let projectDir = ''
 
@@ -328,12 +364,12 @@ describe('ShellExecutor', () => {
 			...sandboxedConfig,
 			extraBinds: [{ path: projectDir, mode: 'rw', destPath: '/home/user/project' }],
 		})
-		const environment = (): SessionEnvironment => ({ sessionDir, sandboxed: true })
+		const environment = () => createSandboxedEnvironment(testPlatform.fs, { sessionDir })
 
 		beforeAll(async () => {
-			root = await mkdtemp(join(tmpdir(), 'roj-cwd-'))
-			sessionDir = join(root, 'session')
-			projectDir = join(root, 'project')
+			cwdRoot = await realpath(await mkdtemp(join(tmpdir(), 'roj-cwd-')))
+			sessionDir = join(cwdRoot, 'session')
+			projectDir = join(cwdRoot, 'project')
 			await mkdir(join(sessionDir, 'nested', 'dir'), { recursive: true })
 			await mkdir(join(projectDir, 'sub'), { recursive: true })
 			// Exists on the host, so only the root boundary — not a missing directory — can reject it.
@@ -342,14 +378,14 @@ describe('ShellExecutor', () => {
 		})
 
 		afterAll(async () => {
-			await rm(root, { recursive: true, force: true })
+			await rm(cwdRoot, { recursive: true, force: true })
 		})
 
 		it('passes a contained working directory on, normalized', async () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/session/nested/./dir' }, environment())
+			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/session/nested/./dir' }, await environment())
 
 			expect(result.ok).toBe(true)
 			expect(calls[0].cwd).toBe('/home/user/session/nested/dir')
@@ -360,7 +396,7 @@ describe('ShellExecutor', () => {
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
 			for (const cwd of ['build', '.', '', '~']) {
-				const result = await executor.execute({ command: 'pwd', cwd }, environment())
+				const result = await executor.execute({ command: 'pwd', cwd }, await environment())
 
 				expect(result.ok).toBe(false)
 				if (!result.ok) expect(result.error.message).toContain('must be an absolute path')
@@ -372,7 +408,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/./session/nested' }, environment())
+			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/./session/nested' }, await environment())
 
 			expect(result.ok).toBe(true)
 			expect(calls[0].cwd).toBe('/home/user/session/nested')
@@ -382,7 +418,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'git status', cwd: '/home/user/project/sub' }, environment())
+			const result = await executor.execute({ command: 'git status', cwd: '/home/user/project/sub' }, await environment())
 
 			expect(result.ok).toBe(true)
 			expect(calls[0].cwd).toBe('/home/user/project/sub')
@@ -392,7 +428,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'pwd -P', cwd: '/home/user/project/to-root' }, environment())
+			const result = await executor.execute({ command: 'pwd -P', cwd: '/home/user/project/to-root' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return
@@ -404,7 +440,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'ls', cwd: '/home/user/project-evil' }, environment())
+			const result = await executor.execute({ command: 'ls', cwd: '/home/user/project-evil' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return
@@ -416,7 +452,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'ls', cwd: '/home/user/elsewhere' }, environment())
+			const result = await executor.execute({ command: 'ls', cwd: '/home/user/elsewhere' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return
@@ -430,8 +466,8 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const scratch = await executor.execute({ command: 'ls', cwd: '/tmp' }, environment())
-			const readOnly = await executor.execute({ command: 'ls', cwd: '/usr/share' }, environment())
+			const scratch = await executor.execute({ command: 'ls', cwd: '/tmp' }, await environment())
+			const readOnly = await executor.execute({ command: 'ls', cwd: '/usr/share' }, await environment())
 
 			expect(scratch.ok).toBe(true)
 			expect(readOnly.ok).toBe(true)
@@ -442,7 +478,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'ls', cwd: '/home/user/session/nope' }, environment())
+			const result = await executor.execute({ command: 'ls', cwd: '/home/user/session/nope' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return
@@ -456,7 +492,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'ls', cwd: '/home/user/session/loop-a' }, environment())
+			const result = await executor.execute({ command: 'ls', cwd: '/home/user/session/loop-a' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return
@@ -468,7 +504,7 @@ describe('ShellExecutor', () => {
 			const { runner, calls } = recordingRunner('paths')
 			const executor = new ShellExecutor(containedConfig(), { fs: testPlatform.fs, shell: runner })
 
-			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/workspace/app' }, environment())
+			const result = await executor.execute({ command: 'pwd', cwd: '/home/user/workspace/app' }, await environment())
 
 			expect(result.ok).toBe(false)
 			if (result.ok) return

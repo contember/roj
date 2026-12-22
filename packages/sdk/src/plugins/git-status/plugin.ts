@@ -302,7 +302,6 @@ function workspaceGitRunner(ctx: GitStatusCallContext): GitRunner {
 				network: false,
 			},
 			ctx.environment,
-			ctx.platform.fs,
 		)
 		return ctx.platform.process.execFile(prepared.file, prepared.args, { ...options, cwd: ctx.sessionState.workspaceDir, env: prepared.env })
 	}

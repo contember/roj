@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBunPlatform } from '../../bun-platform/index.js'
 import { SessionFileStore } from '../../core/file-store/file-store.js'
+import { createSandboxedEnvironment } from '../../testing/sandboxed-environment.js'
 import { ShellExecutor, type RunCommandInput } from './executor.js'
 
 const SESSION = '/home/user/session'
@@ -28,11 +29,7 @@ async function createFixture() {
 	try {
 		await Promise.all(['session/sub', 'workspace/sub', 'readonly', 'outside'].map((path) => mkdir(join(root, path), { recursive: true })))
 		const platform = createBunPlatform()
-		const environment = {
-			sessionDir: join(root, 'session'),
-			workspaceDir: join(root, 'workspace'),
-			sandboxed: true,
-		}
+		const environment = await createSandboxedEnvironment(platform.fs, { sessionDir: join(root, 'session'), workspaceDir: join(root, 'workspace') })
 		const fileStore = new SessionFileStore(environment.sessionDir, environment.workspaceDir, true, platform.fs)
 		const executor = new ShellExecutor(
 			{

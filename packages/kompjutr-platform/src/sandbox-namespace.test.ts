@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { createGit, Workspace } from '@kompjutr/do'
 import { SessionFileStore } from '../../sdk/src/core/file-store/file-store.js'
 import { type RunCommandInput, ShellExecutor } from '../../sdk/src/plugins/shell/executor.js'
+import { createSandboxedEnvironment } from '../../sdk/src/testing/sandboxed-environment.js'
 import { createKompjutrPlatform } from './index.js'
 import { BunSqliteStorage } from './testing/storage.js'
 
@@ -23,7 +24,7 @@ afterEach(() => {
 	for (const storage of storages.splice(0)) storage.close()
 })
 
-function createFixture() {
+async function createFixture() {
 	const storage = new BunSqliteStorage()
 	storages.push(storage)
 	const workspace = new Workspace({
@@ -35,11 +36,7 @@ function createFixture() {
 		workspace.filesystem.mkdir(`${ROOT}/${path}`, { recursive: true })
 	}
 	const platform = createKompjutrPlatform(workspace, { shellConfinement: 'paths' })
-	const environment = {
-		sessionDir: `${ROOT}/session`,
-		workspaceDir: `${ROOT}/workspace`,
-		sandboxed: true,
-	}
+	const environment = await createSandboxedEnvironment(platform.fs, { sessionDir: `${ROOT}/session`, workspaceDir: `${ROOT}/workspace` })
 	const fileStore = new SessionFileStore(environment.sessionDir, environment.workspaceDir, true, platform.fs)
 	const executor = new ShellExecutor(
 		{
@@ -65,7 +62,7 @@ function createFixture() {
 
 describe('kompjutr paths confinement virtual namespace compatibility', () => {
 	it('round-trips FileStore paths through shell reads and redirects in both virtual roots', async () => {
-		const fixture = createFixture()
+		const fixture = await createFixture()
 		for (const virtualRoot of [SESSION, WORKSPACE]) {
 			const written = await fixture.fileStore.write(`${virtualRoot}/sub/input.txt`, 'from file store\n')
 			if (!written.ok) throw new Error(written.error)
@@ -89,7 +86,7 @@ describe('kompjutr paths confinement virtual namespace compatibility', () => {
 	})
 
 	it('enforces a remapped read-only bind and denies outside traversal and symlinks', async () => {
-		const fixture = createFixture()
+		const fixture = await createFixture()
 		const outside = `${ROOT}/outside/marker.txt`
 		fixture.filesystem.writeFile(`${ROOT}/readonly/marker.txt`, new TextEncoder().encode('reference\n'))
 		fixture.filesystem.writeFile(outside, new TextEncoder().encode('outside\n'))

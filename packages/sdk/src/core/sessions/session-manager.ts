@@ -34,6 +34,7 @@ import type { ArchiveLimitOverrides } from '~/lib/archive/index.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
+import { SandboxLayoutError, SandboxRegistry, type SessionSandbox } from '~/lib/sandbox/session-sandbox.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
 import type { Platform } from '~/platform/index.js'
@@ -45,9 +46,11 @@ import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox
 import type { ServicePidRegistry } from '~/plugins/services/pid-registry.js'
 import type { PortPool } from '~/plugins/services/port-pool.js'
 import type { ServiceConfig } from '~/plugins/services/schema.js'
+import type { ExtraBind } from '~/plugins/shell/plugin.js'
 import { selectSessionStats, type SessionStatsState } from '~/plugins/session-stats/index.js'
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
+import { sandboxBinds } from '~/user-config.js'
 import { EventStore, SessionOwnershipLostError } from '../events/event-store.js'
 import { createApplyEvent } from './apply-event.js'
 import { rewriteEventsForFork } from './fork-utils.js'
@@ -99,6 +102,8 @@ export interface SessionManagerOptions {
 	pidRegistry?: ServicePidRegistry
 	/** Host-environment adapters (filesystem, process). */
 	platform: Platform
+	/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none. */
+	extraBinds?: readonly ExtraBind[]
 	systemPlugins?: readonly PluginDefinition<string, any, any, any, any>[]
 	/** Evict resident runtimes after this idle period. Absent or zero disables eviction. */
 	sessionIdleTimeoutMs?: number
@@ -355,6 +360,8 @@ export class SessionManager {
 	private readonly toolExecutor: ToolExecutor
 	private readonly presets: Map<string, Preset>
 	private readonly logger: Logger
+	private readonly extraBinds: readonly ExtraBind[] | undefined
+	private readonly sandboxes: SandboxRegistry
 	private readonly basePath: string
 	private readonly dataFileStore: FileStore
 	private readonly onUserOutput?: UserOutputCallback
@@ -413,6 +420,8 @@ export class SessionManager {
 		this.portPool = options.portPool
 		this.pidRegistry = options.pidRegistry
 		this.platform = options.platform
+		this.extraBinds = options.extraBinds
+		this.sandboxes = new SandboxRegistry(this.platform.fs)
 		this.systemPlugins = options.systemPlugins ?? []
 		this.sessionIdleTimeoutMs = options.sessionIdleTimeoutMs ?? 0
 		this.storeOptions = { queueTimeoutMs: options.writeQueueTimeoutMs }
@@ -619,15 +628,22 @@ export class SessionManager {
 		const creationPromise = Promise.resolve().then(async () => {
 			this.assertAdmission(tenure)
 			if (await this.eventStore.exists(sessionId)) throw new SessionLoadError(SessionErrors.alreadyExists(String(sessionId)))
-			this.assertAdmission(tenure)
-			await this.eventStore.appendBatch(sessionId, events)
-			this.assertAdmission(tenure)
-			const plugins = this.buildPlugins(preset)
-			const composedReducer = createApplyEvent(plugins)
-			const state = reconstructSessionState(events, composedReducer)
-			if (!state) throw new SessionLoadError(ValidationErrors.invalid('Failed to reconstruct session'))
-			const store = new SessionStore(sessionId, this.eventStore, state, composedReducer, this.storeOptions)
-			return this.createSessionInstance(store, preset, plugins, entry)
+			// Before the log exists, so that a refused session leaves nothing behind.
+			const sandbox = await this.openSandbox(sessionId, preset, workspaceDir)
+			try {
+				this.assertAdmission(tenure)
+				await this.eventStore.appendBatch(sessionId, events)
+				this.assertAdmission(tenure)
+				const plugins = this.buildPlugins(preset)
+				const composedReducer = createApplyEvent(plugins)
+				const state = reconstructSessionState(events, composedReducer)
+				if (!state) throw new SessionLoadError(ValidationErrors.invalid('Failed to reconstruct session'))
+				const store = new SessionStore(sessionId, this.eventStore, state, composedReducer, this.storeOptions)
+				return await this.createSessionInstance(store, preset, plugins, entry, { sandbox })
+			} catch (error) {
+				sandbox?.close()
+				throw error
+			}
 		})
 		entry = {
 			tenure,
@@ -734,27 +750,33 @@ export class SessionManager {
 		const activity = new SessionRuntimeActivityController(newSessionId)
 		let entry: SessionCacheEntry
 		const forkPromise = Promise.resolve().then(async () => {
-			this.assertAdmission(tenure)
-			await this.eventStore.appendBatch(newSessionId, forkedEvents)
-			await this.copyStoredContent(sourceSessionId, newSessionId)
-			this.assertAdmission(tenure)
-			const plugins = this.buildPlugins(preset)
-			const composedReducer = createApplyEvent(plugins)
-			const state = reconstructSessionState(forkedEvents, composedReducer)
-			if (!state) throw new SessionLoadError(ValidationErrors.invalid('Failed to reconstruct forked session'))
-			const store = new SessionStore(newSessionId, this.eventStore, state, composedReducer, this.storeOptions)
-			entry.store = store
-			const recoveryData = checkRecoveryNeeded(state)
-			if (recoveryData) {
-				await store.emit(withSessionId(
-					newSessionId,
-					sessionEvents.create('session_restarted', {
-						resetAgentIds: recoveryData.resetAgentIds,
-						clearedToolAgentIds: recoveryData.clearedToolAgentIds,
-					}),
-				))
+			const sandbox = await this.openSandbox(newSessionId, preset, newWorkspaceDir)
+			try {
+				this.assertAdmission(tenure)
+				await this.eventStore.appendBatch(newSessionId, forkedEvents)
+				await this.copyStoredContent(sourceSessionId, newSessionId)
+				this.assertAdmission(tenure)
+				const plugins = this.buildPlugins(preset)
+				const composedReducer = createApplyEvent(plugins)
+				const state = reconstructSessionState(forkedEvents, composedReducer)
+				if (!state) throw new SessionLoadError(ValidationErrors.invalid('Failed to reconstruct forked session'))
+				const store = new SessionStore(newSessionId, this.eventStore, state, composedReducer, this.storeOptions)
+				entry.store = store
+				const recoveryData = checkRecoveryNeeded(state)
+				if (recoveryData) {
+					await store.emit(withSessionId(
+						newSessionId,
+						sessionEvents.create('session_restarted', {
+							resetAgentIds: recoveryData.resetAgentIds,
+							clearedToolAgentIds: recoveryData.clearedToolAgentIds,
+						}),
+					))
+				}
+				return await this.createSessionInstance(store, preset, plugins, entry, { sandbox })
+			} catch (error) {
+				sandbox?.close()
+				throw error
 			}
-			return this.createSessionInstance(store, preset, plugins, entry)
 		})
 		entry = {
 			tenure,
@@ -1478,9 +1500,12 @@ export class SessionManager {
 		preset: Preset,
 		plugins: ConfiguredPlugin[],
 		entry: SessionCacheEntry,
-		opts: { skipReadyHooks?: boolean; holdInterruptedWork?: boolean } = {},
+		opts: { skipReadyHooks?: boolean; holdInterruptedWork?: boolean; sandbox?: SessionSandbox } = {},
 	): Promise<Session> {
 		const sessionDir = this.getSessionDir(store.sessionId)
+		const { status, workspaceDir } = store.getState()
+		// A closed session runs no commands, and it stays readable whatever its directories look like.
+		const sandbox = opts.sandbox ?? (status === 'closed' ? undefined : await this.openSandbox(store.sessionId, preset, workspaceDir))
 		const sessionLogger = new TeeLogger([
 			this.logger.child({ sessionId: store.sessionId }),
 			createSessionLogger(this.platform, String(store.sessionId), join(sessionDir, SESSION_LOG_FILE)),
@@ -1496,6 +1521,7 @@ export class SessionManager {
 			logger: sessionLogger,
 			onUserOutput: this.onUserOutput,
 			sessionDir,
+			sandbox,
 			plugins,
 			eventStore: this.eventStore,
 			llmLogger: this.llmLogger,
@@ -1514,7 +1540,6 @@ export class SessionManager {
 				this.registerSessionEventListener(store.sessionId, store, session, entry)
 			}
 			await this.platform.fs.mkdir(sessionDir, { recursive: true })
-			const workspaceDir = store.getState().workspaceDir
 			if (workspaceDir) {
 				await this.platform.fs.mkdir(workspaceDir, { recursive: true })
 			}
@@ -1535,12 +1560,32 @@ export class SessionManager {
 			const stopped = entry.activity.getSnapshot().state === 'revoked'
 			if (entry.tenure.state === 'revoked') session.revoke()
 			else if (entry.tenure.state === 'active' && !stopped) await session.dispose('evicted')
+			else sandbox?.close()
 			entry.listenerCleanup?.()
 			entry.listenerCleanup = undefined
 			throw error
 		}
 
 		return session
+	}
+
+	private async openSandbox(sessionId: SessionId, preset: Preset, workspaceDir: string | undefined): Promise<SessionSandbox | undefined> {
+		const binds = sandboxBinds(preset, this.extraBinds)
+		// A `host` shell confines by what its filesystem holds, not by mounts.
+		if (binds === undefined || this.platform.shell?.confinement === 'host') return undefined
+		try {
+			return await this.sandboxes.open({
+				sessionId: String(sessionId),
+				sessionDir: this.getSessionDir(sessionId),
+				workspaceDir,
+				binds,
+				dataDir: this.basePath,
+				recordInFiles: this.platform.sessionLog === undefined,
+			})
+		} catch (error) {
+			if (error instanceof SandboxLayoutError) throw new SessionLoadError(ValidationErrors.invalid(error.message))
+			throw error
+		}
 	}
 
 	/**

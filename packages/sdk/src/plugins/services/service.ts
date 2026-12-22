@@ -147,6 +147,7 @@ const MAX_PORT_CONFLICT_RETRIES = 3
  * 30 s — the deadline only turns "wedged" into "failed".
  */
 const DEFAULT_SERVICE_HOOK_TIMEOUT_MS = 30_000
+const SANDBOX_PROBE_TIMEOUT_MS = 10_000
 
 /** `restartPolicy` defaults — see ServiceConfig.restartPolicy for the rationale. */
 const DEFAULT_MAX_RESTART_RETRIES = 3
@@ -523,8 +524,8 @@ export class ServiceExecutor {
 			prepared = await prepareWorkspaceCommand(
 				{ file: shell, args: [shellFlag, command], cwd, env: { ...serviceEnv, PORT: String(port) }, network: true, longRunning: true },
 				{ ...this.environment, workspaceDir },
-				this.fs,
 			)
+			if (prepared.probe) await this.probeSandbox(prepared.probe, cwd)
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error)
 			const errorMessage = `Service '${config.type}' start resolver failed: ${message}`
@@ -960,6 +961,17 @@ export class ServiceExecutor {
 		}
 
 		return Ok(undefined)
+	}
+
+	/** A live launcher is no sign of a live service: without this, one that cannot set its sandbox up would look ready. */
+	private async probeSandbox(probe: NonNullable<PreparedCommand['probe']>, cwd: string | undefined): Promise<void> {
+		try {
+			await this.processRunner.execFile(probe.file, probe.args, { cwd, env: probe.env, timeout: SANDBOX_PROBE_TIMEOUT_MS })
+		} catch (error) {
+			// The message of a failed execFile repeats the whole command line.
+			const reason = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : ''
+			throw new Error(`the sandbox cannot start${reason ? `: ${reason}` : ''}`, { cause: error })
+		}
 	}
 
 	/**

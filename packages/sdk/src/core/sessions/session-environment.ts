@@ -1,4 +1,4 @@
-import type { ExtraBind } from '~/plugins/shell/plugin.js'
+import type { SessionSandbox } from '~/lib/sandbox/session-sandbox.js'
 
 /**
  * Session environment directories.
@@ -11,6 +11,6 @@ export interface SessionEnvironment {
 	workspaceDir?: string
 	/** When true, agents see virtual paths instead of real filesystem paths */
 	sandboxed: boolean
-	/** Host paths a sandboxed session's processes reach besides the session and workspace directories */
-	extraBinds?: readonly ExtraBind[]
+	/** What the session's confined commands reach; without it they are refused */
+	sandbox?: SessionSandbox
 }

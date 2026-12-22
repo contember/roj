@@ -61,9 +61,20 @@ extraBinds[]       → as configured
 sessionDir/.events, sessionDir/session.log ← empty and read-only
 ```
 
-`.events` and `session.log` are the host's own record of the session: a session is rebuilt from it, so no sandboxed command sees or changes it, and the file tools refuse `.events` also through a link. Keep the data directory outside the workspace and other writable binds: there a command could still move the whole session directory, and see other sessions.
+The host's data directory and home are empty too, wherever they are, apart from what is mounted there. `.events` and `session.log` are the host's own record of the session: a session is rebuilt from it, so no sandboxed command sees or changes it, and the file tools refuse `.events` also through a link.
 
 `/home` being tmpfs is why `extraBinds` exists: `~/.gitconfig`, credential helpers, extra project dirs all need explicit binds. **Network is off by default** (`--unshare-all`); enable with `sandbox: { network: true }`.
+
+### Layout rules
+
+A sandboxed session starts only if its directories are laid out so that no command can change what a later command mounts. This covers the session directory, the workspace, every bind of the shell plugin (`extraBinds`, `sandbox.writablePaths`) and the command caches, for all sessions the host process has loaded:
+
+- **No nesting.** None of them, and no `destPath`, may lie inside a directory that commands of any session can write to: a session directory, a workspace, a writable bind. Sharing the very same directory is fine, and so is a read-only bind around the others.
+- **No links.** Each is configured by its real path. To keep another name inside the sandbox, use `destPath`.
+
+Creating or loading a session that breaks a rule fails with an error that names the two paths. Closed sessions stay readable. A resource's `targetDir` outside the session's writable directories is checked the same way before anything is written there. A `ShellExecutor` that a plugin builds itself may add binds of its own; they pass the same check.
+
+A layout that works: `/data/sessions/<id>` (session directories), `/workspaces/<id>`, `/project/.git` as a writable bind.
 
 ### Services, post-inject commands and git polling
 
@@ -73,10 +84,10 @@ In a sandboxed session these run in bwrap too, whatever `sandbox.enabled` of the
 - Writable: `sessionDir`, `workspaceDir`, `/tmp`, the home directory and, for post-inject commands, `targetDir`. Everything else is read-only.
 - `/tmp` and home are not the host's. Home starts empty for every command, except `~/.cache`, `~/.bun` and `~/.npm`: those and `/tmp` last as long as the session, in `~/.roj-workspace/<session>-<hash>` on the host, and are deleted when the session is closed. One of them that would contain a session, workspace or bind path is not kept, and git polling keeps nothing.
 - The host's home, processes and `/run` are out of reach. A toolchain, config file or socket under `/home`, `/root`, `/tmp` or `/run` needs a bind; so does the main repository of a git worktree, or git status reports nothing.
-- They get the preset's `extraBinds`; by default those are the shell plugin's, else the top-level ones. Set `extraBinds` on the preset to give them a different list. A bind whose source is missing keeps the command from starting, and so does a bind whose source lies inside a writable directory (by name or through a link), unless it is that same path, writable: the command could replace the source with a link to anywhere.
+- They get the shell plugin's `extraBinds` and `writablePaths`, else the top-level `extraBinds`. There is one list for the whole session. A bind whose source is missing keeps the command from starting; a service then reports `the sandbox cannot start`.
 - Services and post-inject commands have network, git polling has none. With network they reach everything that listens on the host's loopback.
 - A service ends with its main command: helpers it left in the background are killed.
-- From the host's environment they inherit only the basics listed for services in `presets.md`.
+- From the host's environment they inherit only the basics listed for services in `presets.md`, without `TMPDIR`: their `/tmp` is their own.
 
 ## Uploads layout
 

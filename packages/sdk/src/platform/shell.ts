@@ -32,11 +32,11 @@ export interface ShellGrant {
 }
 
 /** A path inside the grants that the command finds empty and cannot write to. */
-export interface ShellMask {
-	/** Path as the command sees it. */
-	path: string
-	kind: 'directory' | 'file'
-}
+export type ShellMask =
+	/** `path` is the path as the command sees it. */
+	| { path: string; kind: 'directory' }
+	/** `source` is an empty file on the host. */
+	| { path: string; kind: 'file'; source: string }
 
 export interface ShellRunOptions {
 	/** One command line, already assembled and escaped by the caller. */
@@ -52,6 +52,8 @@ export interface ShellRunOptions {
 	 * narrow an earlier one.
 	 */
 	grants?: readonly ShellGrant[]
+	/** Host directories to present empty, apart from the grants in them. A host that shows only the grants may ignore it. */
+	hidden?: readonly string[]
 	/**
 	 * What to hide inside the grants: the host's own record of the session. Applied after all of them.
 	 * A host that keeps the record outside the command's filesystem may ignore it.

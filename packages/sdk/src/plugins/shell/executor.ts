@@ -1,17 +1,14 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ToolError } from '~/core/tools/executor.js'
+import { VIRTUAL_SESSION, VIRTUAL_WORKSPACE } from '~/lib/sandbox/session-sandbox.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
-import { sessionRecordMasks } from '~/lib/sandbox/session-masks.js'
 import type { FileSystem } from '~/platform/fs.js'
-import type { ShellGrant, ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
+import type { ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
 
 // ============================================================================
 // Constants
 // ============================================================================
-
-const VIRTUAL_SESSION = '/home/user/session'
-const VIRTUAL_WORKSPACE = '/home/user/workspace'
 
 /** The sandbox covers these with a tmpfs, so only what a grant mounts back exists under them. */
 const HIDDEN_ROOTS = ['/home', '/root']
@@ -154,6 +151,11 @@ export interface ShellConfig {
 	sandbox?: SandboxConfig
 }
 
+/** Every host path a shell configuration asks for besides the session and the workspace. */
+export function sessionBinds(config: Pick<ShellConfig, 'extraBinds' | 'sandbox'>): ExtraBind[] {
+	return [...(config.extraBinds ?? []), ...(config.sandbox?.writablePaths ?? []).map((path): ExtraBind => ({ path, mode: 'rw' }))]
+}
+
 // ============================================================================
 // Shell Executor
 // ============================================================================
@@ -263,8 +265,19 @@ export class ShellExecutor {
 			shell: this.config.shell,
 		}
 		if (confineByPaths) {
-			runOptions.grants = this.grants(cwd, sessionDir, workspaceDir)
-			runOptions.masks = await sessionRecordMasks(sessionDir, runOptions.grants, this.fs)
+			const { sandbox } = environment
+			if (!sandbox) {
+				return Err({ message: 'This session runs commands sandboxed, but its environment has no sandbox.', recoverable: false })
+			}
+			try {
+				const binds = sessionBinds(this.config)
+				await sandbox.admit(binds)
+				runOptions.grants = sandbox.virtualGrants(binds)
+				runOptions.masks = await sandbox.masks(runOptions.grants)
+			} catch (error) {
+				return Err({ message: error instanceof Error ? error.message : String(error), recoverable: false })
+			}
+			runOptions.hidden = sandbox.hidden
 			runOptions.network = this.config.sandbox?.network
 			runOptions.limits = this.config.sandbox?.limits
 		}
@@ -342,37 +355,6 @@ export class ShellExecutor {
 
 	/** Granted roots beyond the session and workspace, as the command sees them and where the host keeps them. */
 	private boundRoots(): { seen: string; host: string }[] {
-		return [
-			...(this.config.extraBinds ?? []).map((bind) => ({ seen: resolve(bind.destPath ?? bind.path), host: resolve(bind.path) })),
-			...(this.config.sandbox?.writablePaths ?? []).map((path) => ({ seen: resolve(path), host: resolve(path) })),
-		]
-	}
-
-	/** Session and workspace keep their agent-visible names; everything else stays where it is. */
-	private grants(cwd: string, sessionDir: string, workspaceDir: string | undefined): ShellGrant[] {
-		const grants: ShellGrant[] = []
-
-		if (sessionDir) {
-			grants.push({ path: VIRTUAL_SESSION, source: sessionDir, mode: 'rw' })
-		}
-		if (workspaceDir) {
-			grants.push({ path: VIRTUAL_WORKSPACE, source: workspaceDir, mode: 'rw' })
-		}
-
-		// Extra binds (e.g. git project dir for worktree support, .gitconfig)
-		for (const bind of this.config.extraBinds ?? []) {
-			grants.push({ path: bind.destPath ?? bind.path, source: bind.path, mode: bind.mode })
-		}
-
-		// Additional writable paths (legacy support)
-		for (const path of this.config.sandbox?.writablePaths ?? []) {
-			grants.push({ path, mode: 'rw' })
-		}
-
-		if (!sessionDir && !workspaceDir) {
-			grants.push({ path: cwd, mode: 'rw' })
-		}
-
-		return grants
+		return sessionBinds(this.config).map((bind) => ({ seen: resolve(bind.destPath ?? bind.path), host: resolve(bind.path) }))
 	}
 }

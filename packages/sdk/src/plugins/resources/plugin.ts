@@ -40,7 +40,7 @@ export interface ResourcesPluginConfig {
 	postInject?: PostInjectHook
 }
 
-function makeExec(processRunner: ProcessRunner, fs: FileSystem, environment: SessionEnvironment, writable: readonly string[] = []) {
+function makeExec(processRunner: ProcessRunner, environment: SessionEnvironment, writable: readonly string[] = []) {
 	return async function exec(
 		cmd: string,
 		args: string[],
@@ -50,7 +50,6 @@ function makeExec(processRunner: ProcessRunner, fs: FileSystem, environment: Ses
 		const prepared = await prepareWorkspaceCommand(
 			{ file: cmd, args, cwd: options?.cwd, env: options?.env, writable, network: true },
 			environment,
-			fs,
 		)
 		return processRunner.execFile(prepared.file, prepared.args, {
 			timeout: options?.timeout ?? ARCHIVE_TIMEOUT_MS,
@@ -171,7 +170,9 @@ export const resourcesPlugin = definePlugin('resources')
 				sessionDir: ctx.environment.sessionDir,
 				workspaceDir: ctx.environment.workspaceDir,
 			})
-			const exec = makeExec(ctx.platform.process, fs, ctx.environment)
+			// Refused before anything is written there.
+			await ctx.environment.sandbox?.admitWritable(targetDir)
+			const exec = makeExec(ctx.platform.process, ctx.environment)
 			const resourceId = crypto.randomUUID()
 			let paths: string[]
 			let manifest: ResourceManifest | null = null
@@ -249,7 +250,7 @@ export const resourcesPlugin = definePlugin('resources')
 				mimeType: input.mimeType,
 				logger: ctx.logger,
 				// The target may lie outside the session and workspace, and only now surely exists.
-				exec: makeExec(ctx.platform.process, fs, ctx.environment, [targetDir]),
+				exec: makeExec(ctx.platform.process, ctx.environment, [targetDir]),
 				fs,
 			}
 

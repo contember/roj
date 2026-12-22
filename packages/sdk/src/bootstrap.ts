@@ -42,6 +42,7 @@ import { mailboxPlugin } from './plugins/mailbox/plugin.js'
 import { servicePlugin } from './plugins/services/plugin.js'
 import { ServicePidRegistry } from './plugins/services/pid-registry.js'
 import { PortPool } from './plugins/services/port-pool.js'
+import type { ExtraBind } from './plugins/shell/plugin.js'
 import { presetsPlugin, sessionLifecyclePlugin } from './plugins/session-lifecycle/index.js'
 import { sessionStatsPlugin } from './plugins/session-stats/index.js'
 import { sessionStatePlugin } from './plugins/session-state/plugin.js'
@@ -171,6 +172,8 @@ export interface Services<TProfile extends PluginProfile = 'full'> {
 	uploadProcessingTimeoutMs?: number
 	/** Host-environment adapters (filesystem, process, scheduler). */
 	platform: Platform
+	/** Host paths that confined commands reach in a sandboxed preset whose shell plugin lists none */
+	extraBinds?: readonly ExtraBind[]
 	/** Built-in plugin set chosen at bootstrap — selects what createSystemFromServices registers. */
 	pluginProfile: TProfile
 }
@@ -263,6 +266,7 @@ export function bootstrap(hostConfig: Config, userConfig: RojConfig, platform: P
 		uploadBlobStore: options?.uploads?.blobStore,
 		uploadProcessingTimeoutMs,
 		platform,
+		extraBinds: userConfig.extraBinds,
 		pluginProfile,
 	}
 }
@@ -373,6 +377,7 @@ function buildSystem(services: Services<PluginProfile>, options?: CreateSystemFr
 		portPool: services.portPool,
 		pidRegistry: services.pidRegistry,
 		platform: services.platform,
+		extraBinds: services.extraBinds,
 		sessionIdleTimeoutMs: services.config.sessionIdleTimeoutMs,
 		writeQueueTimeoutMs: services.config.writeQueueTimeoutMs,
 	}

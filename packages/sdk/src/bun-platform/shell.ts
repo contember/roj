@@ -44,6 +44,8 @@ export interface BwrapOptions {
 	command: string
 	/** Working directory, as the command sees it. */
 	cwd: string
+	/** Host directories to present empty, apart from the grants in them. */
+	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
 	/** What to hide inside the grants. */
@@ -53,7 +55,7 @@ export interface BwrapOptions {
 }
 
 export function buildBwrapArgs(opts: BwrapOptions): string[] {
-	return buildBwrapCommandArgs({ argv: ['/bin/sh', '-c', opts.command], cwd: opts.cwd, grants: opts.grants, masks: opts.masks, network: opts.network })
+	return buildBwrapCommandArgs({ argv: ['/bin/sh', '-c', opts.command], cwd: opts.cwd, hidden: opts.hidden, grants: opts.grants, masks: opts.masks, network: opts.network })
 }
 
 /**
@@ -136,6 +138,7 @@ function runCommand(
 			const bwrapArgs = buildBwrapArgs({
 				command: prefixCommand(buildLimitPrefix(options.limits), options.command),
 				cwd: options.cwd,
+				hidden: options.hidden,
 				grants: options.grants,
 				masks: options.masks,
 				network: options.network,

@@ -8,7 +8,7 @@ export interface BwrapCommand {
 	argv: readonly string[]
 	/** Working directory, as the command sees it. */
 	cwd: string
-	/** Directories to present empty, besides {@link EMPTIED_DIRECTORIES}. */
+	/** Directories to present empty, besides `/tmp`, `/home`, `/root` and `/run`. */
 	hidden?: readonly string[]
 	/** What the command may reach; mounted in the order given. */
 	grants?: readonly ShellGrant[]
@@ -32,7 +32,7 @@ export interface BwrapInvocation {
 }
 
 /** Host directories every sandboxed command finds empty. */
-export const EMPTIED_DIRECTORIES: readonly string[] = ['/tmp', '/home', '/root', '/run']
+const EMPTIED_DIRECTORIES: readonly string[] = ['/tmp', '/home', '/root', '/run']
 
 /** `/run` holds the host's control sockets; name resolution and NixOS programs are the parts a command needs. */
 const RUN_EXCEPTIONS = [
@@ -61,7 +61,7 @@ export function buildBwrapCommandArgs(command: BwrapCommand): string[] {
 
 	for (const mask of command.masks ?? []) {
 		if (mask.kind === 'directory') args.push('--tmpfs', mask.path, '--remount-ro', mask.path)
-		else args.push('--ro-bind', '/dev/null', mask.path)
+		else args.push('--ro-bind', mask.source, mask.path)
 	}
 
 	args.push('--unshare-all')

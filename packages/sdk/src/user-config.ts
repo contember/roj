@@ -111,7 +111,6 @@ export function applySandboxSettings(settings: SessionDefaults): Preset[] {
 		return {
 			...preset,
 			sandboxed: preset.sandboxed ?? settings.sandboxed ?? false,
-			extraBinds: preset.extraBinds ?? shellExtraBinds(plugins) ?? settings.extraBinds,
 			plugins,
 		}
 	})
@@ -212,12 +211,28 @@ export function parseExtraBinds(raw: unknown, configDir: string, configPath: str
 	})
 }
 
-/** The binds a preset's shell plugin declares itself, which its other processes share. */
-function shellExtraBinds(plugins: SessionPluginConfig[] | undefined): ExtraBind[] | undefined {
-	const config = shellConfigOf(plugins)
-	if (!config || !('extraBinds' in config)) return undefined
-	// The shell resolves a relative path against the working directory when it runs, which not every host has.
-	return parseExtraBinds(config.extraBinds, '.', 'shell plugin config')
+/**
+ * The one list of host paths that every confined command of a preset's sessions reaches: the shell plugin's, else
+ * the host's default. Undefined when neither the preset nor its shell plugin is sandboxed.
+ */
+export function sandboxBinds(preset: Preset, defaultBinds: readonly ExtraBind[] | undefined): readonly ExtraBind[] | undefined {
+	const config = shellConfigOf(preset.plugins)
+	const sandboxed = preset.sandboxed || (config && 'sandboxed' in config && config.sandboxed === true)
+	if (!sandboxed) return undefined
+	const sandbox = config && 'sandbox' in config ? config.sandbox : undefined
+	const writable = typeof sandbox === 'object' && sandbox !== null && 'writablePaths' in sandbox ? sandbox.writablePaths : undefined
+	return [
+		// The shell resolves a relative path against the working directory when it runs, which not every host has.
+		...((config && 'extraBinds' in config ? parseExtraBinds(config.extraBinds, '.', 'shell plugin config') : undefined) ?? defaultBinds ?? []),
+		...parseWritablePaths(writable).map((path): ExtraBind => ({ path, mode: 'rw' })),
+	]
+}
+
+function parseWritablePaths(raw: unknown): string[] {
+	if (raw === undefined) return []
+	const entries: unknown[] | undefined = Array.isArray(raw) ? raw : undefined
+	if (!entries?.every(entry => typeof entry === 'string')) throw new Error(`'sandbox.writablePaths' must be an array of paths: shell plugin config`)
+	return entries
 }
 
 function shellConfigOf(plugins: SessionPluginConfig[] | undefined): object | undefined {

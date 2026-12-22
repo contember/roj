@@ -3,7 +3,7 @@ import type { Preset } from '~/core/preset/index.js'
 import { filesystemPlugin } from '~/plugins/filesystem/index.js'
 import { shellPlugin } from '~/plugins/shell/index.js'
 import { createTestPreset } from '~/testing/preset-helpers.js'
-import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, parseUploadSettings, type RojConfig } from './user-config.js'
+import { applySandboxSettings, describeSandboxPosture, findIneffectiveSandboxes, parseUploadSettings, type RojConfig, sandboxBinds } from './user-config.js'
 
 const bind = { path: '/opt/tools', mode: 'ro' as const }
 const presetBind = { path: '/srv/preset', mode: 'rw' as const }
@@ -60,7 +60,7 @@ describe('applySandboxSettings', () => {
 			try {
 				for (const extraBinds of [[], [presetBind]]) {
 					const config: RojConfig = { presets: [preset('a', { plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds })] })] }
-					expect(applySandboxSettings(config)[0].extraBinds).toEqual(extraBinds)
+					expect(sandboxBinds({ ...applySandboxSettings(config)[0], sandboxed: true }, undefined)).toEqual(extraBinds)
 				}
 			} finally {
 				cwd.mockRestore()
@@ -121,25 +121,29 @@ describe('applySandboxSettings', () => {
 		})
 	})
 
-	describe('binds of the session\'s other processes', () => {
+	describe('the binds of a session', () => {
 		const resolved = (overrides: Partial<Preset>, extraBinds?: RojConfig['extraBinds']) =>
-			applySandboxSettings({ extraBinds, presets: [preset('a', overrides)] })[0].extraBinds
+			sandboxBinds(applySandboxSettings({ extraBinds, presets: [preset('a', { sandboxed: true, ...overrides })] })[0], extraBinds)
 
 		it('follow the shell plugin, whose own list wins over the top-level one', () => {
-			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })]
-			expect(resolved({ plugins }, [bind])).toEqual([presetBind])
+			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })] }, [bind])).toEqual([presetBind])
 			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp', extraBinds: [] })] }, [bind])).toEqual([])
 		})
 
 		it('fall back to the top-level list, also without a shell plugin', () => {
 			expect(resolved({ plugins: [shellPlugin.configure({ cwd: '/tmp' })] }, [bind])).toEqual([bind])
 			expect(resolved({}, [bind])).toEqual([bind])
-			expect(resolved({})).toBeUndefined()
+			expect(resolved({})).toEqual([])
 		})
 
-		it('take the list the preset declares for them', () => {
-			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [presetBind] })]
-			expect(resolved({ plugins, extraBinds: [] }, [bind])).toEqual([])
+		it('include the writable paths of the shell', () => {
+			const plugins = [shellPlugin.configure({ cwd: '/tmp', extraBinds: [bind], sandbox: { enabled: true, writablePaths: ['/srv/out'] } })]
+			expect(resolved({ plugins })).toEqual([bind, { path: '/srv/out', mode: 'rw' }])
+		})
+
+		it('exist only for a session with confined commands', () => {
+			expect(resolved({ sandboxed: false }, [bind])).toBeUndefined()
+			expect(resolved({ sandboxed: false, plugins: [shellPlugin.configure({ cwd: '/tmp', sandboxed: true })] }, [bind])).toEqual([bind])
 		})
 	})
 })
