@@ -190,6 +190,12 @@ export const validateConfig = (config: Config): string[] => {
 		errors.push(`Invalid writeQueueTimeoutMs: ${writeQueueTimeoutMs}`)
 	}
 
+	// A timer turns 0, NaN and anything longer into about 1 ms, and the agent would never connect.
+	const { wsHandshakeTimeoutMs } = config
+	if (wsHandshakeTimeoutMs !== undefined && !(Number.isInteger(wsHandshakeTimeoutMs) && wsHandshakeTimeoutMs > 0 && wsHandshakeTimeoutMs <= 2 ** 31 - 1)) {
+		errors.push(`Invalid wsHandshakeTimeoutMs: ${wsHandshakeTimeoutMs}`)
+	}
+
 	return errors
 }
 

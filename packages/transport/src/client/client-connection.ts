@@ -157,7 +157,7 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		const delay = this.calculateReconnectDelay()
 		this.reconnectAttempts++
 
-		this.emit('reconnecting', { delay, attempt: this.reconnectAttempts })
+		this.emit('reconnecting', { delay, attempt: this.reconnectAttempts, reason: cause?.message })
 
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = null
@@ -180,6 +180,7 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 	}
 
 	private startHandshakeTimer(ws: IWebSocket): void {
+		this.stopHandshakeTimer()
 		if (this.handshakeTimeoutMs === undefined) return
 		this.handshakeTimer = setTimeout(() => {
 			// Its handlers go first: a late answer must not open or close the next attempt.

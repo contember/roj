@@ -76,7 +76,7 @@ export class ClientAdapter implements IAgentTransport {
 	}
 
 	async start(): Promise<void> {
-		// The query carries credentials.
+		// A host's URL may carry credentials in its query.
 		const { origin, pathname } = new URL(this.config.url)
 		this.logger?.info('Connecting to DO', { url: `${origin}${pathname}` })
 		await this.connection.connect()

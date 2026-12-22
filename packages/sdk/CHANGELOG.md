@@ -36,4 +36,5 @@
   - Set a time limit for the question. The agent gives up a connection that is not accepted in 30 seconds (`WS_HANDSHAKE_TIMEOUT_MS`, until now without effect and 10 seconds) and opens another.
   - An older agent answers 404 with `error.type` `not_found`. Check the body too: a proxy in front of the agent can answer 404 itself.
 - The agent logs a warning each time its connection to the host fails or is refused and it tries again.
+- A `wss:` `WORKER_URL` is connected over TLS. It used to be turned into plain `ws:`.
 - `ClientConnection` takes `handshakeTimeoutMs`, and `createBunWebSocketFactory(getHeaders)` in `@roj-ai/transport/bun` creates a WebSocket client factory that sends HTTP headers with each connection.

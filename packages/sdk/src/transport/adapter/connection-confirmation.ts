@@ -2,7 +2,7 @@
  * Lets the host check that a WebSocket connection it received was opened by this agent.
  *
  * The agent sends a one-time id with each connection. The host asks the agent's HTTP server
- * whether the agent opened the connection with that id before it accepts it.
+ * whether the agent is opening the connection with that id before it accepts it.
  */
 
 /** Carries the id of a connection in the WebSocket upgrade request. */
