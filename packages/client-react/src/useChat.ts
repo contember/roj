@@ -2,6 +2,7 @@ import type { SessionId } from '@roj-ai/shared'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { configureApiBaseUrl, configureAuthToken } from '@roj-ai/client'
 import { buildApiBaseUrl, buildWsUrl } from '@roj-ai/client/platform'
+import { keepServiceStarted } from './stores/requested-services.js'
 import { useConnectionStore, configureConnectionUrl } from './stores/connection-store.js'
 import { useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
 
@@ -39,7 +40,7 @@ export interface UseChatOptions {
 	autoConnect?: boolean
 	/** Called for every WebSocket message (type, payload) — escape hatch for custom types */
 	onMessage?: (type: string, payload: unknown) => void
-	/** Service types to ensure are started (e.g. ['dev']). Best-effort: triggers start and polls for readiness. */
+	/** Service types to keep started (e.g. ['dev']). Best-effort: a missing one is asked for a few times with growing pauses. */
 	services?: string[]
 }
 
@@ -201,8 +202,6 @@ export function useChat(options: UseChatOptions): ChatState {
 	const clearSession = useSessionStore((s) => s.clearSession)
 	const loadSession = useSessionStore((s) => s.loadSession)
 
-	const fetchServiceUrl = useSessionStore((s) => s.fetchServiceUrl)
-
 	const sessionIdRef = useRef(sessionId)
 	const instanceIdRef = useRef(instanceId)
 	sessionIdRef.current = sessionId
@@ -270,18 +269,15 @@ export function useChat(options: UseChatOptions): ChatState {
 		return () => clearTimeout(timer)
 	}, [autoConnect, connectionStatus, sessionStatus, loadSession])
 
-	// Ensure requested services are started
-	const requestedServices = options.services
+	// Keep requested services started. By content: hosts pass a new array on every render.
+	const requestedServices = [...new Set(options.services)].sort().join('\n')
 	useEffect(() => {
-		if (!requestedServices?.length || sessionStatus !== 'active' || !sessionId) return
-		const currentServices = useSessionStore.getState().services
-		for (const serviceType of requestedServices) {
-			const existing = currentServices.get(serviceType)
-			if (!existing || existing.status !== 'ready') {
-				fetchServiceUrl(instanceId, sessionId, serviceType)
-			}
+		if (!sessionId || !requestedServices) return
+		const releases = requestedServices.split('\n').map((serviceType) => keepServiceStarted(instanceId, sessionId, serviceType))
+		return () => {
+			for (const release of releases) release()
 		}
-	}, [sessionStatus, sessionId, instanceId, fetchServiceUrl, requestedServices])
+	}, [sessionId, instanceId, requestedServices])
 
 	// Message handler: updates store + fires onMessage callback
 	const combinedHandler = useCallback((type: string, payload: unknown) => {
