@@ -264,6 +264,35 @@ describe('a load that gets no answer', () => {
 	})
 })
 
+it.each([
+	['the initialization', () => store().handleServerMessage('initProgress', { sessionId, step: 'ready' })],
+	['a reconnect', () => {
+		useConnectionStore.setState({ status: 'reconnecting' })
+		useConnectionStore.setState({ status: 'connected' })
+	}],
+])('gives up a hanging read of the messages after %s, and its late answer writes nothing', async (_when, readAgain) => {
+	history = [said('m1', 'Hello')]
+	await store().loadSession(sessionId, 'project-1')
+	history = [said('m1', 'Hello'), said('m2', 'Late')]
+	// Fake timers do not move `AbortSignal.timeout`.
+	const limit = new AbortController()
+	const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal)
+	const unsubscribe = subscribeToReconnectResync()
+	const release = hold('user-chat.getMessages')
+	readAgain()
+	await flush()
+	expect(timeout.mock.calls).toEqual([[60_000]])
+	expect(signals.get('user-chat.getMessages')).toBe(limit.signal)
+
+	limit.abort()
+	release()
+	await flush()
+	await flush()
+	unsubscribe()
+	timeout.mockRestore()
+	expect(store().messages).toEqual([said('m1', 'Hello')])
+})
+
 // IDs of messages and questions are counted per session, so both sessions here have a question m2.
 describe('another session opened without closing the first', () => {
 	const other = SessionId('session-2')
