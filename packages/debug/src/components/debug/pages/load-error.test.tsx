@@ -1,4 +1,4 @@
-import { configureApiBaseUrl } from '@roj-ai/client'
+import { configureApiBaseUrl, getApiBaseUrl } from '@roj-ai/client'
 import { SessionId } from '@roj-ai/shared'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
@@ -21,6 +21,7 @@ let show: (page: 'dashboard' | 'logs') => Promise<HTMLElement>
 let settle: (work?: () => void) => Promise<void>
 let unmount = () => {}
 
+const previousBaseUrl = getApiBaseUrl()
 const fetchSpy = spyOn(globalThis, 'fetch')
 const intervalSpy = spyOn(globalThis, 'setInterval')
 
@@ -64,6 +65,7 @@ afterEach(() => {
 })
 
 afterAll(() => {
+	configureApiBaseUrl(previousBaseUrl)
 	fetchSpy.mockRestore()
 	intervalSpy.mockRestore()
 	for (const [name, descriptor] of previousGlobals) {
