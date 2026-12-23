@@ -15,6 +15,7 @@ import { AgentId } from '~/core/agents/schema.js'
 import { LLMCallId, ModelId } from '~/core/llm/schema.js'
 import { SessionId } from '~/core/sessions/schema.js'
 import { ToolCallId } from '~/core/tools/schema.js'
+import { type Logger, silentLogger } from '~/lib/logger/logger.js'
 import { countFsCalls, withReadFiles } from '~/lib/utils/fs-batch-doubles.test.js'
 import type { LLMCallOutcome, LLMCallPage, LLMCallRow, LLMCallStore } from '~/platform/llm-call-log.js'
 import { createNodeFileSystem } from '~/testing/node-platform.js'
@@ -603,4 +604,55 @@ describe('LoggingLLMProvider with a planned call id', () => {
 		expect(second.id).not.toBe(first.id)
 		expect(second.retried).toBeUndefined()
 	})
+})
+
+describe('LoggingLLMProvider with a log that cannot be written', () => {
+	const contextFor = (sessionId: string): InferenceContext => ({
+		sessionId,
+		agentId: 'a1',
+		fileStore: new SessionFileStore(tmpdir(), undefined, false, createNodeFileSystem(), 'session'),
+	})
+	const recordErrors = () => {
+		const errors: unknown[] = []
+		const logger: Logger = { ...silentLogger, error: (_message, _error, context) => void errors.push(context) }
+		return { errors, logger }
+	}
+
+	it('answers after calls/ was deleted and reports it once per session', async () => {
+		const config = createTestConfig()
+		const { errors, logger } = recordErrors()
+		const response = createTestResponse()
+		const logged = new LoggingLLMProvider(new MockLLMProvider(() => response), new LLMLogger(config), logger)
+
+		for (const session of ['first', 'second']) {
+			await logged.inference(createTestRequest(), contextFor(session))
+			await rm(join(config.basePath, 'sessions', session, 'calls'), { recursive: true })
+			for (let call = 0; call < 2; call++) {
+				expect(await logged.inference(createTestRequest(), contextFor(session))).toEqual({ ok: true, value: response })
+			}
+		}
+
+		expect(errors).toEqual([{ sessionId: 'first' }, { sessionId: 'second' }])
+		await rm(config.basePath, { recursive: true })
+	})
+
+	for (const failure of [undefined, createTestError()]) {
+		it(`returns the provider's ${failure ? 'error' : 'answer'} when only its outcome cannot be logged`, async () => {
+			class FullStore extends MemoryLLMCallStore {
+				override async complete(): Promise<void> {
+					throw new Error('No space left')
+				}
+			}
+			const { errors, logger } = recordErrors()
+			const response = createTestResponse()
+			const provider = new MockLLMProvider(() => {
+				if (failure) throw failure
+				return response
+			})
+			const logged = new LoggingLLMProvider(provider, new LLMLogger(createTestConfig({ store: new FullStore() })), logger)
+
+			expect(await logged.inference(createTestRequest(), contextFor('full'))).toEqual(failure ? { ok: false, error: failure } : { ok: true, value: response })
+			expect(errors).toHaveLength(1)
+		})
+	}
 })

@@ -8,9 +8,12 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
+import z from 'zod/v4'
+import { contentToString } from '~/core/llm/llm-log-types.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { SessionPluginConfig } from '~/core/plugins/plugin-builder.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
+import { ToolCallId } from '~/core/tools/schema.js'
 import { silentLogger } from '~/lib/logger/logger.js'
 import { gitStatusPlugin } from '~/plugins/git-status/index.js'
 import { postInjectRules } from '~/plugins/resources/post-inject.js'
@@ -398,6 +401,26 @@ describe('workspace process isolation', () => {
 		expect(await argsOf({ network: true, longRunning: true })).not.toContain('--new-session')
 		expect(await argsOf({ network: true, longRunning: true })).toContain('--share-net')
 	})
+
+	for (const systemPlugins of [[], [shellPlugin]]) {
+		runIt(`sandboxed: of two shell plugins the last one counts, for the command and its binds (${systemPlugins.length > 0 ? 'system' : 'preset'} plugin)`, async () => {
+			const binds = ['first', 'last'].map((name): ExtraBind => ({ path: join(root, name), mode: 'ro', destPath: `/home/user/${name}` }))
+			for (const bind of binds) await mkdir(bind.path)
+			const llmProvider = MockLLMProvider.withSequence([
+				{ toolCalls: [{ id: ToolCallId('ls'), name: 'run_command', input: { command: 'ls /home/user' } }] },
+				{ content: 'Done', toolCalls: [] },
+			])
+			harness = new TestHarness({
+				presets: [{ ...createTestPreset({ workspaceDir, plugins: binds.map((bind) => shellPlugin.configure({ cwd: '/tmp', extraBinds: [bind] })) }), sandboxed: true }],
+				llmProvider,
+				systemPlugins,
+			})
+			await (await harness.createSession('test')).sendAndWaitForIdle('List')
+			const answer = llmProvider.getLastRequest()?.messages.find((message) => message.role === 'tool')
+			const { stdout } = z.object({ stdout: z.string() }).parse(JSON.parse(contentToString(answer?.content ?? '')))
+			expect(stdout.split('\n').filter(Boolean)).toEqual(['last', 'session', 'workspace'])
+		})
+	}
 
 	runIt("sandboxed: the host's control sockets are out of reach, name resolution is not", async () => {
 		const visible = (await confinedShell('find /run -type s 2>/dev/null; cat /etc/resolv.conf > /dev/null && echo resolv')).trim()

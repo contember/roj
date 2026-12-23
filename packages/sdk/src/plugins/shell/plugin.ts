@@ -79,7 +79,7 @@ export const shellPlugin = definePlugin('shell')
 			extraBinds: pluginConfig.extraBinds,
 			sandbox: pluginConfig.sandbox,
 		}
-		const executor = new ShellExecutor(shellConfig, { fs: ctx.platform.fs, shell: ctx.platform.shell })
+		const executor = new ShellExecutor(shellConfig, { fs: ctx.platform.fs, shell: ctx.platform.shell, logger: ctx.logger })
 		return { executor }
 	})
 	.agentConfig<ShellAgentConfig>()

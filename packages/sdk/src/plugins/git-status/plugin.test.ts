@@ -397,6 +397,22 @@ describe('git-status reads a repository through the port or the binary', () => {
 	})
 })
 
+describe('git-status reports a failed read to the host', () => {
+	test("a repository that cannot be read is logged without git's command line and output", async () => {
+		const warnings: string[] = []
+		const platform: Platform = { ...createNodePlatform(), scheduler: new RecordingScheduler() }
+		const { session } = await bootSession({
+			platform,
+			workspaceDir: scratch('empty'),
+			gitStatus: { baseBranch: 'origin/main', missingBase: 'all' },
+			logger: recordingLogger(warnings),
+		})
+
+		expect((await pull(session)).snapshot).toBeNull()
+		expect(warnings).toEqual(['git-status: snapshot failed'])
+	})
+})
+
 describe('git-status reads without taking the index lock', () => {
 	/** Enough overlaps that a read holding `index.lock` shows up as a failed write. */
 	const WRITES = 60

@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { ToolError } from '~/core/tools/executor.js'
 import { VIRTUAL_SESSION, VIRTUAL_WORKSPACE } from '~/lib/sandbox/layout.js'
+import type { Logger } from '~/lib/logger/logger.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { ShellLimits, ShellRunner, ShellRunOptions } from '~/platform/shell.js'
@@ -177,11 +178,14 @@ export interface ShellExecutorDeps {
 	fs: FileSystem
 	/** Absent on a host with no shell at all — every command then fails with a clear error. */
 	shell?: ShellRunner
+	/** Gets the reasons that the agent must not see. */
+	logger?: Logger
 }
 
 export class ShellExecutor {
 	private readonly fs: FileSystem
 	private readonly shell?: ShellRunner
+	private readonly logger?: Logger
 
 	constructor(
 		private config: ShellConfig,
@@ -189,6 +193,7 @@ export class ShellExecutor {
 	) {
 		this.fs = deps.fs
 		this.shell = deps.shell
+		this.logger = deps.logger
 	}
 
 	async execute(input: RunCommandInput, environment: SessionEnvironment): Promise<Result<ShellResult, ToolError>> {
@@ -268,8 +273,9 @@ export class ShellExecutor {
 		if (sandbox !== 'host') {
 			try {
 				Object.assign(runOptions, await sandbox.virtualMounts(environment, this.binds()))
-			} catch {
-				// The error can name a host path, which the agent must not see; opening the session reports it to the host.
+			} catch (error) {
+				// The error can name a host path, which the agent must not see.
+				this.logger?.warn('A sandboxed command was refused', { reason: error instanceof Error ? error.message : String(error) })
 				return Err({ message: 'The sandbox cannot be prepared: its directories or binds do not allow it.', recoverable: false })
 			}
 			runOptions.network = this.config.sandbox?.network
