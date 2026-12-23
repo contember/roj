@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { type ChatMessage, ChatMessageId, SessionId } from '@roj-ai/shared'
 import { useConnectionStore } from './connection-store.js'
-import { subscribeToReconnectResync, useSessionStore } from './session-store.js'
+import { needsReload, subscribeToReconnectResync, useSessionStore } from './session-store.js'
 
 const sessionId = SessionId('session-1')
 const store = () => useSessionStore.getState()
@@ -201,6 +201,7 @@ describe('a load that gets no answer', () => {
 		await load
 		expect(store()).toMatchObject({ status: 'error', error: 'The session took too long to load' })
 		expect(signals.get(method)?.aborted).toBe(true)
+		expect(needsReload(store(), 'connected')).toBe(true)
 
 		release()
 		await flush()
@@ -229,6 +230,7 @@ describe('a load that gets no answer', () => {
 		loading.abort()
 		await load
 		expect(store()).toMatchObject({ status: 'error', error: 'Loading the session was cancelled' })
+		expect(needsReload(store(), 'connected')).toBe(false)
 		release()
 		await flush()
 		expect(store().messages).toEqual([said('m1', 'Hello')])
@@ -249,13 +251,89 @@ describe('a load that gets no answer', () => {
 	})
 
 	it('leaves the store to a newer load', async () => {
-		const release = hold('sessions.get')
+		const release = hold('user-chat.getMessages')
 		const old = store().loadSession(sessionId, 'project-1')
 		await flush()
-		held.delete('sessions.get')
+		held.delete('user-chat.getMessages')
+		history = [said('m1', 'Hello'), said('m2', 'Late'), said('m3', 'Newer')]
 		await store().loadSession(sessionId, 'project-1')
 		release()
 		await old
+		await flush()
 		expect(store()).toMatchObject({ status: 'active', error: null, messages: history })
 	})
+})
+
+// IDs of messages and questions are counted per session, so both sessions here have a question m2.
+describe('another session opened without closing the first', () => {
+	const other = SessionId('session-2')
+
+	beforeEach(async () => {
+		history = [ask('m2')]
+		await store().loadSession(sessionId, 'project-1')
+		signals.clear()
+	})
+
+	it('offers no question of the first while the other loads', async () => {
+		const release = hold('sessions.get')
+		const load = store().loadSession(other, 'project-1')
+		expect(store()).toMatchObject({ sessionId: other, entryAgentId: null, messages: [], pendingQuestions: [] })
+		await store().answerQuestion('m2', 'Blue')
+		expect(signals.has('user-chat.answerQuestion')).toBe(false)
+		release()
+		await load
+	})
+
+	it.each([
+		['answerQuestion', 'accepted', () => store().answerQuestion('m2', 'Blue')],
+		['answerQuestion', 'refused', () => store().answerQuestion('m2', 'Blue')],
+		['submitAllAnswers', 'accepted', () => store().submitAllAnswers()],
+		['submitAllAnswers', 'refused', () => store().submitAllAnswers()],
+	])('leaves its question alone when a late %s of the first is %s', async (_action, outcome, send) => {
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		store().setDraftAnswer('m2', 'Blue')
+		const release = hold('user-chat.answerQuestion')
+		const answer = held.get('user-chat.answerQuestion')
+		const sending = send()
+		await flush()
+		await store().loadSession(other, 'project-1')
+		store().setDraftAnswer('m2', 'Green')
+
+		if (outcome === 'refused') answer?.reject(new Error('Refused'))
+		release()
+		await sending
+		log.mockRestore()
+		expect(store().pendingQuestions).toHaveLength(1)
+		expect([...store().draftAnswers]).toEqual([['m2', 'Green']])
+		expect(store().questionSubmitStatus.size).toBe(0)
+		expect(store().error).toBeNull()
+	})
+
+	it('is not overwritten by what the first read after its initialization', async () => {
+		const release = hold('user-chat.getMessages')
+		store().handleServerMessage('initProgress', { sessionId, step: 'ready' })
+		await flush()
+		held.delete('user-chat.getMessages')
+		history = [said('m1', 'In the other')]
+		await store().loadSession(other, 'project-1')
+		release()
+		await flush()
+		await flush()
+		expect(store().messages).toEqual(history)
+	})
+})
+
+it('marks answers as failed when their request breaks, and keeps the drafts', async () => {
+	const log = spyOn(console, 'error').mockImplementation(() => {})
+	history = [ask('m2')]
+	await store().loadSession(sessionId, 'project-1')
+	store().setDraftAnswer('m2', 'Blue')
+	hold('user-chat.answerQuestion')
+	const sending = store().submitAllAnswers()
+	held.get('user-chat.answerQuestion')?.reject(new Error('Network down'))
+	await sending
+	log.mockRestore()
+	expect(store().questionSubmitStatus.get('m2')).toBe('error')
+	expect(store()).toMatchObject({ error: 'Network down' })
+	expect([...store().draftAnswers]).toEqual([['m2', 'Blue']])
 })

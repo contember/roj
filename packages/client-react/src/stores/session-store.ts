@@ -3,7 +3,7 @@ import { AgentId, ChatMessageId, SessionId, UploadId } from '@roj-ai/shared'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { api, configureProjectId, instanceApi, unwrap } from '@roj-ai/client'
-import { useConnectionStore } from './connection-store.js'
+import { type ConnectionStatus, useConnectionStore } from './connection-store.js'
 
 function isChatMessage(msg: unknown): msg is ChatMessage {
 	return typeof msg === 'object' && msg !== null && 'type' in msg && 'timestamp' in msg
@@ -150,6 +150,8 @@ interface SessionState {
 	// Actions
 	/** Ends with the status `error` after `LOAD_LIMIT_MS`, or when `signal` aborts. A load given up writes nothing any more. */
 	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
+	/** The last load ended because it got no answer in time, so another one may succeed. */
+	loadTimedOut: boolean
 	sendMessage: (content: string) => Promise<void>
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
@@ -171,6 +173,12 @@ let loadGeneration = 0
 /** Waking a paused agent can take tens of seconds; past this nobody waits for the answer. */
 const LOAD_LIMIT_MS = 60_000
 
+/** Whether to load the session again by itself. A load that ran out of time leaves the connection as it is, often a working one. */
+export function needsReload(session: Pick<SessionState, 'status' | 'loadTimedOut'>, connectionStatus: ConnectionStatus): boolean {
+	if (session.status === 'idle') return false
+	return session.loadTimedOut || connectionStatus === 'disconnected' || connectionStatus === 'error'
+}
+
 /** The only load that may still write into the store. */
 let runningLoad: AbortController | null = null
 
@@ -178,6 +186,8 @@ function giveUpRunningLoad(): void {
 	loadGeneration++
 	runningLoad?.abort()
 	runningLoad = null
+	// Reads that began before write nothing any more, even when their answer never comes.
+	historyReads.clear()
 }
 
 /** Settles as `work`, or rejects at once when `signal` aborts: opening a WebSocket cannot be aborted. */
@@ -359,6 +369,22 @@ async function releaseRemovedUpload(sessionId: SessionId, removed: PendingAttach
 	useSessionStore.setState({ releasingUploads: releasing, pendingAttachments: new Map(pendingAttachments).set(uploadId, stillOffered) })
 }
 
+/** What the store holds about one chat, so that nothing of it is shown, or answered, in another session. */
+function emptyChat() {
+	return {
+		presetId: null,
+		entryAgentId: null,
+		messages: [],
+		pendingQuestions: [],
+		draftAnswers: new Map(),
+		questionSubmitStatus: new Map(),
+		isAgentTyping: false,
+		activeAgents: new Map(),
+		pendingMessages: new Map(),
+		pendingAttachments: new Map(),
+	} satisfies Partial<SessionState>
+}
+
 /** Asks the registry, not the attachments: a load replaces them, the POST of the loaded session still answers. */
 function hasUploadInFlight(sessionId: SessionId | null): boolean {
 	return [...inFlightUploads.values()].some((upload) => upload.sessionId === sessionId)
@@ -404,6 +430,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	sessionState: {},
 	initStatus: 'connecting',
 	initSteps: [],
+	loadTimedOut: false,
 
 	loadSession: async (sessionId, projectId, options) => {
 		giveUpRunningLoad()
@@ -411,7 +438,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const load = new AbortController()
 		runningLoad = load
 		const { signal } = load
-		const limit = setTimeout(() => load.abort(new Error('The session took too long to load')), LOAD_LIMIT_MS)
+		let timedOut = false
+		const limit = setTimeout(() => {
+			timedOut = true
+			load.abort(new Error('The session took too long to load'))
+		}, LOAD_LIMIT_MS)
 		const cancel = () => load.abort(new Error('Loading the session was cancelled'))
 		if (options?.signal?.aborted) cancel()
 		options?.signal?.addEventListener('abort', cancel)
@@ -425,8 +456,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			error: null,
 			sessionId,
 			projectId,
-			// What the user prepared in another session does not belong to this one.
-			...(get().sessionId !== sessionId ? { pendingMessages: new Map(), draftAnswers: new Map(), questionSubmitStatus: new Map() } : {}),
+			loadTimedOut: false,
+			...(get().sessionId !== sessionId ? emptyChat() : {}),
 		})
 
 		// Configure project ID for RPC calls (adds ?project= to /rpc requests)
@@ -496,6 +527,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			set({
 				status: 'error',
 				error: error instanceof Error ? error.message : 'Failed to load session',
+				loadTimedOut: timedOut,
 			})
 		} finally {
 			clearTimeout(limit)
@@ -549,6 +581,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			newPendingMessages.delete(messageId)
 			markGone(sentAttachmentIds)
 			noteAccepted(sessionId, (read) => read.sentMessages.set(accepted.messageId, { ...message, messageId: accepted.messageId }))
+			if (get().sessionId !== sessionId) return
 			// A reload may have listed it before this answer came; then the optimistic one is a duplicate.
 			const isListed = get().messages.some((m) => m.type === 'user_message' && m.messageId === accepted.messageId)
 			set({
@@ -560,6 +593,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			})
 		} catch (error) {
 			console.error('Failed to send message:', error)
+			if (get().sessionId !== sessionId) return
 			// Remove from pending and messages on error
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -692,6 +726,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		try {
 			unwrap(await api.call('user-chat.answerQuestion', { sessionId, agentId: AgentId(entryAgentId), questionId: ChatMessageId(questionId), answer }))
 			noteAccepted(sessionId, (read) => read.answers.set(questionId, answer))
+			if (get().sessionId !== sessionId) return
 
 			// Remove from pending questions and mark as answered
 			set({
@@ -718,6 +753,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			set({ pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
 		} catch (error) {
 			console.error('Failed to answer question:', error)
+			if (get().sessionId !== sessionId) return
 			const errorStatus = new Map(get().questionSubmitStatus)
 			errorStatus.set(questionId, 'error')
 			set({
@@ -760,10 +796,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 					answer,
 				}),
 			),
-		)
+		).catch((error: unknown) => ({ ok: false as const, error: { message: error instanceof Error ? error.message : 'Failed to submit answers' } }))
 
 		if (!result.ok) {
 			console.error('Failed to submit answers:', result.error)
+			if (get().sessionId !== sessionId) return
 			const errorStatus = new Map(get().questionSubmitStatus)
 			for (const { question } of toSubmit) {
 				errorStatus.set(question.questionId, 'error')
@@ -780,6 +817,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		noteAccepted(sessionId, (read) => {
 			for (const [questionId, answer] of submittedAnswers) read.answers.set(questionId, answer)
 		})
+		if (get().sessionId !== sessionId) return
 		const successStatus = new Map(get().questionSubmitStatus)
 		for (const id of submittedIds) {
 			successStatus.set(id, 'success')
@@ -821,19 +859,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		set({
 			sessionId: null,
 			projectId: null,
-			presetId: null,
-			entryAgentId: null,
+			...emptyChat(),
 			status: 'idle',
-			messages: [],
-			pendingQuestions: [],
-			draftAnswers: new Map(),
-			questionSubmitStatus: new Map(),
-			isAgentTyping: false,
+			loadTimedOut: false,
 			isAgentConnected: false,
 			error: null,
-			activeAgents: new Map(),
-			pendingMessages: new Map(),
-			pendingAttachments: new Map(),
 			messageContext: null,
 			services: new Map(),
 			initStatus: 'connecting',
@@ -1014,16 +1044,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				if (newStatus === 'ready') {
 					const { sessionId } = get()
 					if (sessionId) {
+						const thisGeneration = loadGeneration
 						api.call('sessions.get', { sessionId }).then(result => {
-							if (!result.ok) return
+							if (thisGeneration !== loadGeneration || !result.ok) return
 							set({ entryAgentId: result.value.entryAgentId, isAgentConnected: result.value.agentCount > 0 })
 						}).catch(() => {})
 						const read = startHistoryRead(sessionId)
-						api.call('user-chat.getMessages', { sessionId }).then(result => {
-							if (!result.ok) return
+						api.call('user-chat.getMessages', { sessionId }, { signal: AbortSignal.timeout(LOAD_LIMIT_MS) }).then(result => {
+							if (thisGeneration !== loadGeneration || !result.ok) return
 							const messages = result.value.messages.filter(isChatMessage)
 							if (messages.length > 0) {
-								set({ messages: chatAfterRead(read, messages).messages })
+								set(chatAfterRead(read, messages))
 							}
 						}).catch(() => {}).finally(() => historyReads.delete(read))
 					}
@@ -1128,7 +1159,7 @@ export function subscribeToReconnectResync(): () => void {
 					fetchAllServiceUrls(sessionId)
 					// Chat notifications sent during the gap were never delivered.
 					const read = startHistoryRead(sessionId)
-					api.call('user-chat.getMessages', { sessionId })
+					api.call('user-chat.getMessages', { sessionId }, { signal: AbortSignal.timeout(LOAD_LIMIT_MS) })
 						.then(result => {
 							if (thisGeneration !== loadGeneration) return
 							if (!result.ok) return
