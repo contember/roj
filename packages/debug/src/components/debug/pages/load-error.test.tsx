@@ -17,7 +17,7 @@ const logs = (...messages: string[]) =>
 let answer: () => Response
 /** What the page repeats while it is open. */
 let repeat: () => void
-let show: (page: 'dashboard' | 'logs') => Promise<HTMLElement>
+let show: (page: 'dashboard' | 'logs' | 'services') => Promise<HTMLElement>
 let settle: (work?: () => void) => Promise<void>
 let unmount = () => {}
 
@@ -28,12 +28,13 @@ const intervalSpy = spyOn(globalThis, 'setInterval')
 beforeAll(async () => {
 	for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 	// React DOM reads the globals when it loads.
-	const [{ act }, { createRoot }, { DebugContext }, { DashboardPage }, { LogsPage }] = await Promise.all([
+	const [{ act }, { createRoot }, { DebugContext }, { DashboardPage }, { LogsPage }, { ServicesPage }] = await Promise.all([
 		import('react'),
 		import('react-dom/client'),
 		import('../DebugContext.js'),
 		import('./DashboardPage.js'),
 		import('./LogsPage.js'),
+		import('./ServicesPage.js'),
 	])
 	settle = (work) => act(async () => {
 		work?.()
@@ -44,7 +45,8 @@ beforeAll(async () => {
 		const root = createRoot(container)
 		const context = { sessionId: SessionId('session-1'), params: {}, navigate: () => {}, createHref: (path: string) => path, isActive: () => false }
 		const render = (children: ReactNode) => root.render(<DebugContext.Provider value={context}>{children}</DebugContext.Provider>)
-		await settle(() => render(page === 'dashboard' ? <DashboardPage /> : <LogsPage />))
+		const pages = { dashboard: <DashboardPage />, logs: <LogsPage />, services: <ServicesPage /> }
+		await settle(() => render(pages[page]))
 		unmount = () => act(() => root.unmount())
 		return container
 	}
@@ -79,6 +81,16 @@ describe('a session that cannot be read', () => {
 	test('the dashboard says why instead of loading for good', async () => {
 		const page = await show('dashboard')
 		expect(page.textContent).toBe('Loading session data...')
+
+		answer = refusal
+		await settle(() => void useEventStore.getState().loadSession(SessionId('session-1')))
+
+		expect(page.textContent).toBe(REASON)
+	})
+
+	test('the services say why instead of claiming that none are configured', async () => {
+		const page = await show('services')
+		expect(page.textContent).toBe('No services configured')
 
 		answer = refusal
 		await settle(() => void useEventStore.getState().loadSession(SessionId('session-1')))
