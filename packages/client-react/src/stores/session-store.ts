@@ -298,18 +298,18 @@ function hasUploadInFlight(sessionId: SessionId | null): boolean {
 	return [...inFlightUploads.values()].some((upload) => upload.sessionId === sessionId)
 }
 
-/** The last status the server reported for each service: a new object each time, so a reader sees what came since it looked. */
-const reportedServices = new Map<string, { isDown: boolean }>()
+/** How many times the server reported each service as down. */
+const serviceStops = new Map<string, number>()
 
 /** Tells whether a service URL asked for now is still true when its answer comes. */
 function watchServicesSinceAsk(sessionId: string): (serviceType: string) => boolean {
 	const thisGeneration = loadGeneration
-	const reportedAtAsk = new Map(reportedServices)
-	return (serviceType) => {
-		if (thisGeneration !== loadGeneration || useSessionStore.getState().sessionId !== sessionId) return false
-		const reported = reportedServices.get(serviceType)
-		return reported === reportedAtAsk.get(serviceType) || !reported?.isDown
-	}
+	const stopsAtAsk = new Map(serviceStops)
+	return (serviceType) =>
+		thisGeneration === loadGeneration
+		&& useSessionStore.getState().sessionId === sessionId
+		// Also when it runs again since: it may have another URL now.
+		&& serviceStops.get(serviceType) === stopsAtAsk.get(serviceType)
 }
 
 function isSameService(a: ServiceInfo | undefined, b: ServiceInfo): boolean {
@@ -962,7 +962,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 				const { services } = get()
 				const status = typeof p.status === 'string' ? p.status : 'unknown'
-				reportedServices.set(serviceType, { isDown: status !== 'ready' && status !== 'starting' })
+				if (status !== 'ready' && status !== 'starting') serviceStops.set(serviceType, (serviceStops.get(serviceType) ?? 0) + 1)
 				if (status === 'ready') {
 					const service = {
 						serviceType,

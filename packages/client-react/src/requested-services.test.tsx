@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { SessionId } from '@roj-ai/shared'
 import { JSDOM } from 'jsdom'
-import type { ReactNode } from 'react'
+import { type ReactNode, StrictMode } from 'react'
 
 import { useSessionStore } from './stores/session-store.js'
 import { useChat } from './useChat.js'
@@ -52,6 +52,11 @@ beforeEach(() => {
 	askedAt = []
 	fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 		const body = typeof init?.body === 'string' ? init.body : ''
+		if (body.includes('"getServiceUrls"')) {
+			const answer = Promise.withResolvers<string | null>()
+			answers.push(answer.resolve)
+			return Response.json({ ok: true, value: { services: [{ serviceType: 'dev', code: await answer.promise, port: 5173 }] } })
+		}
 		if (!body.includes('"getServiceUrl"')) return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		askedAt.push(performance.now())
 		const answer = Promise.withResolvers<string | null>()
@@ -107,15 +112,24 @@ const pausesOfAsks = () => askedAt.map((at) => Math.round(at - (askedAt[0] ?? 0)
 
 describe('a service that fails right after its start', () => {
 	it.each([
-		['usePreviewUrl', <Preview />],
-		['useChat with a new array on every render', <Chat />],
-		['both hooks together', <><Chat /><Preview /><Preview /></>],
-	])('is asked for a limited number of times with pauses by %s', (_name, hosts) => {
+		['usePreviewUrl', () => <Preview />],
+		['useChat with a new array on every render', () => <Chat />],
+		['both hooks together', () => <><Chat /><Preview /><Preview /></>],
+		['both hooks in the strict mode', () => <StrictMode><Chat /><Preview /></StrictMode>],
+	])('is asked for a limited number of times with pauses by %s', (_name, renderHosts) => {
 		onAsk = failAtOnce
-		render(hosts)
-		pass(4_000)
+		const host = render(<div>{renderHosts()}</div>)
+		const rerenderFor = (ms: number, step: number) => {
+			for (let passed = 0; passed < ms; passed += step) {
+				pass(step)
+				// A new state of the store renders the hooks again without a change of the services.
+				act(() => useSessionStore.setState({ messages: [] }))
+			}
+		}
+		rerenderFor(4_000, 50)
 		expect(askedAt).toHaveLength(1)
-		pass(10 * MINUTE, 500)
+		rerenderFor(10 * MINUTE, 500)
+		expect(host.text()).not.toBe('')
 		expect(pausesOfAsks()).toEqual([0, 5_000, 15_000, 45_000, 120_000])
 	})
 
@@ -188,6 +202,23 @@ describe('a service that becomes ready', () => {
 		expect(askedAt).toHaveLength(2)
 	})
 
+	it('is started again after a long run although its component was mounted again meanwhile', () => {
+		onAsk = failAtOnce
+		const host = render(<Preview key={0} />)
+		pass(110_000, 500)
+		expect(askedAt).toHaveLength(4)
+		onAsk = () => setTimeout(() => report('ready'), 10)
+		pass(15_000, 500)
+		expect(askedAt).toHaveLength(5)
+		for (let i = 1; i <= 3; i++) {
+			host.rerender(<Preview key={i} />)
+			pass(30_000, 500)
+		}
+		act(() => report('stopped'))
+		pass(100)
+		expect(askedAt).toHaveLength(6)
+	})
+
 	it('does not get new asks by a short run', () => {
 		onAsk = () => {
 			setTimeout(() => report('ready'), 10)
@@ -216,6 +247,29 @@ describe('a late URL answer', () => {
 		report('failed')
 		await settle(0, 'late')
 		expect(dev()).toBeUndefined()
+	})
+
+	it('does not replace the URL of a service that failed and started again since the ask', async () => {
+		ask()
+		report('failed')
+		report('starting')
+		report('ready')
+		await settle(0, 'late')
+		expect(dev()?.code).toBe('abc')
+	})
+
+	it('does not bring back a failed service from the list of all URLs either', async () => {
+		useSessionStore.getState().fetchAllServiceUrls(sessionId)
+		report('failed')
+		report('starting')
+		await settle(0, 'late')
+		expect(dev()).toBeUndefined()
+	})
+
+	it('is used from the list of all URLs when nothing stopped', async () => {
+		useSessionStore.getState().fetchAllServiceUrls(sessionId)
+		await settle(0, 'listed')
+		expect(dev()?.code).toBe('listed')
 	})
 
 	it('is used when the service only started since the ask', async () => {

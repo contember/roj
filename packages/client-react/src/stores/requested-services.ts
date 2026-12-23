@@ -86,7 +86,8 @@ function createKeeper({ instanceId, sessionId, serviceType, onForgotten }: {
 			holders--
 			if (holders > 0) return
 			unsubscribe()
-			setService('unknown')
+			// A run goes on over a remount; asks wait for the next holder.
+			if (service !== 'running') setService('unknown')
 			forgetTimer = setTimeout(onForgotten, Math.max(0, askedAt + FORGET_AFTER_MS - performance.now()))
 		},
 	}

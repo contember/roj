@@ -270,10 +270,11 @@ export function useChat(options: UseChatOptions): ChatState {
 	}, [autoConnect, connectionStatus, sessionStatus, loadSession])
 
 	// Keep requested services started. By content: hosts pass a new array on every render.
-	const requestedServices = [...new Set(options.services)].sort().join('\n')
+	const [requestedServices, setRequestedServices] = useState(options.services)
+	if (JSON.stringify(requestedServices) !== JSON.stringify(options.services)) setRequestedServices(options.services)
 	useEffect(() => {
 		if (!sessionId || !requestedServices) return
-		const releases = requestedServices.split('\n').map((serviceType) => keepServiceStarted(instanceId, sessionId, serviceType))
+		const releases = requestedServices.map((serviceType) => keepServiceStarted(instanceId, sessionId, serviceType))
 		return () => {
 			for (const release of releases) release()
 		}
