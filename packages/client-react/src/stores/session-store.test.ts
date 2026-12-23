@@ -776,7 +776,8 @@ describe('an attachment that leaves while a reload of the session runs', () => {
 					value: { uploads: [{ uploadId: 'upload-1', status: 'ready', filename: 'logo.png', mimeType: 'image/png', size: 1, createdAt: 1 }] },
 				})
 			}
-			if (body.includes('"uploads.delete"') || body.includes('"user-chat.sendMessage"')) return Response.json({ ok: true, value: {} })
+			if (body.includes('"uploads.delete"')) return Response.json({ ok: true, value: {} })
+			if (body.includes('"user-chat.sendMessage"')) return Response.json({ ok: true, value: { messageId: 'm1' } })
 			if (body.includes('"user-chat.answerQuestion"')) return Response.json({ results: [{ ok: true, value: {} }] })
 			return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		})

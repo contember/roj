@@ -148,7 +148,8 @@ interface SessionState {
 	initSteps: Array<{ step: string; detail?: string; timestamp: number }>
 
 	// Actions
-	loadSession: (sessionId: SessionId, projectId: string) => Promise<void>
+	/** Ends with the status `error` after `LOAD_LIMIT_MS`, or when `signal` aborts. A load given up writes nothing any more. */
+	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
 	sendMessage: (content: string) => Promise<void>
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
@@ -166,6 +167,71 @@ interface SessionState {
 }
 
 let loadGeneration = 0
+
+/** Waking a paused agent can take tens of seconds; past this nobody waits for the answer. */
+const LOAD_LIMIT_MS = 60_000
+
+/** The only load that may still write into the store. */
+let runningLoad: AbortController | null = null
+
+function giveUpRunningLoad(): void {
+	loadGeneration++
+	runningLoad?.abort()
+	runningLoad = null
+}
+
+/** Settles as `work`, or rejects at once when `signal` aborts: opening a WebSocket cannot be aborted. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+	return new Promise((resolve, reject) => {
+		signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+		work.then(resolve, reject)
+	})
+}
+
+/** A read of the chat's history, with what the server accepted from the user since it began: the answer may lack it. */
+interface HistoryRead {
+	sessionId: SessionId
+	/** By the ID the server gave the message. */
+	sentMessages: Map<string, ChatMessage>
+	/** By question ID. */
+	answers: Map<string, unknown>
+}
+
+/** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
+const historyReads = new Set<HistoryRead>()
+
+function startHistoryRead(sessionId: SessionId): HistoryRead {
+	const read: HistoryRead = { sessionId, sentMessages: new Map(), answers: new Map() }
+	historyReads.add(read)
+	return read
+}
+
+function noteAccepted(sessionId: SessionId, note: (read: HistoryRead) => void): void {
+	for (const read of historyReads) if (read.sessionId === sessionId) note(read)
+}
+
+/** The chat after a read: the server's history, what the user sent meanwhile, and the drafts of questions still open. */
+function chatAfterRead(
+	read: HistoryRead,
+	listed: ChatMessage[],
+): Pick<SessionState, 'messages' | 'pendingQuestions' | 'draftAnswers' | 'questionSubmitStatus'> {
+	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
+	const listedIds = new Set<string>(listed.flatMap((m) => (m.type === 'user_message' ? [m.messageId] : [])))
+	const messages = [
+		...listed.map((m) => (m.type === 'ask_user' && !m.answered && read.answers.has(m.questionId) ? { ...m, answered: true, answer: read.answers.get(m.questionId) } : m)),
+		...[...read.sentMessages].flatMap(([messageId, message]) => (listedIds.has(messageId) ? [] : [message])),
+		// A send still in flight is not on the server yet.
+		...shown.filter((m) => m.type === 'user_message' && pendingMessages.has(m.messageId)),
+	]
+	const pendingQuestions = unansweredQuestions(messages)
+	const open = new Set(pendingQuestions.map((q) => q.questionId))
+	return {
+		messages,
+		pendingQuestions,
+		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
+		questionSubmitStatus: new Map([...questionSubmitStatus].filter(([questionId]) => open.has(questionId))),
+	}
+}
 
 /**
  * The IDs `uploadFile` gives an upload, so a caller can track its own uploads in `pendingAttachments`: the temp ID
@@ -339,38 +405,59 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	initStatus: 'connecting',
 	initSteps: [],
 
-	loadSession: async (sessionId, projectId) => {
-		const thisGeneration = ++loadGeneration
+	loadSession: async (sessionId, projectId, options) => {
+		giveUpRunningLoad()
+		const thisGeneration = loadGeneration
+		const load = new AbortController()
+		runningLoad = load
+		const { signal } = load
+		const limit = setTimeout(() => load.abort(new Error('The session took too long to load')), LOAD_LIMIT_MS)
+		const cancel = () => load.abort(new Error('Loading the session was cancelled'))
+		if (options?.signal?.aborted) cancel()
+		options?.signal?.addEventListener('abort', cancel)
+		const read = startHistoryRead(sessionId)
+
 		earlyUploadStatuses.clear()
 		goneSinceLoadStart.clear()
 		const attachmentsAtLoadStart = get().pendingAttachments
-		set({ status: 'loading', error: null, sessionId, projectId })
+		set({
+			status: 'loading',
+			error: null,
+			sessionId,
+			projectId,
+			// What the user prepared in another session does not belong to this one.
+			...(get().sessionId !== sessionId ? { pendingMessages: new Map(), draftAnswers: new Map(), questionSubmitStatus: new Map() } : {}),
+		})
 
 		// Configure project ID for RPC calls (adds ?project= to /rpc requests)
 		configureProjectId(projectId)
 
-		try {
+		const fetchSession = async () => {
+			signal.throwIfAborted()
 			// Connect to the project with sessionId (subscription is implicit via URL)
 			await useConnectionStore.getState().connect(projectId, sessionId)
+			signal.throwIfAborted()
 
-			// Stale check: a newer loadSession was called while we were connecting
-			if (thisGeneration !== loadGeneration) return
+			const session = unwrap(await api.call('sessions.get', { sessionId }, { signal }))
+			if (session.status === 'closed') return null
 
-			// Load session info
-			const session = unwrap(await api.call('sessions.get', { sessionId }))
-			if (session.status === 'closed') {
+			const { messages } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
+			// Pending (unused) uploads
+			const { uploads } = unwrap(await api.call('uploads.listPending', { sessionId }, { signal }))
+			return { session, messages: messages.filter(isChatMessage), uploads }
+		}
+
+		try {
+			const loaded = await unlessAborted(fetchSession(), signal)
+			signal.throwIfAborted()
+			if (loaded === null) {
 				set({ status: 'closed' })
 				return
 			}
 
-			// Load messages
-			const messagesResult = unwrap(await api.call('user-chat.getMessages', { sessionId }))
-			const messages = messagesResult.messages.filter(isChatMessage)
-
-			// Load pending (unused) uploads
-			const { uploads: pendingUploads } = unwrap(await api.call('uploads.listPending', { sessionId }))
+			const { session, messages, uploads } = loaded
 			const restoredAttachments = new Map<string, PendingAttachment>()
-			for (const upload of pendingUploads) {
+			for (const upload of uploads) {
 				restoredAttachments.set(upload.uploadId, {
 					uploadId: upload.uploadId,
 					filename: upload.filename,
@@ -379,19 +466,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				})
 			}
 
-			// Stale check before writing final state
-			if (thisGeneration !== loadGeneration) return
-
 			set({
 				status: 'active',
 				error: null,
 				presetId: session.presetId,
 				entryAgentId: session.entryAgentId,
-				messages,
+				...chatAfterRead(read, messages),
 				pendingAttachments: withUnlistedAttachments(restoredAttachments, get().pendingAttachments, attachmentsAtLoadStart, get().releasingUploads, sessionId),
-				pendingQuestions: unansweredQuestions(messages),
-				draftAnswers: new Map(),
-				questionSubmitStatus: new Map(),
 				// If agents are already connected, mark init as ready immediately
 				// (initProgress messages were sent before this client connected)
 				...(session.agentCount > 0 ? { initStatus: 'ready' as const, isAgentConnected: true } : {}),
@@ -410,12 +491,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				})
 				.catch(() => {/* sessionState plugin not configured */})
 		} catch (error) {
-			// Only set error if this is still the latest load attempt
-			if (thisGeneration !== loadGeneration) return
+			// A newer load or `clearSession` took over
+			if (runningLoad !== load) return
 			set({
 				status: 'error',
 				error: error instanceof Error ? error.message : 'Failed to load session',
 			})
+		} finally {
+			clearTimeout(limit)
+			options?.signal?.removeEventListener('abort', cancel)
+			historyReads.delete(read)
+			if (runningLoad === load) runningLoad = null
 		}
 	},
 
@@ -445,23 +531,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		set({ pendingMessages })
 
 		// Add to messages immediately
-		set({
-			messages: [
-				...get().messages,
-				{
-					type: 'user_message',
-					messageId,
-					content: displayContent,
-					timestamp,
-				},
-			],
-		})
+		const message = { type: 'user_message' as const, messageId, content: displayContent, timestamp }
+		set({ messages: [...get().messages, message] })
 
 		// Send via REST API
 		try {
 			// Use content or a placeholder if only attachments
 			const messageContent = content.trim() || (readyAttachments.length > 0 ? `[${readyAttachments.map((a) => a.filename).join(', ')}]` : '')
-			unwrap(await api.call('user-chat.sendMessage', {
+			const accepted = unwrap(await api.call('user-chat.sendMessage', {
 				sessionId,
 				agentId: AgentId(entryAgentId),
 				content: messageContent,
@@ -471,7 +548,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
 			markGone(sentAttachmentIds)
-			set({ pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
+			noteAccepted(sessionId, (read) => read.sentMessages.set(accepted.messageId, { ...message, messageId: accepted.messageId }))
+			// A reload may have listed it before this answer came; then the optimistic one is a duplicate.
+			const isListed = get().messages.some((m) => m.type === 'user_message' && m.messageId === accepted.messageId)
+			set({
+				messages: get().messages.flatMap((m) =>
+					m.type !== 'user_message' || m.messageId !== messageId ? [m] : isListed ? [] : [{ ...m, messageId: accepted.messageId }]
+				),
+				pendingMessages: newPendingMessages,
+				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
+			})
 		} catch (error) {
 			console.error('Failed to send message:', error)
 			// Remove from pending and messages on error
@@ -605,6 +691,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		// Send via REST API
 		try {
 			unwrap(await api.call('user-chat.answerQuestion', { sessionId, agentId: AgentId(entryAgentId), questionId: ChatMessageId(questionId), answer }))
+			noteAccepted(sessionId, (read) => read.answers.set(questionId, answer))
 
 			// Remove from pending questions and mark as answered
 			set({
@@ -690,6 +777,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		const submittedIds = new Set(toSubmit.map(({ question }) => question.questionId))
 		const submittedAnswers = new Map(toSubmit.map(({ question, answer }) => [question.questionId, answer]))
+		noteAccepted(sessionId, (read) => {
+			for (const [questionId, answer] of submittedAnswers) read.answers.set(questionId, answer)
+		})
 		const successStatus = new Map(get().questionSubmitStatus)
 		for (const id of submittedIds) {
 			successStatus.set(id, 'success')
@@ -720,6 +810,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	},
 
 	clearSession: () => {
+		giveUpRunningLoad()
+
 		// Disconnect WebSocket (session was tied to the connection URL)
 		useConnectionStore.getState().disconnect()
 
@@ -926,13 +1018,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 							if (!result.ok) return
 							set({ entryAgentId: result.value.entryAgentId, isAgentConnected: result.value.agentCount > 0 })
 						}).catch(() => {})
+						const read = startHistoryRead(sessionId)
 						api.call('user-chat.getMessages', { sessionId }).then(result => {
 							if (!result.ok) return
 							const messages = result.value.messages.filter(isChatMessage)
 							if (messages.length > 0) {
-								set({ messages })
+								set({ messages: chatAfterRead(read, messages).messages })
 							}
-						}).catch(() => {})
+						}).catch(() => {}).finally(() => historyReads.delete(read))
 					}
 				}
 
@@ -1034,22 +1127,17 @@ export function subscribeToReconnectResync(): () => void {
 					useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
 					fetchAllServiceUrls(sessionId)
 					// Chat notifications sent during the gap were never delivered.
+					const read = startHistoryRead(sessionId)
 					api.call('user-chat.getMessages', { sessionId })
 						.then(result => {
 							if (thisGeneration !== loadGeneration) return
 							if (!result.ok) return
 							const messages = result.value.messages.filter(isChatMessage)
 							if (messages.length === 0) return
-							const { pendingMessages, messages: shown } = useSessionStore.getState()
-							const onServer = new Set(messages.flatMap(m => (m.type === 'user_message' ? [m.messageId] : [])))
-							// A send still in flight is not on the server yet — keep it on screen.
-							const inFlight = shown.filter(m => m.type === 'user_message' && pendingMessages.has(m.messageId) && !onServer.has(m.messageId))
-							useSessionStore.setState({
-								messages: [...messages, ...inFlight],
-								pendingQuestions: unansweredQuestions(messages),
-							})
+							useSessionStore.setState(chatAfterRead(read, messages))
 						})
 						.catch(() => {})
+						.finally(() => historyReads.delete(read))
 					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
 					const processingWhenListed = new Set(
 						[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),

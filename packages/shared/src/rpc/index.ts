@@ -3,7 +3,7 @@
  */
 
 // Client
-export { BatchBuilder, type BatchEntry, RpcClient, RpcError, type RpcErrorInfo } from './client.js'
+export { BatchBuilder, type BatchEntry, RpcClient, type RpcCallOptions, RpcError, type RpcErrorInfo } from './client.js'
 
 // Result types
 export { Err, flatMapResult, isErr, isOk, mapResult, Ok, unwrapOr, unwrapOrThrow } from '../lib/result.js'

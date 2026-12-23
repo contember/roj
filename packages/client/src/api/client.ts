@@ -1,5 +1,5 @@
 import { BatchBuilder, type BatchEntry, RpcClient, RpcError } from '@roj-ai/shared/rpc'
-import type { Result, RpcErrorInfo, RpcInput, RpcMethodName, RpcOutput } from '@roj-ai/shared/rpc'
+import type { Result, RpcCallOptions, RpcErrorInfo, RpcInput, RpcMethodName, RpcOutput } from '@roj-ai/shared/rpc'
 import type { InstanceMethods } from '../platform/instance-methods.js'
 import type { MethodInput, MethodOutput } from '../platform/rpc-definition.js'
 
@@ -11,7 +11,7 @@ type BatchResults<T extends readonly BatchEntry<unknown>[]> = {
 }
 
 export interface ApiClient {
-	call<M extends RpcMethodName>(method: M, input: RpcInput<M>): Promise<Result<RpcOutput<M>, RpcErrorInfo>>
+	call<M extends RpcMethodName>(method: M, input: RpcInput<M>, options?: RpcCallOptions): Promise<Result<RpcOutput<M>, RpcErrorInfo>>
 	batch<const T extends readonly BatchEntry<unknown>[]>(
 		buildCalls: (b: BatchBuilder) => T,
 	): Promise<Result<BatchResults<T>, RpcErrorInfo>>
@@ -50,7 +50,7 @@ function createInstanceApiFromRpc(getClient: () => RpcClient): InstanceApiClient
 
 function createApiClientFromRpc(getClient: () => RpcClient): ApiClient {
 	return {
-		call: (method, input) => getClient().call(method, input),
+		call: (method, input, options) => getClient().call(method, input, options),
 		batch: (buildCalls) => getClient().batch(buildCalls),
 		uploadFile(sessionId, file) {
 			return postUpload(getClient(), sessionId, file, 'upload')
