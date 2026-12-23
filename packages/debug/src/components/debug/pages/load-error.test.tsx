@@ -1,0 +1,107 @@
+import { configureApiBaseUrl } from '@roj-ai/client'
+import { SessionId } from '@roj-ai/shared'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { JSDOM } from 'jsdom'
+import type { ReactNode } from 'react'
+import { useEventStore } from '../../../stores/event-store.js'
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+const globals = { window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true }
+const previousGlobals = new Map(Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
+
+const REASON = 'The session cannot be read now'
+const refusal = () => Response.json({ ok: false, error: { type: 'unavailable', message: REASON } }, { status: 503 })
+const logs = (...messages: string[]) =>
+	Response.json({ ok: true, value: { lines: messages.map((message) => JSON.stringify({ level: 'info', message })), offset: messages.length } })
+
+let answer: () => Response
+/** What the page repeats while it is open. */
+let repeat: () => void
+let show: (page: 'dashboard' | 'logs') => Promise<HTMLElement>
+let settle: (work?: () => void) => Promise<void>
+let unmount = () => {}
+
+const fetchSpy = spyOn(globalThis, 'fetch')
+const intervalSpy = spyOn(globalThis, 'setInterval')
+
+beforeAll(async () => {
+	for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+	// React DOM reads the globals when it loads.
+	const [{ act }, { createRoot }, { DebugContext }, { DashboardPage }, { LogsPage }] = await Promise.all([
+		import('react'),
+		import('react-dom/client'),
+		import('../DebugContext.js'),
+		import('./DashboardPage.js'),
+		import('./LogsPage.js'),
+	])
+	settle = (work) => act(async () => {
+		work?.()
+		await Bun.sleep(5)
+	})
+	show = async (page) => {
+		const container = document.createElement('div')
+		const root = createRoot(container)
+		const context = { sessionId: SessionId('session-1'), params: {}, navigate: () => {}, createHref: (path: string) => path, isActive: () => false }
+		const render = (children: ReactNode) => root.render(<DebugContext.Provider value={context}>{children}</DebugContext.Provider>)
+		await settle(() => render(page === 'dashboard' ? <DashboardPage /> : <LogsPage />))
+		unmount = () => act(() => root.unmount())
+		return container
+	}
+})
+
+beforeEach(() => {
+	configureApiBaseUrl('http://localhost')
+	fetchSpy.mockImplementation(Object.assign(async () => answer(), { preconnect: fetch.preconnect }))
+	intervalSpy.mockImplementation(Object.assign((run: () => void) => {
+		repeat = run
+		return setTimeout(() => {}, 0)
+	}, setInterval))
+})
+
+afterEach(() => {
+	unmount()
+	useEventStore.getState().reset()
+})
+
+afterAll(() => {
+	fetchSpy.mockRestore()
+	intervalSpy.mockRestore()
+	for (const [name, descriptor] of previousGlobals) {
+		if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+		else Reflect.deleteProperty(globalThis, name)
+	}
+	dom.window.close()
+})
+
+describe('a session that cannot be read', () => {
+	test('the dashboard says why instead of loading for good', async () => {
+		const page = await show('dashboard')
+		expect(page.textContent).toBe('Loading session data...')
+
+		answer = refusal
+		await settle(() => void useEventStore.getState().loadSession(SessionId('session-1')))
+
+		expect(page.textContent).toBe(REASON)
+	})
+
+	test('the logs say why instead of being empty, until they can be read', async () => {
+		answer = refusal
+		const page = await show('logs')
+		expect(page.textContent).toContain(REASON)
+		expect(page.textContent).not.toContain('No log entries yet')
+
+		answer = () => logs()
+		await settle(() => repeat())
+		expect(page.textContent).not.toContain(REASON)
+		expect(page.textContent).toContain('No log entries yet')
+	})
+
+	test('the logs keep the entries they have', async () => {
+		let reads = 0
+		answer = () => (reads++ === 0 ? logs('the first entry') : refusal())
+		const page = await show('logs')
+
+		expect(page.textContent).toContain('the first entry')
+		expect(page.textContent).toContain(REASON)
+	})
+})
