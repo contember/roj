@@ -21,6 +21,8 @@ const said = (messageId: string, content: string): ChatMessage => ({ type: 'user
 let history: ChatMessage[]
 let held: Map<string, PromiseWithResolvers<void>>
 let signals: Map<string, AbortSignal | undefined>
+/** Whether a held request ends when it is aborted, as in a browser. Otherwise its answer still comes. */
+let endsOnAbort: boolean
 let connect: () => Promise<void>
 let restore: () => void
 
@@ -46,6 +48,7 @@ beforeEach(async () => {
 	history = []
 	held = new Map()
 	signals = new Map()
+	endsOnAbort = false
 	connect = async () => {}
 	const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockImplementation(() => connect())
 	const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -54,7 +57,9 @@ beforeEach(async () => {
 		signals.set(method, init?.signal ?? undefined)
 		// The answer is what the server had when it was asked.
 		const value = answerTo(body)
-		await held.get(method)?.promise
+		const aborted = Promise.withResolvers<never>()
+		if (endsOnAbort) init?.signal?.addEventListener('abort', () => aborted.reject(init.signal?.reason))
+		await Promise.race([held.get(method)?.promise, aborted.promise])
 		if (value === null) return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
 		return Response.json(body.includes('"batch"') ? { results: body.match(/"method"/g)?.map(() => ({ ok: true, value })) } : { ok: true, value })
 	})
@@ -270,27 +275,57 @@ it.each([
 		useConnectionStore.setState({ status: 'reconnecting' })
 		useConnectionStore.setState({ status: 'connected' })
 	}],
-])('gives up a hanging read of the messages after %s, and its late answer writes nothing', async (_when, readAgain) => {
+])('repeats a hanging read of the messages after %s up to three times', async (_when, readAgain) => {
 	history = [said('m1', 'Hello')]
 	await store().loadSession(sessionId, 'project-1')
 	history = [said('m1', 'Hello'), said('m2', 'Late')]
-	// Fake timers do not move `AbortSignal.timeout`.
-	const limit = new AbortController()
-	const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal)
+	jest.useFakeTimers()
+	endsOnAbort = true
 	const unsubscribe = subscribeToReconnectResync()
-	const release = hold('user-chat.getMessages')
+	hold('user-chat.getMessages')
+	readAgain()
+	const given = []
+	for (let attempt = 1; attempt <= 4; attempt++) {
+		await flush()
+		given.push(signals.get('user-chat.getMessages'))
+		jest.advanceTimersByTime(60_000)
+		await flush()
+	}
+	expect(new Set(given).size).toBe(3)
+	expect(given.every((signal) => signal?.aborted)).toBe(true)
+	expect(store().messages).toEqual([said('m1', 'Hello')])
+
+	hold('user-chat.getMessages')
 	readAgain()
 	await flush()
-	expect(timeout.mock.calls).toEqual([[60_000]])
-	expect(signals.get('user-chat.getMessages')).toBe(limit.signal)
+	held.delete('user-chat.getMessages')
+	jest.advanceTimersByTime(60_000)
+	await flush()
+	await flush()
+	unsubscribe()
+	expect(store().messages).toEqual(history)
+})
 
-	limit.abort()
+it('does not let an older read take away a newer question and its draft', async () => {
+	history = [said('m1', 'Hello')]
+	await store().loadSession(sessionId, 'project-1')
+	const release = hold('user-chat.getMessages')
+	store().handleServerMessage('initProgress', { sessionId, step: 'ready' })
+	await flush()
+	held.delete('user-chat.getMessages')
+	history = [said('m1', 'Hello'), ask('m2')]
+	const unsubscribe = subscribeToReconnectResync()
+	useConnectionStore.setState({ status: 'reconnecting' })
+	useConnectionStore.setState({ status: 'connected' })
+	await flush()
+	await flush()
+	store().setDraftAnswer('m2', 'Blue')
 	release()
 	await flush()
 	await flush()
 	unsubscribe()
-	timeout.mockRestore()
-	expect(store().messages).toEqual([said('m1', 'Hello')])
+	expect(store().messages).toEqual(history)
+	expect([...store().draftAnswers]).toEqual([['m2', 'Blue']])
 })
 
 // IDs of messages and questions are counted per session, so both sessions here have a question m2.
@@ -336,6 +371,18 @@ describe('another session opened without closing the first', () => {
 		expect([...store().draftAnswers]).toEqual([['m2', 'Green']])
 		expect(store().questionSubmitStatus.size).toBe(0)
 		expect(store().error).toBeNull()
+	})
+
+	it('shows a message of the first that is accepted after the user came back to it', async () => {
+		history = [said('m1', 'Hello')]
+		await store().loadSession(sessionId, 'project-1')
+		const release = hold('user-chat.sendMessage')
+		const sending = store().sendMessage('Make it blue')
+		await flush()
+		await Promise.all([store().loadSession(other, 'project-1'), store().loadSession(sessionId, 'project-1')])
+		release()
+		await sending
+		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
 	})
 
 	it('is not overwritten by what the first read after its initialization', async () => {

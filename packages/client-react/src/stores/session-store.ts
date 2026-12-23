@@ -201,6 +201,8 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** A read of the chat's history, with what the server accepted from the user since it began: the answer may lack it. */
 interface HistoryRead {
 	sessionId: SessionId
+	/** The order in which reads began. */
+	order: number
 	/** By the ID the server gave the message. */
 	sentMessages: Map<string, ChatMessage>
 	/** By question ID. */
@@ -209,9 +211,12 @@ interface HistoryRead {
 
 /** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
 const historyReads = new Set<HistoryRead>()
+let lastReadOrder = 0
+/** The latest begun read that the chat shows. An older one that answers after it would take newer messages away. */
+let shownReadOrder = 0
 
 function startHistoryRead(sessionId: SessionId): HistoryRead {
-	const read: HistoryRead = { sessionId, sentMessages: new Map(), answers: new Map() }
+	const read: HistoryRead = { sessionId, order: ++lastReadOrder, sentMessages: new Map(), answers: new Map() }
 	historyReads.add(read)
 	return read
 }
@@ -220,11 +225,13 @@ function noteAccepted(sessionId: SessionId, note: (read: HistoryRead) => void): 
 	for (const read of historyReads) if (read.sessionId === sessionId) note(read)
 }
 
-/** The chat after a read: the server's history, what the user sent meanwhile, and the drafts of questions still open. */
-function chatAfterRead(
-	read: HistoryRead,
-	listed: ChatMessage[],
-): Pick<SessionState, 'messages' | 'pendingQuestions' | 'draftAnswers' | 'questionSubmitStatus'> {
+/**
+ * Shows what a read found: the server's history, what the user sent meanwhile, and the drafts of questions still open.
+ * Does nothing when a read that began later is shown already.
+ */
+function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
+	if (read.order < shownReadOrder) return
+	shownReadOrder = read.order
 	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
 	const listedIds = new Set<string>(listed.flatMap((m) => (m.type === 'user_message' ? [m.messageId] : [])))
 	const messages = [
@@ -235,12 +242,36 @@ function chatAfterRead(
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
-	return {
+	useSessionStore.setState({
 		messages,
 		pendingQuestions,
 		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
 		questionSubmitStatus: new Map([...questionSubmitStatus].filter(([questionId]) => open.has(questionId))),
-	}
+	})
+}
+
+const HISTORY_READ_ATTEMPTS = 3
+
+/** Reads the chat again in the background and keeps the shown one meanwhile. A read that hangs is given up and repeated. */
+function refreshHistory(sessionId: SessionId, attempt = 1): void {
+	const thisGeneration = loadGeneration
+	const read = startHistoryRead(sessionId)
+	const request = new AbortController()
+	const limit = setTimeout(() => request.abort(), LOAD_LIMIT_MS)
+	api.call('user-chat.getMessages', { sessionId }, { signal: request.signal })
+		.then((result) => {
+			// A load that began since reads the chat itself.
+			if (thisGeneration !== loadGeneration || !result.ok) return
+			const messages = result.value.messages.filter(isChatMessage)
+			if (messages.length > 0) showHistory(read, messages)
+		})
+		.catch(() => {
+			if (request.signal.aborted && attempt < HISTORY_READ_ATTEMPTS && thisGeneration === loadGeneration) refreshHistory(sessionId, attempt + 1)
+		})
+		.finally(() => {
+			clearTimeout(limit)
+			historyReads.delete(read)
+		})
 }
 
 /**
@@ -497,12 +528,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				})
 			}
 
+			showHistory(read, messages)
 			set({
 				status: 'active',
 				error: null,
 				presetId: session.presetId,
 				entryAgentId: session.entryAgentId,
-				...chatAfterRead(read, messages),
 				pendingAttachments: withUnlistedAttachments(restoredAttachments, get().pendingAttachments, attachmentsAtLoadStart, get().releasingUploads, sessionId),
 				// If agents are already connected, mark init as ready immediately
 				// (initProgress messages were sent before this client connected)
@@ -582,12 +613,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			markGone(sentAttachmentIds)
 			noteAccepted(sessionId, (read) => read.sentMessages.set(accepted.messageId, { ...message, messageId: accepted.messageId }))
 			if (get().sessionId !== sessionId) return
-			// A reload may have listed it before this answer came; then the optimistic one is a duplicate.
-			const isListed = get().messages.some((m) => m.type === 'user_message' && m.messageId === accepted.messageId)
+			// A reload may have listed it before this answer came, and a visit to another session drops the optimistic one.
+			const shown = get().messages
+			const isShownAs = (id: string) => shown.some((m) => m.type === 'user_message' && m.messageId === id)
+			const acceptedMessage = { ...message, messageId: accepted.messageId }
+			const messages = isShownAs(accepted.messageId)
+				? shown.filter((m) => m.type !== 'user_message' || m.messageId !== messageId)
+				: isShownAs(messageId)
+				? shown.map((m) => (m.type === 'user_message' && m.messageId === messageId ? acceptedMessage : m))
+				: [...shown, acceptedMessage]
 			set({
-				messages: get().messages.flatMap((m) =>
-					m.type !== 'user_message' || m.messageId !== messageId ? [m] : isListed ? [] : [{ ...m, messageId: accepted.messageId }]
-				),
+				messages,
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
 			})
@@ -1049,14 +1085,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 							if (thisGeneration !== loadGeneration || !result.ok) return
 							set({ entryAgentId: result.value.entryAgentId, isAgentConnected: result.value.agentCount > 0 })
 						}).catch(() => {})
-						const read = startHistoryRead(sessionId)
-						api.call('user-chat.getMessages', { sessionId }, { signal: AbortSignal.timeout(LOAD_LIMIT_MS) }).then(result => {
-							if (thisGeneration !== loadGeneration || !result.ok) return
-							const messages = result.value.messages.filter(isChatMessage)
-							if (messages.length > 0) {
-								set(chatAfterRead(read, messages))
-							}
-						}).catch(() => {}).finally(() => historyReads.delete(read))
+						refreshHistory(sessionId)
 					}
 				}
 
@@ -1158,17 +1187,7 @@ export function subscribeToReconnectResync(): () => void {
 					useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
 					fetchAllServiceUrls(sessionId)
 					// Chat notifications sent during the gap were never delivered.
-					const read = startHistoryRead(sessionId)
-					api.call('user-chat.getMessages', { sessionId }, { signal: AbortSignal.timeout(LOAD_LIMIT_MS) })
-						.then(result => {
-							if (thisGeneration !== loadGeneration) return
-							if (!result.ok) return
-							const messages = result.value.messages.filter(isChatMessage)
-							if (messages.length === 0) return
-							useSessionStore.setState(chatAfterRead(read, messages))
-						})
-						.catch(() => {})
-						.finally(() => historyReads.delete(read))
+					refreshHistory(sessionId)
 					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
 					const processingWhenListed = new Set(
 						[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),

@@ -248,24 +248,28 @@ export function useChat(options: UseChatOptions): ChatState {
 	const sessionStatus = useSessionStore((s) => s.status)
 	const loadTimedOut = useSessionStore((s) => s.loadTimedOut)
 	const reconnectAttemptsRef = useRef(0)
+	// Counted apart: a connection that comes and goes must not renew the attempts of a load that hangs.
+	const timedOutAttemptsRef = useRef(0)
 	useEffect(() => {
 		if (connectionStatus === 'connected') {
 			reconnectAttemptsRef.current = 0
 		}
 	}, [connectionStatus])
 	useEffect(() => {
-		if (sessionStatus === 'active') {
-			reconnectAttemptsRef.current = 0
+		// `idle` is a session just opened or closed.
+		if (sessionStatus === 'active' || sessionStatus === 'idle') {
+			timedOutAttemptsRef.current = 0
 		}
 	}, [sessionStatus])
 
 	useEffect(() => {
 		if (!autoConnect) return
 		if (!needsReload({ status: sessionStatus, loadTimedOut }, connectionStatus)) return
-		if (reconnectAttemptsRef.current >= 3) return
+		const attemptsRef = loadTimedOut ? timedOutAttemptsRef : reconnectAttemptsRef
+		if (attemptsRef.current >= 3) return
 
 		const timer = setTimeout(() => {
-			reconnectAttemptsRef.current++
+			attemptsRef.current++
 			loadSession(sessionIdRef.current as unknown as SessionId, instanceIdRef.current).catch((err) => {
 				console.error('[useChat] Session reconnect failed:', err)
 			})
