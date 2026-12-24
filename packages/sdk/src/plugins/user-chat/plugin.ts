@@ -12,7 +12,7 @@
 import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
-import { createDomainError, type DomainError, ValidationErrors } from "~/core/errors.js";
+import { createDomainError, type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
 import { createEventsFactory } from "~/core/events/types.js";
 import { estimateTokens, truncateByTokens } from "~/core/llm/tokens.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
@@ -174,6 +174,10 @@ function pendingInboundOf(sessionState: SessionState): PendingInboundMessage[] {
 /** Whether the agent has a user message or answer it has not read yet; a host's unscheduled note is neither. */
 export function hasPendingUserInput(sessionState: SessionState, agentId: AgentId): boolean {
 	return pendingInboundOf(sessionState).some((message) => message.agentId === agentId && message.unscheduled !== true);
+}
+
+function isClosed(sessionState: SessionState): boolean {
+	return sessionState.status === "closed";
 }
 
 interface UserChatPluginContext {
@@ -779,6 +783,7 @@ export const userChatPlugin = definePlugin("user-chat")
 				const receipt = state?.acceptedDeliveries?.get(input.deliveryId);
 				if (receipt) {
 					if (receipt.fingerprint !== fingerprint) return Err(deliveryConflict());
+					if (isClosed(ctx.getSessionState())) return Ok({ messageId: receipt.messageId });
 					// A retry after a failed release: the message is in, but its agent may never have been scheduled.
 					const released = await releaseHold();
 					if (!released.ok) return released;
@@ -793,6 +798,7 @@ export const userChatPlugin = definePlugin("user-chat")
 						: Err(deliveryConflict());
 				}
 			}
+			if (isClosed(ctx.getSessionState())) return Err(SessionErrors.closed(String(ctx.sessionId)));
 			const run = async (): Promise<Result<SendMessageOutput, DomainError>> => {
 				const agentId = input.agentId ?? getEntryAgentId(ctx.sessionState);
 				if (!agentId) {
@@ -886,7 +892,12 @@ export const userChatPlugin = definePlugin("user-chat")
 			const asked = ctx.pluginState.messages.find(
 				(msg) => msg.type === "ask_user" && msg.questionId === input.questionId,
 			);
-			if (asked?.type === "ask_user" && asked.answered) {
+			const landed = asked?.type === "ask_user" && asked.answered;
+			// No agent of a closed session runs, so a repeat only confirms the answer and a new one is refused.
+			if (isClosed(ctx.getSessionState())) {
+				return landed ? Ok({}) : Err(SessionErrors.closed(String(ctx.sessionId)));
+			}
+			if (landed) {
 				// A retry after a failed release: the answer is in, but its agent may never have been scheduled.
 				const released = await ctx.releaseHold();
 				if (!released.ok) return released;

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { AgentId } from '~/core/agents/schema.js'
+import { agentEvents } from '~/core/agents/state.js'
 import { EventAppendError, EventAppendOutcomeUnknownError } from '~/core/events/event-store.js'
 import { MemoryEventStore } from '~/core/events/memory.js'
+import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent } from '~/core/events/types.js'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
@@ -68,6 +70,90 @@ describe('user-chat delivery receipts', () => {
 		expect(events).toHaveLength(1)
 		expect(events[0]).toMatchObject({ delivery: { id: input.deliveryId, fingerprint: '3a6e76a5ab0b3cc3a0267133a840a0208c45efe0aa905dfed04cd64ad892d993' } })
 		expect(await session.callPluginMethod('user-chat.sendMessage', { content: 'Legacy' })).toEqual({ ok: true, value: { messageId: 'm2' } })
+	})
+
+	describe('a closed session', () => {
+		const closed = { ok: false, error: { type: 'session_closed', httpStatus: 409 } }
+
+		async function live(owner: TestHarness, sessionId: SessionId) {
+			const acquired = await owner.sessionManager.getSession(sessionId)
+			if (!acquired.ok) throw new Error(acquired.error.message)
+			return acquired.value
+		}
+
+		it('refuses every new message and stores nothing, until it is reopened', async () => {
+			const owner = harness()
+			const { session } = await paused(owner)
+			await session.close()
+			const before = await session.getEvents()
+			const current = await live(owner, session.sessionId)
+			const writes = spyOn(SessionFileStore.prototype, 'write')
+
+			try {
+				for (const input of [
+					{ content: 'Hello' },
+					{ content: 'Hello', deliveryId: 'new' },
+					{ content: 'A notice', keepHold: true },
+					{ content: 'A note', schedule: false },
+					{ content: 'long '.repeat(20_000) },
+				]) {
+					expect(await current.callPluginMethod('user-chat.sendMessage', input)).toMatchObject(closed)
+				}
+				expect(writes).not.toHaveBeenCalled()
+			} finally {
+				writes.mockRestore()
+			}
+			expect(await session.getEvents()).toEqual(before)
+
+			expect((await current.callPluginMethod('sessions.reopen', {})).ok).toBe(true)
+			const input = { content: 'Hello', deliveryId: 'new' }
+			expect(await current.callPluginMethod('user-chat.sendMessage', input)).toEqual({ ok: true, value: { messageId: 'm1' } })
+			expect(await session.getEventsByType('user_chat_message_received')).toHaveLength(1)
+		})
+
+		it('returns the message ID of a delivery accepted before the close, also when its agent was held', async () => {
+			const eventStore = new DeliveryStore()
+			const owner = harness(eventStore)
+			const { session, agentId } = await paused(owner)
+			const input = { deliveryId: 'accepted', content: 'Hello' }
+			const accepted = await session.callPluginMethod('user-chat.sendMessage', input)
+			await session.close()
+			const held = withSessionId(session.sessionId, agentEvents.create('agent_paused', { agentId, reason: 'manual', resumeOnInput: true }))
+			await eventStore.append(session.sessionId, held)
+			const before = await session.getEvents()
+
+			const current = await live(owner, session.sessionId)
+			expect(await current.callPluginMethod('user-chat.sendMessage', input)).toEqual(accepted)
+			expect(await current.callPluginMethod('user-chat.sendMessage', { ...input, content: 'Changed' })).toMatchObject({
+				ok: false, error: { type: 'user_chat_delivery_conflict' },
+			})
+			expect(await session.getEvents()).toEqual(before)
+		})
+
+		it('refuses a new answer, repeats an answer that landed, and takes the new one after a reopen', async () => {
+			const owner = harness()
+			const { session, agentId } = await paused(owner)
+			const ask = async (question: string) => {
+				const asked = await session.callPluginMethod('user-chat.askQuestion', { agentId, question, inputType: { type: 'text' } })
+				expect(asked.ok).toBe(true)
+			}
+			await ask('Which color?')
+			await ask('Which size?')
+			const landed = { agentId, questionId: 'm1', answer: 'Blue' }
+			expect((await session.callPluginMethod('user-chat.answerQuestion', landed)).ok).toBe(true)
+			await session.close()
+			const before = await session.getEvents()
+
+			const current = await live(owner, session.sessionId)
+			const answer = { agentId, questionId: 'm2', answer: 'Large' }
+			expect(await current.callPluginMethod('user-chat.answerQuestion', answer)).toMatchObject(closed)
+			expect(await current.callPluginMethod('user-chat.answerQuestion', landed)).toEqual({ ok: true, value: {} })
+			expect(await session.getEvents()).toEqual(before)
+
+			expect((await current.callPluginMethod('sessions.reopen', {})).ok).toBe(true)
+			expect((await current.callPluginMethod('user-chat.answerQuestion', answer)).ok).toBe(true)
+			expect(await session.getEventsByType('user_chat_answer_received')).toHaveLength(2)
+		})
 	})
 
 	it('conflicts immediately while append is held and matching requests join', async () => {
