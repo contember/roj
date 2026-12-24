@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react'
+import { keepServiceStarted } from './stores/requested-services.js'
 import { useSessionStore } from './stores/session-store.js'
 import { buildPreviewUrl } from '@roj-ai/client/platform'
 
@@ -22,8 +23,8 @@ export interface UsePreviewUrlOptions {
  * Derives a dev preview URL reactively from WebSocket service status updates.
  *
  * Returns `null` until a service with a `code` becomes available.
- * When reconnecting to an existing session, fetches the service URL
- * from the platform via `services.getUrl` RPC if not already in store.
+ * While the service named by `serviceType` is missing, asks the platform to start it,
+ * a few times with growing pauses.
  *
  * @example
  * ```tsx
@@ -43,15 +44,11 @@ export function usePreviewUrl(options: UsePreviewUrlOptions): string | null {
 	const { instanceId, baseDomain, token, serviceType, platformUrl, pathBased } = options
 	const services = useSessionStore((s) => s.services)
 	const sessionId = useSessionStore((s) => s.sessionId)
-	const status = useSessionStore((s) => s.status)
-	const fetchServiceUrl = useSessionStore((s) => s.fetchServiceUrl)
 
-	// When the requested service is not yet in the store, fetch from platform (triggers start)
 	useEffect(() => {
-		if (status !== 'active' || !sessionId || !serviceType) return
-		if (services.has(serviceType)) return
-		fetchServiceUrl(instanceId, sessionId, serviceType)
-	}, [status, services, sessionId, serviceType, instanceId, fetchServiceUrl])
+		if (!sessionId || !serviceType) return
+		return keepServiceStarted(instanceId, sessionId, serviceType)
+	}, [sessionId, serviceType, instanceId])
 
 	return useMemo(() => {
 		// Find matching service
