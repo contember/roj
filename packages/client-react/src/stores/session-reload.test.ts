@@ -50,7 +50,8 @@ beforeEach(async () => {
 	signals = new Map()
 	endsOnAbort = false
 	connect = async () => {}
-	const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockImplementation(() => connect())
+	const initialConnection = useConnectionStore.getState()
+	const connectSpy = spyOn(initialConnection, 'connect').mockImplementation(() => connect())
 	const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 		const body = typeof init?.body === 'string' ? init.body : ''
 		const method = /"method":"([^"]+)"/.exec(body)?.[1] ?? ''
@@ -66,14 +67,15 @@ beforeEach(async () => {
 	restore = () => {
 		fetchSpy.mockRestore()
 		connectSpy.mockRestore()
+		// The whole state: every change of it copied the stub of `connect`.
+		useConnectionStore.setState(initialConnection, true)
 	}
 })
 
 afterEach(() => {
 	jest.useRealTimers()
-	restore()
 	store().clearSession()
-	useConnectionStore.setState({ status: 'disconnected' })
+	restore()
 })
 
 /** Reloads the session; `meanwhile` runs when the server has listed the messages and the load waits for the uploads. */
