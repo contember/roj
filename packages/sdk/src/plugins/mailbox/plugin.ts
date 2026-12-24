@@ -227,7 +227,8 @@ export const mailboxPlugin = definePlugin("mailbox")
 		await ctx.self.send({
 			fromAgentId: ctx.agentId,
 			toAgentId: ctx.agentState.parentId,
-			content: describeFailure(ctx.error, ctx.inferenceFailure),
+			// A paused agent keeps the failed turn for its resume, so the advice for a closed one does not apply.
+			content: describeFailure(ctx.error, ctx.agentState.status === "paused" ? undefined : ctx.inferenceFailure),
 		});
 		return null;
 	})

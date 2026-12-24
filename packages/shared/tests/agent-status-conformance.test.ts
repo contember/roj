@@ -160,6 +160,18 @@ describe('shared projections: agent status conformance with core reducer', () =>
 		])
 	})
 
+	it('inference failure while paused preserves the pause', () => {
+		expectConformance([
+			spawned(),
+			inferenceStarted(),
+			paused('manual'),
+			inferenceFailed(),
+			resumed(),
+			inferenceStarted(),
+			inferenceCompleted(0),
+		])
+	})
+
 	it('inference failure and manual resume', () => {
 		expectConformance([
 			spawned(),

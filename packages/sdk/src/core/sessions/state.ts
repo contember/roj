@@ -305,7 +305,8 @@ export const coreReducer = createTypedReducer(
 				// mailbox tokens — see runInference().
 				return updateAgent(state, event.agentId, (agent) => ({
 					...agent,
-					status: 'errored',
+					// A pause that landed during the call stays: a resume runs the turn again.
+					status: agent.status === 'paused' ? 'paused' : 'errored',
 					pendingMessages: [],
 					inferenceCall: undefined,
 					consecutiveInferenceFailures: (agent.consecutiveInferenceFailures ?? 0) + 1,
