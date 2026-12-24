@@ -256,6 +256,7 @@ export const coreReducer = createTypedReducer(
 						: undefined,
 					interruptedInference: undefined,
 					completionHandled: undefined,
+					historyRewritten: undefined,
 				}))
 
 			case 'inference_completed': {
@@ -290,6 +291,7 @@ export const coreReducer = createTypedReducer(
 						inferenceCall: undefined,
 						// A turn a beforeInference skip committed has no inference_started to clear it.
 						completionHandled: undefined,
+						historyRewritten: undefined,
 						// Only the staged turn may consume it; one committed without a call (a skip) must not leave it for the next.
 						interruptedInference: undefined,
 					}
@@ -497,6 +499,7 @@ export const coreReducer = createTypedReducer(
 						// No longer paused, so no longer held for its user's next message.
 						pauseResumesOnInput: undefined,
 						completionHandled: undefined,
+						historyRewritten: true,
 					}
 				})
 

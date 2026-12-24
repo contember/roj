@@ -212,6 +212,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 			return null;
 		}
 		if (!ctx.pluginAgentConfig?.sendCompletionMessage) return null;
+		if (ctx.agentState.historyRewritten) return null;
 
 		await ctx.self.send({
 			fromAgentId: ctx.agentId,
