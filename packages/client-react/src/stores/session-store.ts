@@ -201,7 +201,7 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** A read of the chat's history, with what the server accepted from the user since it began: the answer may lack it. */
 interface HistoryRead {
 	sessionId: SessionId
-	/** The order in which reads began. */
+	/** The order in which reads asked the server for the messages. */
 	order: number
 	/** By the ID the server gave the message. */
 	sentMessages: Map<string, ChatMessage>
@@ -212,7 +212,7 @@ interface HistoryRead {
 /** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
 const historyReads = new Set<HistoryRead>()
 let lastReadOrder = 0
-/** The latest begun read that the chat shows. An older one that answers after it would take newer messages away. */
+/** The latest read that the chat shows. An older one that answers after it would take newer messages away. */
 let shownReadOrder = 0
 
 function startHistoryRead(sessionId: SessionId): HistoryRead {
@@ -227,7 +227,7 @@ function noteAccepted(sessionId: SessionId, note: (read: HistoryRead) => void): 
 
 /**
  * Shows what a read found: the server's history, what the user sent meanwhile, and the drafts of questions still open.
- * Does nothing when a read that began later is shown already.
+ * Does nothing when a read that asked later is shown already.
  */
 function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	if (read.order < shownReadOrder) return
@@ -503,6 +503,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const session = unwrap(await api.call('sessions.get', { sessionId }, { signal }))
 			if (session.status === 'closed') return null
 
+			// A background read may have asked since the load began; this list is the newer one.
+			read.order = ++lastReadOrder
 			const { messages } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
 			// Pending (unused) uploads
 			const { uploads } = unwrap(await api.call('uploads.listPending', { sessionId }, { signal }))

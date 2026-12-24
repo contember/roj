@@ -210,6 +210,10 @@ export function useChat(options: UseChatOptions): ChatState {
 	const onMessageRef = useRef(onMessage)
 	onMessageRef.current = onMessage
 
+	const reconnectAttemptsRef = useRef(0)
+	// Counted apart: a connection that comes and goes must not renew the attempts of a load that hangs.
+	const timedOutAttemptsRef = useRef(0)
+
 	// Configure URLs + connect.
 	// The WS URL builder closes over `tokenSnapshotRef`, so token rotations are
 	// picked up on the next reconnect without re-running this effect (which would
@@ -226,6 +230,9 @@ export function useChat(options: UseChatOptions): ChatState {
 		// third-party-cookie blocking.
 		configureAuthToken(tokenSnapshotRef.current.token)
 
+		// The hook may never render the `idle` between two sessions, so the attempts are renewed here.
+		reconnectAttemptsRef.current = 0
+		timedOutAttemptsRef.current = 0
 		loadSession(sessionId as unknown as SessionId, instanceId).catch((err) => {
 			console.error('[useChat] Session load failed:', err)
 		})
@@ -247,9 +254,6 @@ export function useChat(options: UseChatOptions): ChatState {
 	// Auto-recover on connection drop
 	const sessionStatus = useSessionStore((s) => s.status)
 	const loadTimedOut = useSessionStore((s) => s.loadTimedOut)
-	const reconnectAttemptsRef = useRef(0)
-	// Counted apart: a connection that comes and goes must not renew the attempts of a load that hangs.
-	const timedOutAttemptsRef = useRef(0)
 	useEffect(() => {
 		if (connectionStatus === 'connected') {
 			reconnectAttemptsRef.current = 0

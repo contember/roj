@@ -306,6 +306,31 @@ it.each([
 	expect(store().messages).toEqual(history)
 })
 
+it.each(['background', 'load'])('keeps a question asked between a background read and the read of a load, when the %s answers first', async (first) => {
+	history = [said('m1', 'Hello')]
+	const releaseSession = hold('sessions.get')
+	const load = store().loadSession(sessionId, 'project-1')
+	await flush()
+	const releaseBackground = hold('user-chat.getMessages')
+	store().handleServerMessage('initProgress', { step: 'ready' })
+	await flush()
+	expect(signals.has('user-chat.getMessages')).toBe(true)
+
+	history = [said('m1', 'Hello'), ask('m2')]
+	const releaseLoad = hold('user-chat.getMessages')
+	releaseSession()
+	await flush()
+	if (first === 'background') releaseBackground()
+	releaseLoad()
+	await load
+	store().setDraftAnswer('m2', 'Blue')
+	releaseBackground()
+	await flush()
+
+	expect(store().messages).toEqual(history)
+	expect(store().draftAnswers.get('m2')).toBe('Blue')
+})
+
 it('does not let an older read take away a newer question and its draft', async () => {
 	history = [said('m1', 'Hello')]
 	await store().loadSession(sessionId, 'project-1')
