@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'bun:test'
 
 import { ClientConnection } from './client-connection.js'
+import type { ProtocolDef } from '../core/protocol.js'
 import type { ICloseEvent, IWebSocket, IWebSocketFactory } from '../platform/types.js'
 import { WebSocketReadyState } from '../platform/types.js'
 
@@ -198,5 +199,123 @@ describe('ClientConnection handshake timeout', () => {
 
 		expect(await connected).toBe('rejected')
 		expect(sockets).toHaveLength(1)
+	})
+})
+
+describe('ClientConnection URL of each attempt', () => {
+	// Every socket closes before it opens, until `opens` says otherwise.
+	const recordingFactory = (opens: (attempt: number) => boolean) => {
+		const urls: string[] = []
+		const factory: IWebSocketFactory = {
+			create: (url) => {
+				urls.push(url)
+				const attempt = urls.length
+				const ws = new MockWebSocket()
+				setTimeout(() => opens(attempt) ? ws.simulateOpen() : ws.simulateClose(1006, 'refused'), 0)
+				return ws
+			},
+		}
+		return { urls, factory }
+	}
+	const reconnect = { baseDelayMs: 1, maxDelayMs: 1, maxAttempts: 5, jitterFactor: 0 }
+
+	it('asks a function for the URL before every attempt', async () => {
+		const { urls, factory } = recordingFactory((attempt) => attempt === 3)
+		let token = 'old'
+		const client = new ClientConnection({ url: () => `ws://mock?token=${token}`, wsFactory: factory, reconnect })
+		client.on((event) => {
+			if (event === 'reconnecting') token = 'new'
+		})
+
+		await client.connect()
+
+		expect(urls).toEqual(['ws://mock?token=old', 'ws://mock?token=new', 'ws://mock?token=new'])
+		await client.disconnect()
+	})
+
+	it('uses a plain string for every attempt', async () => {
+		const { urls, factory } = recordingFactory((attempt) => attempt === 2)
+		const client = new ClientConnection({ url: 'ws://mock', wsFactory: factory, reconnect })
+
+		await client.connect()
+
+		expect(urls).toEqual(['ws://mock', 'ws://mock'])
+		await client.disconnect()
+	})
+
+	it('rejects connect() at once when the first URL cannot be built', async () => {
+		const { urls, factory } = recordingFactory(() => true)
+		let built = 0
+		const client = new ClientConnection({
+			url: () => {
+				built++
+				throw new Error('no token')
+			},
+			wsFactory: factory,
+			reconnect,
+		})
+
+		await expect(client.connect()).rejects.toThrow('no token')
+		await tick(20)
+
+		expect(built).toBe(1)
+		expect(urls).toEqual([])
+		expect(client.getState()).toBe('disconnected')
+	})
+
+	it('tries again when the URL of a later attempt cannot be built', async () => {
+		const { urls, factory } = recordingFactory((attempt) => attempt === 2)
+		let built = 0
+		const client = new ClientConnection({
+			url: () => {
+				built++
+				if (built === 2) throw new Error('no token')
+				return `ws://mock?built=${built}`
+			},
+			wsFactory: factory,
+			reconnect,
+		})
+
+		await client.connect()
+
+		expect(urls).toEqual(['ws://mock?built=1', 'ws://mock?built=3'])
+		await client.disconnect()
+	})
+
+	it('gives up after the allowed attempts when the URL can no longer be built', async () => {
+		const { urls, factory } = recordingFactory(() => false)
+		let built = 0
+		const client = new ClientConnection({
+			url: () => {
+				built++
+				if (built > 1) throw new Error('no token')
+				return 'ws://mock'
+			},
+			wsFactory: factory,
+			reconnect: { ...reconnect, maxAttempts: 2 },
+		})
+
+		await expect(client.connect()).rejects.toThrow('no token')
+		expect(built).toBe(3)
+		expect(urls).toEqual(['ws://mock'])
+		expect(client.getState()).toBe('disconnected')
+	})
+
+	it('opens no socket when building the URL disconnects', async () => {
+		const { urls, factory } = recordingFactory(() => false)
+		const client: ClientConnection<ProtocolDef, ProtocolDef> = new ClientConnection<ProtocolDef, ProtocolDef>({
+			url: () => {
+				if (urls.length > 0) void client.disconnect()
+				return 'ws://mock'
+			},
+			wsFactory: factory,
+			reconnect,
+		})
+
+		await expect(client.connect()).rejects.toThrow('Disconnected')
+		await tick(20)
+
+		expect(urls).toEqual(['ws://mock'])
+		expect(client.getState()).toBe('disconnected')
 	})
 })

@@ -32,6 +32,7 @@ type ConnectionInstance = ClientConnection<ProtocolDef, ProtocolDef>
 /**
  * Custom URL builder function.
  * Receives (projectId, sessionId) and returns a full WebSocket URL.
+ * Called for every connection attempt, so it should read the current token each time.
  */
 export type WsUrlBuilder = (projectId: string, sessionId: SessionId) => string
 
@@ -87,7 +88,7 @@ function buildWsUrl(configuredBaseUrl: string | null, projectId: string, session
  * Create the connection instance with handlers.
  */
 function createConnection(
-	url: string,
+	url: () => string,
 	onStatusChange: (status: ConnectionStatus, error?: string) => void,
 	onMessage: RawMessageHandler,
 ): ConnectionInstance {
@@ -172,11 +173,11 @@ export const useConnectionStore = create<ConnectionState>()(
 			set({ status: 'connecting', error: null, projectId, sessionId })
 
 			try {
-				const wsUrl = state.configuredUrlBuilder
-					? state.configuredUrlBuilder(projectId, sessionId)
-					: buildWsUrl(state.configuredBaseUrl, projectId, sessionId)
+				const { configuredUrlBuilder, configuredBaseUrl } = state
 				const conn = createConnection(
-					wsUrl,
+					() => configuredUrlBuilder
+						? configuredUrlBuilder(projectId, sessionId)
+						: buildWsUrl(configuredBaseUrl, projectId, sessionId),
 					(status, error) => {
 						// Ignore events from stale connections
 						if (thisGeneration !== connectionGeneration) return
