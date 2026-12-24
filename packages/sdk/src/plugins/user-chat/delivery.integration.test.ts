@@ -8,6 +8,7 @@ import type { DomainEvent } from '~/core/events/types.js'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
 import type { SessionId } from '~/core/sessions/schema.js'
+import { Ok } from '~/lib/utils/result.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
 import type { UserChatState } from './plugin.js'
 
@@ -109,6 +110,23 @@ describe('user-chat delivery receipts', () => {
 			const input = { content: 'Hello', deliveryId: 'new' }
 			expect(await current.callPluginMethod('user-chat.sendMessage', input)).toEqual({ ok: true, value: { messageId: 'm1' } })
 			expect(await session.getEventsByType('user_chat_message_received')).toHaveLength(1)
+		})
+
+		it('refuses a message whose session closes while its full text is being stored', async () => {
+			const { session } = await paused(harness())
+			let closing = Promise.resolve()
+			const writes = spyOn(SessionFileStore.prototype, 'write').mockImplementation(async () => {
+				closing = session.close()
+				while (session.state.status !== 'closed') await Bun.sleep(1)
+				return Ok({ path: 'message.md' })
+			})
+			try {
+				expect(await session.callPluginMethod('user-chat.sendMessage', { content: 'long '.repeat(20_000) })).toMatchObject(closed)
+			} finally {
+				writes.mockRestore()
+			}
+			await closing
+			expect(await session.getEventsByType('user_chat_message_received')).toHaveLength(0)
 		})
 
 		it('returns the message ID of a delivery accepted before the close, also when its agent was held', async () => {

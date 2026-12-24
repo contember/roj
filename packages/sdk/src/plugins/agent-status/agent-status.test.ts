@@ -3,6 +3,7 @@ import z from 'zod/v4'
 import { AgentId } from '~/core/agents/schema.js'
 import { agentStopSchema } from '~/core/agents/state.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
+import type { LLMError } from '~/core/llm/provider.js'
 import { llmEvents } from '~/core/llm/state.js'
 import type { PluginNotification } from '~/core/plugins/plugin-builder.js'
 import { ToolCallId } from '~/core/tools/schema.js'
@@ -260,6 +261,41 @@ describe('agent-status plugin', () => {
 
 			await harness.shutdown()
 		})
+
+		for (const failure of [
+			{ type: 'refusal', message: 'The model refused to answer' },
+			{ type: 'server_error', message: 'Bad gateway', retryAfterMs: 1 },
+		] satisfies LLMError[]) {
+			it(`${failure.type}: the last stop reported is the one listed, for a pause made during the failing call and after its resume`, async () => {
+				let pause: (() => Promise<void>) | undefined
+				const harness = new TestHarness({
+					presets: [createTestPreset()],
+					systemPlugins: [agentStatusPlugin],
+					llmProvider: new MockLLMProvider(async () => {
+						await pause?.()
+						pause = undefined
+						throw failure
+					}),
+				})
+				const session = await harness.createSession('test')
+				const entryAgentId = session.getEntryAgentId()!
+				pause = () => session.pauseAgent(entryAgentId, 'Hold on')
+				const lastReported = () => agentStoppedNotifications(session).at(-1)?.kind
+				const failures = async () => (await session.getEventsByType(llmEvents, 'inference_failed')).length
+
+				await session.sendMessage('Hello')
+				for (const [failed, kind] of [[1, 'paused'], [2, 'errored']] as const) {
+					const deadline = Date.now() + 5_000
+					while ((await failures()) < failed && Date.now() < deadline) await Bun.sleep(5)
+					await Bun.sleep(50)
+					expect(await failures()).toBe(failed)
+					expect((await stoppedAgents(session)).map((stop) => stop.kind)).toEqual([kind])
+					expect(lastReported()).toBe(kind)
+					if (kind === 'paused') await session.resumeAgent(entryAgentId)
+				}
+				await harness.shutdown()
+			})
+		}
 
 		it('lists a paused agent after a server restart, and not once it is resumed', async () => {
 			const presets = [createTestPreset()]

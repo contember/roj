@@ -150,6 +150,14 @@ export function applyEventToAgentTree(state: AgentTreeProjectionState, event: Pr
 			return { ...state, agents: newAgents }
 		}
 
+		case 'agent_conversation_spliced': {
+			const agent = state.agents.get(event.agentId)
+			if (!agent) return state
+			const newAgents = new Map(state.agents)
+			newAgents.set(event.agentId, { ...agent, status: 'pending', pendingToolCallCount: 0, isExecuting: false })
+			return { ...state, agents: newAgents }
+		}
+
 		case 'session_restarted': {
 			const newAgents = new Map(state.agents)
 			for (const [agentId, agent] of state.agents) {

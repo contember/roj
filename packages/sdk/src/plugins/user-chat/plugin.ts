@@ -841,6 +841,8 @@ export const userChatPlugin = definePlugin("user-chat")
 							),
 						);
 					}
+					// The session may have closed during the write.
+					if (isClosed(ctx.getSessionState())) return Err(SessionErrors.closed(String(ctx.sessionId)));
 					content = `${truncation.content}\n\n[Full message saved to: ${filePath} — use read_file to access it]`;
 				}
 
