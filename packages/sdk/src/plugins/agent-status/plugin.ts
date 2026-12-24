@@ -103,7 +103,7 @@ export const agentStatusPlugin = definePlugin('agent-status')
 			definitionName: ctx.agentState.definitionName,
 			timestamp: Date.now(),
 		})
-		// Paused while the failing call ran: onPause has reported the stop, and the agent is not errored.
+		// Paused while the failing call ran: the agent is not errored, and its stop is the pause.
 		if (ctx.agentState.status === 'paused') return null
 		// Additive abnormal-terminal signal for alerting (e.g. worker crash alert).
 		ctx.notify('agentStopped', {
