@@ -20,10 +20,12 @@ function formatTimestamp(ts: number | undefined): string {
 export function ServicesPage() {
 	const sessionId = useDebugSessionId()
 	const services = useEventStore((s) => s.servicesProjectionState.services)
+	const error = useEventStore((s) => s.error)
 
 	if (!sessionId) return null
 
 	if (services.size === 0) {
+		if (error) return <div className="text-red-500 text-sm">{error}</div>
 		return (
 			<div className="bg-white rounded-md border border-slate-200 p-8 text-center text-slate-500 text-sm">
 				No services configured

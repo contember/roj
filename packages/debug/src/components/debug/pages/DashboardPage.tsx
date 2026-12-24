@@ -18,6 +18,7 @@ export function DashboardPage() {
 	);
 	const metrics = useMetrics();
 	const timeline = useTimeline();
+	const error = useEventStore((s) => s.error);
 	const debugNavigate = useDebugNavigate();
 
 	const failedLLMCalls = useMemo(
@@ -51,6 +52,7 @@ export function DashboardPage() {
 	);
 
 	if (!sessionInfo.id) {
+		if (error) return <div className="text-red-500 text-sm">{error}</div>;
 		return <div className="text-gray-400 text-sm">Loading session data...</div>;
 	}
 
