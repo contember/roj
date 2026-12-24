@@ -64,13 +64,16 @@ function createKeeper({ instanceId, sessionId, serviceType, onForgotten }: {
 		if (service === 'running' && performance.now() - runningSince >= STABLE_AFTER_MS) asks = 0
 		service = next
 		clearTimeout(askTimer)
-		if (service === 'missing') scheduleAsk()
+		if (service === 'missing' && holders > 0) scheduleAsk()
 		if (service === 'running') runningSince = performance.now()
 	}
 
 	const readStore = () => {
 		const state = useSessionStore.getState()
-		if (state.status !== 'active' || state.sessionId !== sessionId) setService('unknown')
+		if (state.status !== 'active' || state.sessionId !== sessionId) {
+			// Unmounting `useChat` clears the session, which says nothing about the service.
+			if (holders > 0) setService('unknown')
+		}
 		else setService(state.services.has(serviceType) ? 'running' : 'missing')
 	}
 
@@ -79,16 +82,21 @@ function createKeeper({ instanceId, sessionId, serviceType, onForgotten }: {
 			holders++
 			if (holders > 1) return
 			clearTimeout(forgetTimer)
+			unsubscribe()
 			unsubscribe = useSessionStore.subscribe(readStore)
+			// What was missing without a holder is asked for now.
+			if (service === 'missing') service = 'unknown'
 			readStore()
 		},
 		release: () => {
 			holders--
 			if (holders > 0) return
-			unsubscribe()
-			// A run goes on over a remount; asks wait for the next holder.
-			if (service !== 'running') setService('unknown')
-			forgetTimer = setTimeout(onForgotten, Math.max(0, askedAt + FORGET_AFTER_MS - performance.now()))
+			// A run goes on over a remount, and its end is still noticed; asks wait for the next holder.
+			clearTimeout(askTimer)
+			forgetTimer = setTimeout(() => {
+				unsubscribe()
+				onForgotten()
+			}, Math.max(0, askedAt + FORGET_AFTER_MS - performance.now()))
 		},
 	}
 }

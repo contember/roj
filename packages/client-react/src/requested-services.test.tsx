@@ -219,6 +219,22 @@ describe('a service that becomes ready', () => {
 		expect(askedAt).toHaveLength(6)
 	})
 
+	it('does not get new asks by a short run that ended while no component wanted it', () => {
+		onAsk = failAtOnce
+		const host = render(<Preview />)
+		pass(110_000, 500)
+		onAsk = () => setTimeout(() => report('ready'), 10)
+		pass(11_000, 500)
+		expect(askedAt).toHaveLength(5)
+		host.unmount()
+		pass(1_000)
+		report('failed')
+		pass(63_000, 500)
+		render(<Preview />)
+		pass(1_000)
+		expect(askedAt).toHaveLength(5)
+	})
+
 	it('does not get new asks by a short run', () => {
 		onAsk = () => {
 			setTimeout(() => report('ready'), 10)
