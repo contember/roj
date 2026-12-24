@@ -13,11 +13,17 @@ import { DEFAULT_RECONNECT_OPTIONS } from '../core/types.js'
 import type { IWebSocket, IWebSocketFactory } from '../platform/types.js'
 import { WebSocketReadyState } from '../platform/types.js'
 
+type ConnectionUrl = string | (() => string)
+
 /**
  * Client connection configuration.
  */
 export interface ClientConnectionConfig<TReceive extends ProtocolDef, TSend extends ProtocolDef> extends ConnectionConfig<TReceive, TSend> {
-	url: string
+	/**
+	 * A function is called for every attempt, so a reconnect can carry a token issued since. When it throws,
+	 * `connect()` rejects at once on the first attempt; a later attempt counts as failed and is tried again.
+	 */
+	url: ConnectionUrl
 	wsFactory: IWebSocketFactory
 	reconnect?: Partial<ReconnectOptions>
 	/** How long one attempt may wait for the server to accept it. Without it, as long as the platform's WebSocket waits. */
@@ -28,7 +34,7 @@ export interface ClientConnectionConfig<TReceive extends ProtocolDef, TSend exte
  * WebSocket client with automatic reconnection and exponential backoff.
  */
 export class ClientConnection<TReceive extends ProtocolDef, TSend extends ProtocolDef> extends Connection<TReceive, TSend> {
-	private readonly url: string
+	private readonly url: ConnectionUrl
 	private readonly wsFactory: IWebSocketFactory
 
 	// Reconnection
@@ -62,11 +68,12 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 
 		this.intentionalDisconnect = false
 		this.reconnectStopped = false
+		const firstUrl = this.resolveUrl()
 
 		this.connectPromise = new Promise<void>((resolve, reject) => {
 			this.connectResolve = resolve
 			this.connectReject = reject
-			this.doConnect()
+			this.doConnect(firstUrl)
 		})
 
 		return this.connectPromise
@@ -166,11 +173,19 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		}, delay)
 	}
 
-	private doConnect(): void {
+	private resolveUrl(): string {
+		if (typeof this.url === 'string') return this.url
+		const url = this.url()
+		// The function is the application's code and may have disconnected.
+		if (this.intentionalDisconnect) throw new Error('Disconnected')
+		return url
+	}
+
+	private doConnect(firstUrl?: string): void {
 		this.setState('connecting')
 
 		try {
-			const ws = this.wsFactory.create(this.url)
+			const ws = this.wsFactory.create(firstUrl ?? this.resolveUrl())
 			this.setupWebSocket(ws)
 			ws.onopen = () => this.handleOpen()
 			this.startHandshakeTimer(ws)

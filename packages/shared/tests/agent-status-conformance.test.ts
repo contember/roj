@@ -60,6 +60,8 @@ const paused = (reason: 'manual' | 'handler') =>
 	withSessionId(sessionId, agentEvents.create('agent_paused', { agentId, reason }))
 const resumed = () =>
 	withSessionId(sessionId, agentEvents.create('agent_resumed', { agentId }))
+const rewound = () =>
+	withSessionId(sessionId, agentEvents.create('agent_conversation_spliced', { agentId, start: 0, deleteCount: 1 }))
 const sessionRestarted = () =>
 	withSessionId(sessionId, sessionEvents.create('session_restarted', { resetAgentIds: [agentId], clearedToolAgentIds: [] }))
 
@@ -157,6 +159,33 @@ describe('shared projections: agent status conformance with core reducer', () =>
 			resumed(),
 			inferenceStarted(),
 			inferenceCompleted(0),
+		])
+	})
+
+	it('inference failure while paused preserves the pause', () => {
+		expectConformance([
+			spawned(),
+			inferenceStarted(),
+			paused('manual'),
+			inferenceFailed(),
+			resumed(),
+			inferenceStarted(),
+			inferenceCompleted(0),
+		])
+	})
+
+	it('rewind of an agent paused during a call that then fails', () => {
+		expectConformance([
+			spawned(),
+			inferenceStarted(),
+			inferenceCompleted(2),
+			toolStarted(0),
+			paused('manual'),
+			rewound(),
+			inferenceStarted(),
+			paused('manual'),
+			rewound(),
+			inferenceFailed(),
 		])
 	})
 

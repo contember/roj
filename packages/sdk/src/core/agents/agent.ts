@@ -897,7 +897,10 @@ export class Agent {
 				providerError: llmResponse.error.providerError,
 			}
 			const unusableAnswer = isUnusableAnswerErrorType(llmResponse.error.type)
-			if (!isRetryableLLMError(llmResponse.error) && !unusableAnswer) {
+			// A pause that landed during the call already stops the retry loop, so the turn keeps its whole input for the resume.
+			const pausedDuringCall = this.state?.status === 'paused'
+			const closesTurn = unusableAnswer && !pausedDuringCall
+			if (!isRetryableLLMError(llmResponse.error) && !unusableAnswer && !pausedDuringCall) {
 				const leftOut = rejectsContent(inferenceFailure) && await this.markDequeuedRejected(pluginDequeued, llmResponse.error.type)
 				const otherSuspect = leftOut || agentState.pendingToolResults.some((result) => !isOmittedToolResult(result))
 				await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) =>
@@ -924,16 +927,16 @@ export class Agent {
 				}),
 			)
 			await this.store.emitBatch([
-				...(unusableAnswer && stateBeforeFailure !== null ? [this.closeUnansweredTurn(stateBeforeFailure, llmResponse.error.type)] : []),
+				...(closesTurn && stateBeforeFailure !== null ? [this.closeUnansweredTurn(stateBeforeFailure, llmResponse.error.type)] : []),
 				failed,
 				...(llmResponse.error.metrics === undefined ? [] : [this.auxiliaryUsage(llmResponse.error.metrics)]),
 			])
-			if (unusableAnswer) await this.releaseUnansweredInput(pluginDequeued, llmResponse.error.type)
+			if (closesTurn) await this.releaseUnansweredInput(pluginDequeued, llmResponse.error.type)
 			const errorState = this.state
 			const rejected = errorState?.consecutiveRejectedTurns ?? 0
 			// A rejected tool-result turn is rebuilt unchanged after every restart and fails again; pausing stops
 			// the restart from resetting it and tells the parent once, through the onPause hooks.
-			if (errorState && !isRetryableLLMError(llmResponse.error) && rejected >= Agent.MAX_CONSECUTIVE_REJECTED_TURNS) {
+			if (errorState && errorState.status !== 'paused' && !isRetryableLLMError(llmResponse.error) && rejected >= Agent.MAX_CONSECUTIVE_REJECTED_TURNS) {
 				await this.emitPause('limit', `The provider rejected this turn ${rejected} times in a row and the agent will not retry it on its own. Last error: ${llmResponse.error.message}`, inferenceFailure)
 				return
 			}
@@ -1808,6 +1811,8 @@ export class Agent {
 				switch (pluginResult.action) {
 					case 'pause':
 						await this.emitHandlerCompleted('onError', pluginResult)
+						// Already paused while the call ran: a second pause would replace its reason.
+						if (this.state?.status === 'paused') return
 						await this.emitPause('handler', pluginResult.reason, inferenceFailure)
 						return
 					default:

@@ -256,6 +256,7 @@ export const coreReducer = createTypedReducer(
 						: undefined,
 					interruptedInference: undefined,
 					completionHandled: undefined,
+					historyRewritten: undefined,
 				}))
 
 			case 'inference_completed': {
@@ -290,6 +291,7 @@ export const coreReducer = createTypedReducer(
 						inferenceCall: undefined,
 						// A turn a beforeInference skip committed has no inference_started to clear it.
 						completionHandled: undefined,
+						historyRewritten: undefined,
 						// Only the staged turn may consume it; one committed without a call (a skip) must not leave it for the next.
 						interruptedInference: undefined,
 					}
@@ -303,7 +305,8 @@ export const coreReducer = createTypedReducer(
 				// mailbox tokens — see runInference().
 				return updateAgent(state, event.agentId, (agent) => ({
 					...agent,
-					status: 'errored',
+					// A pause that landed during the call stays: a resume runs the turn again.
+					status: agent.status === 'paused' ? 'paused' : 'errored',
 					pendingMessages: [],
 					inferenceCall: undefined,
 					consecutiveInferenceFailures: (agent.consecutiveInferenceFailures ?? 0) + 1,
@@ -497,6 +500,7 @@ export const coreReducer = createTypedReducer(
 						// No longer paused, so no longer held for its user's next message.
 						pauseResumesOnInput: undefined,
 						completionHandled: undefined,
+						historyRewritten: true,
 					}
 				})
 
@@ -578,6 +582,8 @@ export const coreReducer = createTypedReducer(
 					// 'pending' would run inference with unresolved tool calls (unpaired tool_use).
 					status: agent.pendingToolCalls.length > 0 ? 'tool_exec' : 'pending',
 					pendingToolResults: withoutRejectedToolResults(agent),
+					// Leaving a pause starts a new episode, so a failure after it is reported even when it repeats the one before.
+					...(agent.status === 'paused' && { consecutiveInferenceFailures: 0, lastInferenceFailureAt: undefined }),
 					// A user's message is a new attempt; an operator's resume keeps the streak, so a turn still rejected pauses at once.
 					consecutiveRejectedTurns: event.onInput === true && agent.pauseReason === 'limit' ? undefined : agent.consecutiveRejectedTurns,
 					pauseReason: undefined,

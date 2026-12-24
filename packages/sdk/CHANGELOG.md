@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Behaviour change: `user-chat.sendMessage` and `user-chat.answerQuestion` return `session_closed` (409) for a closed session**, instead of storing input no agent reads. A retry with the `deliveryId` of a message accepted before the close still returns its message ID, and a repeat of an answer that landed is confirmed. After `sessions.reopen` both work again.
+- An agent paused while a model call runs stays paused when the call fails, and a resume runs the turn again. Before, it became `errored` and went on by itself.
+- A sub-agent that was only rewound no longer reports "Task completed." to its parent.
+- `ClientConnection` accepts a function as `url` and calls it for every attempt. The connection store calls the builder given to `configureConnectionUrl` before each reconnect, so a reconnect uses the current token. Before, the builder was called once per connection.
+- **Behaviour change: `useChat({ services })` and `usePreviewUrl` ask for a missing service at most five times**, over two minutes, and not without end when it keeps failing. A service that ran for a minute, or that the user comes back to later, gets new attempts. A service URL asked for before the service stopped is dropped.
+- The debug pages Dashboard, Logs and Services show why a session cannot be read, instead of staying empty or loading.
+
+## 0.5.0
+
 - **Breaking for sandboxed presets: services, post-inject commands (including those of a resource manifest) and git status polling run in bwrap**, like the shell tool. Presets without `sandboxed` run them unconfined.
   - They keep real host paths. The host's home, its data path, `/tmp`, `/run` and processes are out of reach. Writable are the session, the workspace, writable binds, and a home and `/tmp` of their own that end with the command.
   - They share the shell plugin's `extraBinds` and `writablePaths`, else the top-level `extraBinds`. **Bind** a toolchain, package cache, config file or socket under one of those directories, and the main repository of a git worktree.
@@ -30,6 +39,17 @@
 - A sub-agent whose last turn ended in one of the three new failures cannot be resumed, as nothing is left to run: `agents.resume`, `resume_agent` and `Session.resumeAgent` return an error that says to send it a message. The error the parent gets says the same.
 - The LLM call log keeps the token usage and cost of a refused or filtered answer.
 - A failed write to the LLM call log no longer fails the model call. Before, the agent stayed in `inferring` and the answer was lost. Now the turn goes on, its cost is recorded, and the host logs one error per session until it restarts. The log misses the calls it could not write, or shows them as running.
+- **Hosts of worker mode:** the agent sends its token in the `Authorization: Bearer` header of its WebSocket connection, no longer in the `token` query parameter, so the token stays out of URLs. A host has to read the header before it runs agents of this version, and the parameter as long as it runs older ones.
+- In worker mode a host can check that a WebSocket connection comes from its agent. The agent sends a one-time id with each connection, in the `X-Roj-Connection-Id` header. Before the host accepts the connection, it asks `POST /connections/confirm` with `{ connectionId }` on the agent's HTTP server, with the agent's token.
+  - `{ confirmed: true }` means the agent is opening that connection now. It comes at most once per id, so do not ask again when an answer was lost: refuse, and the agent connects again with a new id.
+  - Set a time limit for the question. The agent gives up a connection that is not accepted in 30 seconds (`WS_HANDSHAKE_TIMEOUT_MS`, until now without effect and 10 seconds) and opens another.
+  - An older agent answers 404 with `error.type` `not_found`. Check the body too: a proxy in front of the agent can answer 404 itself.
+- The agent logs a warning each time its connection to the host fails or is refused and it tries again.
+- A `wss:` `WORKER_URL` is connected over TLS. It used to be turned into plain `ws:`.
+- `ClientConnection` takes `handshakeTimeoutMs`, and `createBunWebSocketFactory(getHeaders)` in `@roj-ai/transport/bun` creates a WebSocket client factory that sends HTTP headers with each connection.
+
+## 0.4.26 and earlier
+
 - On Linux the host's own reads and writes in session and workspace directories stay in those directories, also when an agent command changes a path to a link meanwhile. This covers the history offload, the LLM call log, `session.log`, the event log, the file store, injected resources, uploads, session forks, snapshots, directory listings and skills. This holds while neither directory contains the other, so keep the data path and the workspaces apart. In files only the host writes, a link is refused even when it stays in the session.
   - `FileSystem` has a new optional method `confine(roots, options)`, used through `confineFs(fs, roots, options)`; `createBunFileSystem()` provides it. A wrapper that overrides other methods of such a file system must override or drop `confine` too (`{ ...fs, confine: undefined, writeFile }`), or the SDK skips the overrides.
   - A resource whose `targetDir` leads through a link out of the session and workspace directories is refused, and the `fs` a `postInject` hook gets is limited to those directories and `targetDir`. A hook that touches other paths uses `node:fs`.
@@ -48,11 +68,3 @@
 - `JsImageResizer` and `JsImageResizerOptions` are exported from the new subpath `@roj-ai/sdk/image-resizer`; the export from `@roj-ai/sdk/platform` stays, deprecated, and still carries the codecs. A bundle that imports only the root entry (e.g. `ModelId`, `sessionOverridesPatchSchema`) no longer carries the PNG and JPEG codecs (`pako`, `fast-png`, `jpeg-js`): about 70 KB minified, 25 KB gzip.
 - `createBunPlatform()` now provides the image resizer: the vips binaries, with the JS resizer where they are missing. It is bound to the platform's `fs` and `process`: a host that replaces them rebuilds `imageResizer` too. `createNodePlatform()` from `@roj-ai/sdk/testing` gets the same chain.
 - `bootstrap()` on a platform without `imageResizer` resizes with vips only; where vips cannot run, the model gets an "image unavailable" note in place of an oversized image. Such a host passes `new JsImageResizer(...)` from `@roj-ai/sdk/image-resizer` as `imageResizer`.
-- **Hosts of worker mode:** the agent sends its token in the `Authorization: Bearer` header of its WebSocket connection, no longer in the `token` query parameter, so the token stays out of URLs. A host has to read the header before it runs agents of this version, and the parameter as long as it runs older ones.
-- In worker mode a host can check that a WebSocket connection comes from its agent. The agent sends a one-time id with each connection, in the `X-Roj-Connection-Id` header. Before the host accepts the connection, it asks `POST /connections/confirm` with `{ connectionId }` on the agent's HTTP server, with the agent's token.
-  - `{ confirmed: true }` means the agent is opening that connection now. It comes at most once per id, so do not ask again when an answer was lost: refuse, and the agent connects again with a new id.
-  - Set a time limit for the question. The agent gives up a connection that is not accepted in 30 seconds (`WS_HANDSHAKE_TIMEOUT_MS`, until now without effect and 10 seconds) and opens another.
-  - An older agent answers 404 with `error.type` `not_found`. Check the body too: a proxy in front of the agent can answer 404 itself.
-- The agent logs a warning each time its connection to the host fails or is refused and it tries again.
-- A `wss:` `WORKER_URL` is connected over TLS. It used to be turned into plain `ws:`.
-- `ClientConnection` takes `handshakeTimeoutMs`, and `createBunWebSocketFactory(getHeaders)` in `@roj-ai/transport/bun` creates a WebSocket client factory that sends HTTP headers with each connection.

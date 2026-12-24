@@ -7,7 +7,7 @@
 
 import type { AgentId } from '@roj-ai/sdk'
 import type { InternalAgentStatus } from './agent-status.js'
-import { statusAfterInferenceCompleted, statusAfterInferenceRetried, statusAfterResume, statusAfterToolResult } from './agent-status.js'
+import { statusAfterInferenceCompleted, statusAfterInferenceFailed, statusAfterInferenceRetried, statusAfterResume, statusAfterToolResult } from './agent-status.js'
 import type { ProjectionEvent } from './events.js'
 import { toProtocolStatus } from './protocol-status.js'
 import type { AgentTreeNode } from './types.js'
@@ -99,7 +99,7 @@ export function applyEventToAgentTree(state: AgentTreeProjectionState, event: Pr
 			const agent = state.agents.get(event.agentId)
 			if (!agent) return state
 			const newAgents = new Map(state.agents)
-			newAgents.set(event.agentId, { ...agent, status: 'errored' })
+			newAgents.set(event.agentId, { ...agent, status: statusAfterInferenceFailed(agent.status) })
 			return { ...state, agents: newAgents }
 		}
 
@@ -147,6 +147,14 @@ export function applyEventToAgentTree(state: AgentTreeProjectionState, event: Pr
 			if (!agent) return state
 			const newAgents = new Map(state.agents)
 			newAgents.set(event.agentId, { ...agent, status: statusAfterResume(agent.pendingToolCallCount) })
+			return { ...state, agents: newAgents }
+		}
+
+		case 'agent_conversation_spliced': {
+			const agent = state.agents.get(event.agentId)
+			if (!agent) return state
+			const newAgents = new Map(state.agents)
+			newAgents.set(event.agentId, { ...agent, status: 'pending', pendingToolCallCount: 0, isExecuting: false })
 			return { ...state, agents: newAgents }
 		}
 

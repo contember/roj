@@ -265,6 +265,7 @@ export const useEventStore = create<EventStoreState>((set, get) => ({
 			// Start polling for new events
 			get().startPolling()
 		} catch (err) {
+			if (loadSessionCounter !== thisLoadId) return
 			set({
 				isLoading: false,
 				error: err instanceof Error ? err.message : 'Failed to load session events',

@@ -46,6 +46,7 @@ function parseLogEntry(line: string): LogEntry | null {
 export function LogsPage() {
 	const sessionId = useDebugSessionId();
 	const [entries, setEntries] = useState<LogEntry[]>([]);
+	const [error, setError] = useState<string | null>(null);
 	const [offset, setOffset] = useState(0);
 	const [minLevel, setMinLevel] = useState<LogLevel>("debug");
 	const [expandedRows, setExpandedRows] = useState<Set<number>>(new Set());
@@ -56,7 +57,10 @@ export function LogsPage() {
 		if (!sessionId) return;
 		try {
 			const result = await api.call("logs.tail", { sessionId, since: offset });
-			if (!result.ok) return;
+			if (!result.ok) {
+				setError(result.error.message);
+				return;
+			}
 			const data = result.value;
 			if (data.lines.length > 0) {
 				const newEntries = data.lines
@@ -65,8 +69,9 @@ export function LogsPage() {
 				setEntries((prev) => [...prev, ...newEntries]);
 			}
 			setOffset(data.offset);
-		} catch {
-			// ignore fetch errors
+			setError(null);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Failed to load logs");
 		}
 	}, [sessionId, offset]);
 
@@ -141,6 +146,9 @@ export function LogsPage() {
 				</span>
 			</div>
 
+			{/* Error */}
+			{error && <div className="text-red-500 text-sm shrink-0">{error}</div>}
+
 			{/* Log entries */}
 			<div
 				ref={containerRef}
@@ -148,9 +156,11 @@ export function LogsPage() {
 				className="flex-1 overflow-auto bg-white rounded-md border border-slate-200 font-mono text-xs"
 			>
 				{entries.length === 0 ? (
-					<div className="p-4 text-slate-500 text-sm font-sans">
-						No log entries yet
-					</div>
+					!error && (
+						<div className="p-4 text-slate-500 text-sm font-sans">
+							No log entries yet
+						</div>
+					)
 				) : (
 					<table className="w-full">
 						<tbody>

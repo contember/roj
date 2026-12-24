@@ -298,6 +298,24 @@ function hasUploadInFlight(sessionId: SessionId | null): boolean {
 	return [...inFlightUploads.values()].some((upload) => upload.sessionId === sessionId)
 }
 
+/** How many times the server reported each service as down. */
+const serviceStops = new Map<string, number>()
+
+/** Tells whether a service URL asked for now is still true when its answer comes. */
+function watchServicesSinceAsk(sessionId: string): (serviceType: string) => boolean {
+	const thisGeneration = loadGeneration
+	const stopsAtAsk = new Map(serviceStops)
+	return (serviceType) =>
+		thisGeneration === loadGeneration
+		&& useSessionStore.getState().sessionId === sessionId
+		// Also when it runs again since: it may have another URL now.
+		&& serviceStops.get(serviceType) === stopsAtAsk.get(serviceType)
+}
+
+function isSameService(a: ServiceInfo | undefined, b: ServiceInfo): boolean {
+	return a !== undefined && a.status === b.status && a.code === b.code && a.port === b.port
+}
+
 export const useSessionStore = create<SessionState>((set, get) => ({
 	sessionId: null,
 	projectId: null,
@@ -736,30 +754,30 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		// Goes through `instanceApi` so the bearer token configured by `useChat`
 		// is attached — raw fetch would land at the instance route without a
 		// credential and 401.
+		const isStillTrue = watchServicesSinceAsk(sessionId)
 		instanceApi.call('getServiceUrl', { sessionId, serviceType })
 			.then(result => {
-				if (!result.ok || !result.value.url) return
-				const newServices = new Map(get().services)
-				newServices.set(serviceType, { serviceType, status: 'ready', code: result.value.url })
-				set({ services: newServices })
+				if (!result.ok || !result.value.url || !isStillTrue(serviceType)) return
+				const service = { serviceType, status: 'ready', code: result.value.url, port: get().services.get(serviceType)?.port }
+				if (isSameService(get().services.get(serviceType), service)) return
+				set({ services: new Map(get().services).set(serviceType, service) })
 			})
 			.catch(() => {/* ignore — service will appear via WS when ready */})
 	},
 
 	fetchAllServiceUrls: (sessionId) => {
 		// Bulk fetch all service URLs — does not depend on WS notification.
+		const isStillTrue = watchServicesSinceAsk(sessionId)
 		instanceApi.call('getServiceUrls', { sessionId })
 			.then(result => {
 				if (!result.ok) return
-				const newServices = new Map(get().services)
-				for (const svc of result.value.services) {
-					newServices.set(svc.serviceType, {
-						serviceType: svc.serviceType,
-						status: 'ready',
-						code: svc.code,
-						port: svc.port,
-					})
-				}
+				const { services } = get()
+				const changed = result.value.services
+					.map(({ serviceType, code, port }) => ({ serviceType, status: 'ready', code, port }))
+					.filter((service) => isStillTrue(service.serviceType) && !isSameService(services.get(service.serviceType), service))
+				if (changed.length === 0) return
+				const newServices = new Map(services)
+				for (const service of changed) newServices.set(service.serviceType, service)
 				set({ services: newServices })
 			})
 			.catch(() => {/* ignore */})
@@ -942,19 +960,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				const serviceType = typeof p.serviceType === 'string' ? p.serviceType : null
 				if (!serviceType) return
 
-				const newServices = new Map(get().services)
+				const { services } = get()
 				const status = typeof p.status === 'string' ? p.status : 'unknown'
+				if (status !== 'ready' && status !== 'starting') serviceStops.set(serviceType, (serviceStops.get(serviceType) ?? 0) + 1)
 				if (status === 'ready') {
-					newServices.set(serviceType, {
+					const service = {
 						serviceType,
 						status,
 						port: typeof p.port === 'number' ? p.port : undefined,
 						code: typeof p.code === 'string' ? p.code : undefined,
-					})
-				} else {
+					}
+					if (!isSameService(services.get(serviceType), service)) set({ services: new Map(services).set(serviceType, service) })
+				} else if (services.has(serviceType)) {
+					const newServices = new Map(services)
 					newServices.delete(serviceType)
+					set({ services: newServices })
 				}
-				set({ services: newServices })
 				break
 			}
 
