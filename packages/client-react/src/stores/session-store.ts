@@ -198,15 +198,20 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 	})
 }
 
-/** A read of the chat's history, with what the server accepted from the user since it began: the answer may lack it. */
+/** A read of the chat's history, with what came to the chat since it began: the answer may lack it. */
 interface HistoryRead {
 	sessionId: SessionId
 	/** The order in which reads asked the server for the messages. */
 	order: number
-	/** By the ID the server gave the message. */
-	sentMessages: Map<string, ChatMessage>
+	/** Keys of the messages the server accepted from the user, and of those the agent sent. The chat shows them already. */
+	arrived: Set<string>
 	/** By question ID. */
 	answers: Map<string, unknown>
+}
+
+/** With the type, as an older server could give two messages that came at once the same ID. */
+function chatMessageKey(message: ChatMessage): string {
+	return `${message.type}:${message.type === 'ask_user' ? message.questionId : message.messageId}`
 }
 
 /** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
@@ -216,29 +221,32 @@ let lastReadOrder = 0
 let shownReadOrder = 0
 
 function startHistoryRead(sessionId: SessionId): HistoryRead {
-	const read: HistoryRead = { sessionId, order: ++lastReadOrder, sentMessages: new Map(), answers: new Map() }
+	const read: HistoryRead = { sessionId, order: ++lastReadOrder, arrived: new Set(), answers: new Map() }
 	historyReads.add(read)
 	return read
 }
 
-function noteAccepted(sessionId: SessionId, note: (read: HistoryRead) => void): void {
+function noteInReads(sessionId: SessionId, note: (read: HistoryRead) => void): void {
 	for (const read of historyReads) if (read.sessionId === sessionId) note(read)
 }
 
 /**
- * Shows what a read found: the server's history, what the user sent meanwhile, and the drafts of questions still open.
+ * Shows what a read found: the server's history, what came meanwhile, and the drafts of questions still open.
  * Does nothing when a read that asked later is shown already.
  */
 function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	if (read.order < shownReadOrder) return
 	shownReadOrder = read.order
 	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
-	const listedIds = new Set<string>(listed.flatMap((m) => (m.type === 'user_message' ? [m.messageId] : [])))
+	const listedKeys = new Set(listed.map(chatMessageKey))
 	const messages = [
 		...listed.map((m) => (m.type === 'ask_user' && !m.answered && read.answers.has(m.questionId) ? { ...m, answered: true, answer: read.answers.get(m.questionId) } : m)),
-		...[...read.sentMessages].flatMap(([messageId, message]) => (listedIds.has(messageId) ? [] : [message])),
-		// A send still in flight is not on the server yet.
-		...shown.filter((m) => m.type === 'user_message' && pendingMessages.has(m.messageId)),
+		...shown.filter((m) => {
+			// A send still in flight is not on the server yet.
+			if (m.type === 'user_message' && pendingMessages.has(m.messageId)) return true
+			const key = chatMessageKey(m)
+			return read.arrived.has(key) && !listedKeys.has(key)
+		}),
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
@@ -248,6 +256,16 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
 		questionSubmitStatus: new Map([...questionSubmitStatus].filter(([questionId]) => open.has(questionId))),
 	})
+}
+
+/** Shows a message or question a notification brought, unless a read has listed it already, and keeps it through running reads. */
+function showArrived(message: ChatMessage): void {
+	const { sessionId, messages: shown } = useSessionStore.getState()
+	const key = chatMessageKey(message)
+	if (sessionId) noteInReads(sessionId, (read) => read.arrived.add(key))
+	if (shown.some((m) => chatMessageKey(m) === key)) return
+	const messages = [...shown, message]
+	useSessionStore.setState({ messages, ...(message.type === 'ask_user' ? { pendingQuestions: unansweredQuestions(messages) } : {}) })
 }
 
 const HISTORY_READ_ATTEMPTS = 3
@@ -613,12 +631,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
 			markGone(sentAttachmentIds)
-			noteAccepted(sessionId, (read) => read.sentMessages.set(accepted.messageId, { ...message, messageId: accepted.messageId }))
+			const acceptedMessage = { ...message, messageId: accepted.messageId }
+			noteInReads(sessionId, (read) => read.arrived.add(chatMessageKey(acceptedMessage)))
 			if (get().sessionId !== sessionId) return
 			// A reload may have listed it before this answer came, and a visit to another session drops the optimistic one.
 			const shown = get().messages
 			const isShownAs = (id: string) => shown.some((m) => m.type === 'user_message' && m.messageId === id)
-			const acceptedMessage = { ...message, messageId: accepted.messageId }
 			const messages = isShownAs(accepted.messageId)
 				? shown.filter((m) => m.type !== 'user_message' || m.messageId !== messageId)
 				: isShownAs(messageId)
@@ -763,7 +781,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		// Send via REST API
 		try {
 			unwrap(await api.call('user-chat.answerQuestion', { sessionId, agentId: AgentId(entryAgentId), questionId: ChatMessageId(questionId), answer }))
-			noteAccepted(sessionId, (read) => read.answers.set(questionId, answer))
+			noteInReads(sessionId, (read) => read.answers.set(questionId, answer))
 			if (get().sessionId !== sessionId) return
 
 			// Remove from pending questions and mark as answered
@@ -852,7 +870,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		const submittedIds = new Set(toSubmit.map(({ question }) => question.questionId))
 		const submittedAnswers = new Map(toSubmit.map(({ question, answer }) => [question.questionId, answer]))
-		noteAccepted(sessionId, (read) => {
+		noteInReads(sessionId, (read) => {
 			for (const [questionId, answer] of submittedAnswers) read.answers.set(questionId, answer)
 		})
 		if (get().sessionId !== sessionId) return
@@ -972,18 +990,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				// doesn't imply the whole turn is done; sub-agents may still be
 				// running, and entry agent will itself emit `agentStatus(idle)` via
 				// the agent-status plugin when its run actually completes.
-				set({
-					messages: [
-						...get().messages,
-						{
-							type: 'agent_message',
-							messageId: ChatMessageId(crypto.randomUUID()),
-							content: p.content,
-							format: typeof p.format === 'string' ? (p.format as 'text' | 'markdown') : 'text',
-							timestamp: p.timestamp,
-						},
-					],
-				})
+				const serverId = typeof p.messageId === 'string' ? p.messageId : null
+				const message = {
+					type: 'agent_message' as const,
+					messageId: ChatMessageId(serverId ?? crypto.randomUUID()),
+					content: p.content,
+					format: typeof p.format === 'string' ? (p.format as 'text' | 'markdown') : 'text',
+					timestamp: p.timestamp,
+				}
+				if (serverId !== null) {
+					showArrived(message)
+				} else {
+					// An older server sends no ID. A running read replaces the message, as its list may have it too.
+					set({ messages: [...get().messages, message] })
+				}
 				break
 			}
 
@@ -995,27 +1015,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				// waiting on a user answer, and the agent-status plugin will emit
 				// its `idle` once the run truly pauses. Sub-agents that happen to
 				// be running stay visible until they emit `idle` themselves.
-				set({
-					messages: [
-						...get().messages,
-						{
-							type: 'ask_user',
-							questionId: ChatMessageId(p.questionId),
-							question: p.question,
-							inputType: p.inputType as AskUserInputType,
-							answered: false,
-							timestamp: p.timestamp,
-						},
-					],
-					pendingQuestions: [
-						...get().pendingQuestions,
-						{
-							questionId: p.questionId,
-							question: p.question,
-							inputType: p.inputType as AskUserInputType,
-							timestamp: p.timestamp,
-						},
-					],
+				showArrived({
+					type: 'ask_user',
+					questionId: ChatMessageId(p.questionId),
+					question: p.question,
+					inputType: p.inputType as AskUserInputType,
+					answered: false,
+					timestamp: p.timestamp,
 				})
 				break
 			}

@@ -133,6 +133,145 @@ describe('what the user sends while the session reloads', () => {
 	})
 })
 
+describe('what the agent sends while the chat is read', () => {
+	const reply = (messageId: string, content: string): ChatMessage => ({ type: 'agent_message', messageId: ChatMessageId(messageId), content, format: 'text', timestamp: 1 })
+	const notifyReply = (messageId: string | undefined, content: string) =>
+		store().handleServerMessage('agentMessage', { sessionId, messageId, content, format: 'text', timestamp: 1 })
+	const notifyQuestion = (questionId: string) =>
+		store().handleServerMessage('askUser', { sessionId, questionId, question: `Question ${questionId}?`, inputType: { type: 'text' }, timestamp: 1 })
+	const openQuestions = () => store().pendingQuestions.map((q) => q.questionId)
+
+	beforeEach(async () => {
+		history = [said('m1', 'Hello')]
+		await store().loadSession(sessionId, 'project-1')
+		signals.clear()
+	})
+
+	it('keeps a message and a question the list lacks, and the question can be answered', async () => {
+		await reloadWhile(async () => {
+			notifyReply('m2', 'Hi')
+			notifyQuestion('m3')
+		})
+		expect(store().messages).toEqual([said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')])
+		expect(openQuestions()).toEqual(['m3'])
+
+		await store().answerQuestion('m3', 'Blue')
+		expect(store().messages.at(-1)).toMatchObject(ask('m3', 'Blue'))
+		expect(openQuestions()).toEqual([])
+	})
+
+	it('shows them once when the list has them', async () => {
+		const release = hold('sessions.get')
+		const load = store().loadSession(sessionId, 'project-1')
+		await flush()
+		notifyReply('m2', 'Hi')
+		notifyQuestion('m3')
+		history = [said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')]
+		release()
+		await load
+		expect(store().messages).toEqual(history)
+		expect(openQuestions()).toEqual(['m3'])
+	})
+
+	it('shows them once when their notifications come after the read that listed them', async () => {
+		history = [said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3'), ask('m4', 'Large')]
+		await store().loadSession(sessionId, 'project-1')
+		notifyReply('m2', 'Hi')
+		notifyQuestion('m3')
+		notifyQuestion('m4')
+		expect(store().messages).toEqual(history)
+		expect(openQuestions()).toEqual(['m3'])
+	})
+
+	it('keeps them in the first load of the session', async () => {
+		store().clearSession()
+		await reloadWhile(async () => {
+			notifyReply('m2', 'Hi')
+			notifyQuestion('m3')
+		})
+		expect(store().messages).toEqual([said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')])
+		expect(openQuestions()).toEqual(['m3'])
+	})
+
+	it('keeps them while a reconnected session reads its messages again', async () => {
+		const unsubscribe = subscribeToReconnectResync()
+		const release = hold('user-chat.getMessages')
+		useConnectionStore.setState({ status: 'reconnecting' })
+		useConnectionStore.setState({ status: 'connected' })
+		await flush()
+		notifyReply('m2', 'Hi')
+		notifyQuestion('m3')
+		release()
+		await flush()
+		await flush()
+		unsubscribe()
+		expect(store().messages).toEqual([said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')])
+		expect(openQuestions()).toEqual(['m3'])
+	})
+
+	it('keeps them through two reads that overlap', async () => {
+		const readAgain = async () => {
+			const release = hold('user-chat.getMessages')
+			store().handleServerMessage('initProgress', { sessionId, step: 'ready' })
+			await flush()
+			return release
+		}
+		const releases = [await readAgain(), await readAgain()]
+		notifyReply('m2', 'Hi')
+		notifyQuestion('m3')
+		for (const release of releases) {
+			release()
+			await flush()
+			await flush()
+			expect(store().messages).toEqual([said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')])
+			expect(openQuestions()).toEqual(['m3'])
+		}
+	})
+
+	it('keeps an answer to a question that came during the load', async () => {
+		await reloadWhile(async () => {
+			notifyQuestion('m3')
+			await store().answerQuestion('m3', 'Blue')
+		})
+		expect(store().messages).toMatchObject([said('m1', 'Hello'), ask('m3', 'Blue')])
+		expect(openQuestions()).toEqual([])
+	})
+
+	it('keeps the order in which the chat showed them, whenever the send is accepted', async () => {
+		const releaseSend = hold('user-chat.sendMessage')
+		let sending = Promise.resolve()
+		await reloadWhile(async () => {
+			notifyReply('m2', 'Hi')
+			sending = store().sendMessage('Make it blue')
+			await flush()
+			notifyReply('m10', 'Done')
+		})
+		const contents = () => store().messages.map((m) => (m.type === 'ask_user' ? m.question : m.content))
+		expect(contents()).toEqual(['Hello', 'Hi', 'Make it blue', 'Done'])
+
+		history = [said('m1', 'Hello'), reply('m2', 'Hi'), said('m9', 'Make it blue'), reply('m10', 'Done')]
+		await reloadWhile(async () => {
+			notifyReply('m11', 'Anything else?')
+			releaseSend()
+			await sending
+		})
+		expect(contents()).toEqual(['Hello', 'Hi', 'Make it blue', 'Done', 'Anything else?'])
+	})
+
+	it('shows a message without an ID, as an older server sends it, until the list replaces it', async () => {
+		await reloadWhile(async () => {
+			notifyReply(undefined, 'Hi')
+			notifyReply(undefined, 'Hi')
+			expect(store().messages).toHaveLength(3)
+			history = [said('m1', 'Hello'), reply('m2', 'Hi'), reply('m3', 'Hi')]
+		})
+		expect(store().messages).toEqual([said('m1', 'Hello')])
+
+		await store().loadSession(sessionId, 'project-1')
+		expect(store().messages).toEqual(history)
+	})
+})
+
 describe('answers and drafts while the session reloads', () => {
 	beforeEach(async () => {
 		history = [ask('m2'), ask('m3')]
