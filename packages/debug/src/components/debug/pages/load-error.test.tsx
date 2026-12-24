@@ -98,6 +98,21 @@ describe('a session that cannot be read', () => {
 		expect(page.textContent).toBe(REASON)
 	})
 
+	test('the error of a session that was left does not show in the next one', async () => {
+		const page = await show('services')
+		const slowRefusal = Promise.withResolvers<Response>()
+		const { loadSession } = useEventStore.getState()
+		fetchSpy.mockImplementationOnce(Object.assign(() => slowRefusal.promise, { preconnect: fetch.preconnect }))
+		answer = () => Response.json({ ok: true, value: { events: [], lastIndex: -1 } })
+		await settle(() => {
+			void loadSession(SessionId('session-1'))
+			void loadSession(SessionId('session-2'))
+		})
+		await settle(() => slowRefusal.resolve(refusal()))
+
+		expect(page.textContent).toBe('No services configured')
+	})
+
 	test('the logs say why instead of being empty, until they can be read', async () => {
 		answer = refusal
 		const page = await show('logs')
