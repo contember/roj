@@ -15,8 +15,6 @@ import { WebSocketReadyState } from '../platform/types.js'
 
 type ConnectionUrl = string | (() => string)
 
-const resolveUrl = (url: ConnectionUrl): string => typeof url === 'string' ? url : url()
-
 /**
  * Client connection configuration.
  */
@@ -68,9 +66,9 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		if (this.isConnected()) return
 		if (this.connectPromise) return this.connectPromise
 
-		const firstUrl = resolveUrl(this.url)
 		this.intentionalDisconnect = false
 		this.reconnectStopped = false
+		const firstUrl = this.resolveUrl()
 
 		this.connectPromise = new Promise<void>((resolve, reject) => {
 			this.connectResolve = resolve
@@ -171,18 +169,23 @@ export class ClientConnection<TReceive extends ProtocolDef, TSend extends Protoc
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = null
 			this.setState('connecting')
-			this.doConnect(this.url)
+			this.doConnect()
 		}, delay)
 	}
 
-	private doConnect(url: ConnectionUrl): void {
+	private resolveUrl(): string {
+		if (typeof this.url === 'string') return this.url
+		const url = this.url()
+		// The function is the application's code and may have disconnected.
+		if (this.intentionalDisconnect) throw new Error('Disconnected')
+		return url
+	}
+
+	private doConnect(firstUrl?: string): void {
 		this.setState('connecting')
 
 		try {
-			const attemptUrl = resolveUrl(url)
-			// The function is the application's code and may have disconnected.
-			if (this.intentionalDisconnect) return
-			const ws = this.wsFactory.create(attemptUrl)
+			const ws = this.wsFactory.create(firstUrl ?? this.resolveUrl())
 			this.setupWebSocket(ws)
 			ws.onopen = () => this.handleOpen()
 			this.startHandshakeTimer(ws)

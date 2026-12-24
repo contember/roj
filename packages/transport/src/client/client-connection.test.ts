@@ -301,7 +301,25 @@ describe('ClientConnection URL of each attempt', () => {
 		expect(client.getState()).toBe('disconnected')
 	})
 
-	it('opens no socket when building the URL disconnects', async () => {
+	it('opens no socket when building the first URL disconnects', async () => {
+		const { urls, factory } = recordingFactory(() => true)
+		const client: ClientConnection<ProtocolDef, ProtocolDef> = new ClientConnection<ProtocolDef, ProtocolDef>({
+			url: () => {
+				void client.disconnect()
+				return 'ws://mock'
+			},
+			wsFactory: factory,
+			reconnect,
+		})
+
+		await expect(client.connect()).rejects.toThrow('Disconnected')
+		await tick(20)
+
+		expect(urls).toEqual([])
+		expect(client.getState()).toBe('disconnected')
+	})
+
+	it('opens no socket when building a later URL disconnects', async () => {
 		const { urls, factory } = recordingFactory(() => false)
 		const client: ClientConnection<ProtocolDef, ProtocolDef> = new ClientConnection<ProtocolDef, ProtocolDef>({
 			url: () => {

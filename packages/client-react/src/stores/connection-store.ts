@@ -235,7 +235,7 @@ export const useConnectionStore = create<ConnectionState>()(
 
 /**
  * Configure the WebSocket connection URL.
- * Call this before connecting to set a custom server URL.
+ * Call this before connecting to set a custom server URL; an open connection keeps the one it started with.
  *
  * @param baseUrlOrBuilder - Either a base URL string (e.g., 'https://roj.example.com')
  *   or a function (projectId, sessionId) => fullWsUrl for custom URL building.
