@@ -4,7 +4,7 @@ import { configureApiBaseUrl, configureAuthToken } from '@roj-ai/client'
 import { buildApiBaseUrl, buildWsUrl } from '@roj-ai/client/platform'
 import { keepServiceStarted } from './stores/requested-services.js'
 import { useConnectionStore, configureConnectionUrl } from './stores/connection-store.js'
-import { useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
+import { needsReload, useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
 
 /**
  * Auth token for a roj instance. Pass a plain string for a static (non-refreshing)
@@ -210,6 +210,10 @@ export function useChat(options: UseChatOptions): ChatState {
 	const onMessageRef = useRef(onMessage)
 	onMessageRef.current = onMessage
 
+	const reconnectAttemptsRef = useRef(0)
+	// Counted apart: a connection that comes and goes must not renew the attempts of a load that hangs.
+	const timedOutAttemptsRef = useRef(0)
+
 	// Configure URLs + connect.
 	// The WS URL builder closes over `tokenSnapshotRef`, so token rotations are
 	// picked up on the next reconnect without re-running this effect (which would
@@ -226,6 +230,9 @@ export function useChat(options: UseChatOptions): ChatState {
 		// third-party-cookie blocking.
 		configureAuthToken(tokenSnapshotRef.current.token)
 
+		// The hook may never render the `idle` between two sessions, so the attempts are renewed here.
+		reconnectAttemptsRef.current = 0
+		timedOutAttemptsRef.current = 0
 		loadSession(sessionId as unknown as SessionId, instanceId).catch((err) => {
 			console.error('[useChat] Session load failed:', err)
 		})
@@ -246,28 +253,34 @@ export function useChat(options: UseChatOptions): ChatState {
 
 	// Auto-recover on connection drop
 	const sessionStatus = useSessionStore((s) => s.status)
-	const reconnectAttemptsRef = useRef(0)
+	const loadTimedOut = useSessionStore((s) => s.loadTimedOut)
 	useEffect(() => {
 		if (connectionStatus === 'connected') {
 			reconnectAttemptsRef.current = 0
 		}
 	}, [connectionStatus])
+	useEffect(() => {
+		// `idle` is a session just opened or closed.
+		if (sessionStatus === 'active' || sessionStatus === 'idle') {
+			timedOutAttemptsRef.current = 0
+		}
+	}, [sessionStatus])
 
 	useEffect(() => {
 		if (!autoConnect) return
-		if (connectionStatus !== 'disconnected' && connectionStatus !== 'error') return
-		if (sessionStatus === 'idle') return
-		if (reconnectAttemptsRef.current >= 3) return
+		if (!needsReload({ status: sessionStatus, loadTimedOut }, connectionStatus)) return
+		const attemptsRef = loadTimedOut ? timedOutAttemptsRef : reconnectAttemptsRef
+		if (attemptsRef.current >= 3) return
 
 		const timer = setTimeout(() => {
-			reconnectAttemptsRef.current++
+			attemptsRef.current++
 			loadSession(sessionIdRef.current as unknown as SessionId, instanceIdRef.current).catch((err) => {
 				console.error('[useChat] Session reconnect failed:', err)
 			})
 		}, 2000)
 
 		return () => clearTimeout(timer)
-	}, [autoConnect, connectionStatus, sessionStatus, loadSession])
+	}, [autoConnect, connectionStatus, sessionStatus, loadTimedOut, loadSession])
 
 	// Keep requested services started. By content: hosts pass a new array on every render.
 	const [requestedServices, setRequestedServices] = useState(options.services)

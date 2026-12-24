@@ -35,6 +35,11 @@ export class RpcError extends Error {
 	}
 }
 
+export interface RpcCallOptions {
+	/** Aborting it rejects the call with the signal's reason. The server may still have run the method. */
+	signal?: AbortSignal
+}
+
 /**
  * RPC response envelope (new format).
  */
@@ -141,8 +146,9 @@ export class RpcClient {
 	async call<M extends RpcMethodName>(
 		method: M,
 		input: RpcInput<M>,
+		options?: RpcCallOptions,
 	): Promise<Result<RpcOutput<M>, RpcErrorInfo>> {
-		return this.callUntyped(method, input) as Promise<Result<RpcOutput<M>, RpcErrorInfo>>
+		return this.callUntyped(method, input, options) as Promise<Result<RpcOutput<M>, RpcErrorInfo>>
 	}
 
 	/**
@@ -158,15 +164,18 @@ export class RpcClient {
 	async callUntyped(
 		method: string,
 		input: unknown,
+		{ signal }: RpcCallOptions = {},
 	): Promise<Result<unknown, RpcErrorInfo>> {
 		const response = await fetch(this.getRpcUrl(), {
 			method: 'POST',
 			headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
 			body: JSON.stringify({ method, input }),
 			credentials: 'include',
+			signal,
 		})
 
 		const data = (await response.json().catch(() => ({}))) as RpcResponse
+		signal?.throwIfAborted()
 
 		// Transport error (non-200 for invalid JSON, missing method, auth failure, …).
 		// The instance-auth 401 body uses `{ error: { code, message } }` rather than
