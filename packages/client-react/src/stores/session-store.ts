@@ -990,14 +990,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				// doesn't imply the whole turn is done; sub-agents may still be
 				// running, and entry agent will itself emit `agentStatus(idle)` via
 				// the agent-status plugin when its run actually completes.
+				const serverId = typeof p.messageId === 'string' ? p.messageId : null
 				const message = {
 					type: 'agent_message' as const,
-					messageId: ChatMessageId(typeof p.messageId === 'string' ? p.messageId : crypto.randomUUID()),
+					messageId: ChatMessageId(serverId ?? crypto.randomUUID()),
 					content: p.content,
 					format: typeof p.format === 'string' ? (p.format as 'text' | 'markdown') : 'text',
 					timestamp: p.timestamp,
 				}
-				if (typeof p.messageId === 'string') {
+				if (serverId !== null) {
 					showArrived(message)
 				} else {
 					// An older server sends no ID. A running read replaces the message, as its list may have it too.

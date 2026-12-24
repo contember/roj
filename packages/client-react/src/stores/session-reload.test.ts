@@ -209,6 +209,25 @@ describe('what the agent sends while the chat is read', () => {
 		expect(openQuestions()).toEqual(['m3'])
 	})
 
+	it('keeps them through two reads that overlap', async () => {
+		const readAgain = async () => {
+			const release = hold('user-chat.getMessages')
+			store().handleServerMessage('initProgress', { sessionId, step: 'ready' })
+			await flush()
+			return release
+		}
+		const releases = [await readAgain(), await readAgain()]
+		notifyReply('m2', 'Hi')
+		notifyQuestion('m3')
+		for (const release of releases) {
+			release()
+			await flush()
+			await flush()
+			expect(store().messages).toEqual([said('m1', 'Hello'), reply('m2', 'Hi'), ask('m3')])
+			expect(openQuestions()).toEqual(['m3'])
+		}
+	})
+
 	it('keeps an answer to a question that came during the load', async () => {
 		await reloadWhile(async () => {
 			notifyQuestion('m3')
