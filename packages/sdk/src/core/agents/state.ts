@@ -277,6 +277,8 @@ export interface AgentState {
 	onStartCalled?: boolean
 	/** onComplete ran and the agent has not started a turn, resumed or been rewritten since — so a reload does not run it again */
 	completionHandled?: boolean
+	/** Its history was spliced (`agents.rewind`) and no turn has started since, so what it did before is not its result. */
+	historyRewritten?: boolean
 	/** Inference turns committed so far — persisted, so compaction can't erase it. */
 	turnNumber?: number
 	/** Reason for pause (set when status is 'paused') */

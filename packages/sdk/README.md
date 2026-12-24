@@ -156,6 +156,10 @@ fingerprint too.
   different requests. Preserve that distinction on retries.
 - The fingerprint is computed before truncation; receipts persist with the
   accepted message event, not only in process memory.
+- A closed session refuses a new message with `session_closed`, whatever its
+  `keepHold` or `schedule`; a matching retry of one accepted before the close
+  still returns its `messageId`. `user-chat.answerQuestion` does the same for
+  answers. After `sessions.reopen` both work again.
 - Receipts are retained for the session lifetime, including in the replayed
   projection. Memory usage grows with the number of distinct delivery IDs.
 

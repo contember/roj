@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import z from 'zod/v4'
 import { AgentId } from '~/core/agents/schema.js'
+import { agentEvents } from '~/core/agents/state.js'
 import { MemoryEventStore } from '~/core/events/memory.js'
+import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent } from '~/core/events/types.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { InferenceRequest, InferenceResponse, LLMError } from '~/core/llm/provider.js'
@@ -23,6 +25,7 @@ const call = (name: string, input: unknown): InferenceResponse =>
 
 const EMPTY = say(null)
 const REFUSED: LLMError = { type: 'refusal', message: 'The model refused to answer' }
+const REJECTED: LLMError = { type: 'invalid_request', message: 'The provider rejected the request' }
 
 /** Loses every write after the batch that stores a failed inference, as a process that dies there does. */
 class CrashingEventStore extends MemoryEventStore {
@@ -102,6 +105,42 @@ describe('a sub-agent whose turn the model does not answer', () => {
 			await harness.shutdown()
 		})
 	}
+
+	for (const [name, failure] of [['refused', REFUSED], ['rejected', REJECTED]] as const) {
+		it(`${name}: the parent does not hear that the task is done when the agent is only rewound, and hears it once the agent did its work`, async () => {
+			const { start } = setUp([failure, say('Summary done')])
+			const harness = start()
+			const session = await harness.createSession('test')
+			await session.sendMessage('Start')
+			await waitUntil(async () => (await reportsOf(session)).length === 1, 'the failure was reported')
+
+			expect((await session.callPluginMethod('agents.rewind', { agentId: WORKER, messageIndex: 0 })).ok).toBe(true)
+			await Bun.sleep(100)
+			expect(await reportsOf(session)).toHaveLength(1)
+
+			await session.callPluginMethod('mailbox.send', { toAgentId: WORKER, content: 'Summarize it in one line', debug: true })
+			await waitUntil(async () => (await reportsOf(session)).length > 1, 'the worker reported its work')
+			expect((await reportsOf(session)).slice(1)).toEqual(['Task completed.'])
+			await harness.shutdown()
+		})
+	}
+
+	it('stays silent about a rewound sub-agent after a restart too', async () => {
+		const eventStore = new MemoryEventStore()
+		const { start } = setUp([REFUSED], [], eventStore)
+		const first = start()
+		const session = await first.createSession('test')
+		await session.sendMessage('Start')
+		await waitUntil(async () => (await reportsOf(session)).length === 1, 'the failure was reported')
+		await first.shutdown()
+		await eventStore.append(session.sessionId, withSessionId(session.sessionId, agentEvents.create('agent_conversation_spliced', { agentId: WORKER, start: 0, deleteCount: 1 })))
+
+		const second = start()
+		await second.sessionManager.loadAllSessions()
+		await Bun.sleep(100)
+		expect(await reportsOf(session)).toHaveLength(1)
+		await second.shutdown()
+	})
 
 	it('cannot be resumed from outside either, and the parent does not hear that the task is done', async () => {
 		const { workerRequests, start } = setUp([REFUSED])

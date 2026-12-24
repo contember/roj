@@ -8,7 +8,7 @@
 import type { AgentCounters, AgentId, AgentPauseReason, LLMCallId, MessageId, ToolCallId } from '@roj-ai/sdk'
 import { contentToString } from '../lib/domain-utils.js'
 import type { InternalAgentStatus } from './agent-status.js'
-import { statusAfterInferenceCompleted, statusAfterInferenceRetried, statusAfterResume, statusAfterToolResult } from './agent-status.js'
+import { statusAfterInferenceCompleted, statusAfterInferenceFailed, statusAfterInferenceRetried, statusAfterResume, statusAfterToolResult } from './agent-status.js'
 import type { ProjectionEvent } from './events.js'
 import { toProtocolStatus } from './protocol-status.js'
 import type { ConversationMessageView, GetAgentDetailResponse, MailboxMessageView, ToolCallView } from './types.js'
@@ -226,7 +226,7 @@ export function applyEventToAgentDetail(state: AgentDetailProjectionState, event
 			const newAgents = new Map(state.agents)
 			newAgents.set(event.agentId, {
 				...agent,
-				status: 'errored',
+				status: statusAfterInferenceFailed(agent.status),
 				pendingMessages: [],
 			})
 			return { ...state, agents: newAgents }

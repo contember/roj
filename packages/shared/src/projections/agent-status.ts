@@ -19,6 +19,11 @@ export function statusAfterToolResult(current: InternalAgentStatus, remainingToo
 	return current === 'paused' ? 'paused' : remainingToolCalls === 0 ? 'pending' : 'tool_exec'
 }
 
+/** After inference_failed: a pause that landed during the failed call wins. */
+export function statusAfterInferenceFailed(current: InternalAgentStatus): InternalAgentStatus {
+	return current === 'paused' ? 'paused' : 'errored'
+}
+
 /** After inference_retried: the staged turn was rolled back; a pause is preserved. */
 export function statusAfterInferenceRetried(current: InternalAgentStatus): InternalAgentStatus {
 	return current === 'paused' ? 'paused' : 'pending'
