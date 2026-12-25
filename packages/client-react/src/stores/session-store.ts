@@ -269,8 +269,9 @@ function showArrived(message: ChatMessage): void {
 }
 
 const HISTORY_READ_ATTEMPTS = 3
+const HISTORY_READ_PAUSE_MS = 2_000
 
-/** Reads the chat again in the background and keeps the shown one meanwhile. A read that hangs is given up and repeated. */
+/** Reads the chat again in the background and keeps the shown one meanwhile. A read that hangs is given up; that one and one that fails are repeated. */
 function refreshHistory(sessionId: SessionId, attempt = 1): void {
 	const thisGeneration = loadGeneration
 	const read = startHistoryRead(sessionId)
@@ -279,12 +280,16 @@ function refreshHistory(sessionId: SessionId, attempt = 1): void {
 	api.call('user-chat.getMessages', { sessionId }, { signal: request.signal })
 		.then((result) => {
 			// A load that began since reads the chat itself.
-			if (thisGeneration !== loadGeneration || !result.ok) return
-			const messages = result.value.messages.filter(isChatMessage)
+			if (thisGeneration !== loadGeneration) return
+			const messages = unwrap(result).messages.filter(isChatMessage)
 			if (messages.length > 0) showHistory(read, messages)
 		})
 		.catch(() => {
-			if (request.signal.aborted && attempt < HISTORY_READ_ATTEMPTS && thisGeneration === loadGeneration) refreshHistory(sessionId, attempt + 1)
+			const readAgain = () => {
+				if (attempt < HISTORY_READ_ATTEMPTS && thisGeneration === loadGeneration) refreshHistory(sessionId, attempt + 1)
+			}
+			if (request.signal.aborted) readAgain()
+			else setTimeout(readAgain, HISTORY_READ_PAUSE_MS)
 		})
 		.finally(() => {
 			clearTimeout(limit)
@@ -1182,8 +1187,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 /** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. */
 function resyncAfterReconnect(): void {
-	const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
-	if (sessionId) {
+	const { sessionId, status: sessionStatus, fetchAllServiceUrls } = useSessionStore.getState()
+	if (sessionId && sessionStatus !== 'closed') {
 		// A loadSession while these are in flight makes them the wrong
 		// session's answers — same guard loadSession uses on its own writes.
 		const thisGeneration = loadGeneration
