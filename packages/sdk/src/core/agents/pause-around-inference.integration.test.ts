@@ -33,9 +33,15 @@ type Pause = () => Promise<void>
 /** Stores a pause late, so what the agent emits meanwhile waits behind it. */
 class SlowPauseStore extends MemoryEventStore {
 	pauseArrived = false
+	whileStoringHookResult: Pause | undefined
 	override async append(sessionId: SessionId, event: DomainEvent): Promise<void> {
 		if (event.type === 'agent_paused') {
 			this.pauseArrived = true
+			await Bun.sleep(30)
+		}
+		if (event.type === 'handler_completed' && this.whileStoringHookResult) {
+			void this.whileStoringHookResult()
+			this.whileStoringHookResult = undefined
 			await Bun.sleep(30)
 		}
 		await super.append(sessionId, event)
@@ -43,7 +49,7 @@ class SlowPauseStore extends MemoryEventStore {
 }
 
 /** A session whose plugin gets `pause`, which pauses the entry agent by hand. */
-async function setUp(plugin: (pause: Pause) => PluginDefinition<string, void, void>, eventStore = new MemoryEventStore()) {
+async function setUp(plugin: (pause: Pause) => PluginDefinition<string, void, void>, eventStore = new MemoryEventStore(), more: PluginDefinition<string, void, void>[] = []) {
 	let calls = 0
 	let session: TestSession | undefined
 	const harness = new TestHarness({
@@ -56,7 +62,7 @@ async function setUp(plugin: (pause: Pause) => PluginDefinition<string, void, vo
 		systemPlugins: [plugin(async () => {
 			if (!session) throw new Error('No session yet')
 			await session.pauseAgent(entryOf(session), 'Hold on')
-		})],
+		}), ...more],
 	})
 	harnesses.push(harness)
 	session = await harness.createSession('test')
@@ -117,6 +123,33 @@ describe('a pause made around a model call', () => {
 		await expectPauseHeld(session, callCount, 1)
 	})
 
+	it('is not replaced by the pause of a hook when it is stored first', async () => {
+		let asked = 0
+		const eventStore = new SlowPauseStore()
+		const { session, callCount } = await setUp((pause) => definePlugin('pauses-twice').hook('beforeInference', async () => {
+			if (++asked > 1) return null
+			eventStore.whileStoringHookResult = pause
+			return { action: 'pause', reason: 'From the hook' }
+		}).build(), eventStore)
+		await session.sendMessage('Summarize the page')
+		await expectPauseHeld(session, callCount, 0)
+	})
+
+	it('keeps the rest of the beforeInference hooks from running', async () => {
+		let ran = 0
+		let later = 0
+		const { session, callCount } = await setUp((pause) => definePlugin('pauses-before').order(1).hook('beforeInference', async () => {
+			if (++ran === 1) await pause()
+			return null
+		}).build(), new MemoryEventStore(), [definePlugin('runs-later').order(2).hook('beforeInference', async () => {
+			later++
+			return null
+		}).build()])
+		await session.sendMessage('Summarize the page')
+		await expectPauseHeld(session, callCount, 0)
+		expect(later).toBe(1)
+	})
+
 	it('is not replaced by the pause the same hook asks for', async () => {
 		let asked = 0
 		const { session, callCount } = await setUp((pause) => definePlugin('pauses-twice').hook('beforeInference', async () => {
@@ -149,5 +182,18 @@ describe('agents.pause', () => {
 		const again = await session.callPluginMethod('agents.pause', { agentId })
 		expect(again).toMatchObject({ ok: false, error: { message: expect.stringContaining('already paused') } })
 		expect(paused).toHaveLength(1)
+	})
+
+	it('pauses once when it is called twice at the same time', async () => {
+		const { session } = await setUp(() => definePlugin('does-nothing').build())
+		const spawned = await session.callPluginMethod('agents.spawn', { definitionName: 'worker', parentId: entryOf(session) })
+		if (!spawned.ok) throw new Error(spawned.error.message)
+		const { agentId } = z.object({ agentId: agentIdSchema }).parse(spawned.value)
+
+		const results = await Promise.all(['First', 'Second'].map((message) => session.callPluginMethod('agents.pause', { agentId, message })))
+		expect(results.map((result) => result.ok)).toEqual([true, false])
+		expect(session.state.agents.get(agentId)?.pauseMessage).toBe('First')
+		const reports = (await session.getEventsByType(mailboxEvents, 'mailbox_message')).filter((event) => event.message.from === agentId)
+		expect(reports).toHaveLength(1)
 	})
 })

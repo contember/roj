@@ -355,10 +355,10 @@ export class Agent {
 							this.scheduleErrorRetry(backoffRemainingMs)
 							return
 						}
-						await this.store.emit(withSessionId(
+						await this.store.emitBatchIf([withSessionId(
 							this.store.sessionId,
 							agentEvents.create('agent_resumed', { agentId: this.id }),
-						))
+						)], () => !this.isPaused())
 						continue
 					}
 
@@ -749,13 +749,8 @@ export class Agent {
 			? await this.llmLogger?.getLoggedMetrics(this.store.sessionId, interrupted.llmCallId) ?? null
 			: null
 
-		// A pause made since the turn began holds, also one still being stored: the start would overwrite it.
-		await this.store.whenSettled()
-		const stateBeforeStart = this.state
-		if (stateBeforeStart?.status === 'paused') return
-
-		// 3. Inference start - emit with pending messages
-		await this.store.emitBatch([
+		// 3. Inference start - emit with pending messages, unless a pause was made since the turn began: the start would overwrite it.
+		const started = await this.store.emitBatchIf([
 			...(unusedMetrics === null ? [] : [this.auxiliaryUsage(unusedMetrics, interrupted?.llmCallId)]),
 			withSessionId(
 				this.store.sessionId,
@@ -768,7 +763,8 @@ export class Agent {
 					retried: retried ? true : undefined,
 				}),
 			),
-		])
+		], () => !this.isPaused())
+		if (!started) return
 
 		// 4. Build LLM messages — re-read state to include inference_started changes
 		const preInferenceState = this.state
@@ -1363,13 +1359,16 @@ export class Agent {
 	// Handler execution methods
 	// ============================================================================
 
+	private isPaused(): boolean {
+		return this.state?.status === 'paused'
+	}
+
 	/**
 	 * Emit agent_paused, then run onPause plugin hooks. An agent paused meanwhile keeps its first pause:
 	 * a second one would replace the reason and tell the parent twice.
 	 */
 	private async emitPause(reason: 'handler' | 'limit', message?: string, inferenceFailure?: InferenceFailure): Promise<void> {
-		if (this.state?.status === 'paused') return
-		await this.store.emit(withSessionId(
+		const paused = await this.store.emitBatchIf([withSessionId(
 			this.store.sessionId,
 			agentEvents.create('agent_paused', {
 				agentId: this.id,
@@ -1377,7 +1376,8 @@ export class Agent {
 				message,
 				inferenceFailure,
 			}),
-		))
+		)], () => !this.isPaused())
+		if (!paused) return
 		await this.executeOnPause(message)
 	}
 
@@ -1559,6 +1559,8 @@ export class Agent {
 
 		// Run plugin handlers with per-plugin isolation - first skip/pause wins
 		for (const plugin of this.plugins) {
+			// Paused by an earlier hook or meanwhile: the turn ends here, and a later hook could still make a paid call.
+			if (this.isPaused()) return null
 			if (!plugin.agentHooks?.beforeInference) continue
 			try {
 				const ctx = {
