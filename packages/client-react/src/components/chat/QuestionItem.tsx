@@ -221,10 +221,11 @@ function QuestionAttachments() {
 
 	const attachments = Array.from(pendingAttachments.values())
 
-	const handleFiles = async (files: FileList | null) => {
+	const handleFiles = (files: FileList | null) => {
 		if (!files) return
-		for (const file of Array.from(files)) {
-			await uploadFile(file)
+		// All at once: an upload belongs to the session open when it starts, and waiting would let the user switch it.
+		for (const file of files) {
+			uploadFile(file)
 		}
 	}
 
