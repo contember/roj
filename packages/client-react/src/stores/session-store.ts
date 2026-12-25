@@ -157,6 +157,7 @@ interface SessionState {
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
+	/** `undefined` removes the draft: the question counts as not answered. */
 	setDraftAnswer: (questionId: string, answer: unknown) => void
 	submitAllAnswers: () => Promise<void>
 	setMessageContext: (context: string | null) => void
@@ -829,7 +830,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	setDraftAnswer: (questionId, answer) => {
 		const newDrafts = new Map(get().draftAnswers)
-		newDrafts.set(questionId, answer)
+		if (answer === undefined) newDrafts.delete(questionId)
+		else newDrafts.set(questionId, answer)
 		set({ draftAnswers: newDrafts })
 	},
 

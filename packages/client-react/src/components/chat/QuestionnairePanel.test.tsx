@@ -53,6 +53,11 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 const ask = (questionId: string, inputType: AskUserInputType): PendingQuestion => ({ questionId, question: `Question ${questionId}?`, inputType, timestamp: 1 })
+const colours = (limits: { minSelect?: number; maxSelect?: number } = {}): AskUserInputType => ({
+	type: 'multi_choice',
+	options: [{ value: 'red', label: 'Red' }, { value: 'blue', label: 'Blue' }, { value: 'green', label: 'Green' }],
+	...limits,
+})
 
 function Panel() {
 	return <QuestionnairePanel questions={useSessionStore((s) => s.pendingQuestions)} />
@@ -73,6 +78,16 @@ async function show(...pendingQuestions: PendingQuestion[]): Promise<void> {
 }
 
 const settle = () => act(async () => new Promise<void>((resolve) => setImmediate(resolve)))
+const buttons = (label: string) => [...document.querySelectorAll('button')].filter((button) => button.textContent?.trim().startsWith(label))
+
+async function click(label: string): Promise<void> {
+	const button = buttons(label).at(0)
+	if (!button) throw new Error(`No button ${label}`)
+	await act(async () => button.click())
+	await settle()
+}
+
+const sentAnswers = () => [...(requests.at(-1)?.body ?? '').matchAll(/"answer":(\[[^\]]*\]|"[^"]*")/g)].map((match) => JSON.parse(match[1]))
 
 it('uploads all files to the session in which they were attached', async () => {
 	await show(ask('q1', { type: 'text', allowAttachments: true }))
@@ -87,4 +102,65 @@ it('uploads all files to the session in which they were attached', async () => {
 	await settle()
 
 	expect(requests.map(({ url }) => /sessions\/([^/]+)\/upload-async/.exec(url)?.[1])).toEqual(['session-1', 'session-1'])
+})
+
+it('sends the choices that the screen shows', async () => {
+	await show(ask('q1', colours()))
+	await click('Red')
+	await click('Blue')
+	await click('Submit')
+	expect(sentAnswers()).toEqual([['red', 'blue']])
+})
+
+it('does not count a question with no choice left as answered', async () => {
+	await show(ask('q1', colours()), ask('q2', colours()))
+	await click('Red')
+	expect(buttons('Answer all questions (1/2)')).toHaveLength(1)
+	await click('Red')
+	expect(buttons('Answer all questions (0/2)')).toHaveLength(1)
+	expect(useSessionStore.getState().draftAnswers.size).toBe(0)
+})
+
+it('waits for the smallest allowed number of choices and says so', async () => {
+	await show(ask('q1', colours({ minSelect: 2, maxSelect: 2 })), ask('q2', colours()))
+	await click('Red')
+	expect(buttons('Answer all questions (0/2)')).toHaveLength(1)
+	expect(document.body.textContent).toContain('Select at least 2')
+})
+
+it('does not count a reopened question as answered', async () => {
+	await show(ask('q1', { type: 'text' }), ask('q2', { type: 'text' }))
+	await click('Skip')
+	expect(buttons('Answer all questions (1/2)')).toHaveLength(1)
+	await click('Back to answer')
+	expect(buttons('Answer all questions (0/2)')).toHaveLength(1)
+})
+
+it('shows the saved choices again when the panel comes back', async () => {
+	await show(ask('q1', colours()))
+	await click('Red')
+	const question = useSessionStore.getState().pendingQuestions
+	await act(async () => useSessionStore.setState({ pendingQuestions: [] }))
+	await act(async () => useSessionStore.setState({ pendingQuestions: question }))
+	await click('Blue')
+	await click('Submit')
+	expect(sentAnswers()).toEqual([['red', 'blue']])
+})
+
+it('shows a custom answer again when the panel comes back', async () => {
+	await show(ask('q1', colours()))
+	await click('Write custom answer')
+	await act(async () => useSessionStore.getState().setDraftAnswer('q1', 'Purple'))
+	const question = useSessionStore.getState().pendingQuestions
+	await act(async () => useSessionStore.setState({ pendingQuestions: [] }))
+	await act(async () => useSessionStore.setState({ pendingQuestions: question }))
+	expect(document.querySelector<HTMLInputElement>('input')?.value).toBe('Purple')
+})
+
+it('starts a custom answer empty, without the choices', async () => {
+	await show(ask('q1', colours()))
+	await click('Red')
+	await click('Write custom answer')
+	expect(document.querySelector<HTMLInputElement>('input')?.value).toBe('')
+	expect(useSessionStore.getState().draftAnswers.size).toBe(0)
 })
