@@ -152,7 +152,8 @@ interface SessionState {
 	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
 	/** The last load ended because it got no answer in time, so another one may succeed. */
 	loadTimedOut: boolean
-	sendMessage: (content: string) => Promise<void>
+	/** Tells whether the server took the message. On `false` the chat does not show it, so the caller should keep its text. */
+	sendMessage: (content: string) => Promise<boolean>
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
@@ -595,8 +596,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	sendMessage: async (content) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments, messageContext } = get()
-		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return
-		if (hasInFlightAttachments(get())) return
+		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return false
+		if (hasInFlightAttachments(get())) return false
 		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		// Collect ready attachments for display
@@ -605,7 +606,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		)
 
 		// Don't send if no content and no attachments
-		if (!content.trim() && readyAttachments.length === 0) return
+		if (!content.trim() && readyAttachments.length === 0) return false
 
 		const messageId = ChatMessageId(crypto.randomUUID())
 		const timestamp = Date.now()
@@ -638,7 +639,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			markGone(sentAttachmentIds)
 			const acceptedMessage = { ...message, messageId: accepted.messageId }
 			noteInReads(sessionId, (read) => read.arrived.add(chatMessageKey(acceptedMessage)))
-			if (get().sessionId !== sessionId) return
+			if (get().sessionId !== sessionId) return true
 			// A reload may have listed it before this answer came, and a visit to another session drops the optimistic one.
 			const shown = get().messages
 			const isShownAs = (id: string) => shown.some((m) => m.type === 'user_message' && m.messageId === id)
@@ -652,9 +653,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
 			})
+			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
-			if (get().sessionId !== sessionId) return
+			if (get().sessionId !== sessionId) return false
 			// Remove from pending and messages on error
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -663,6 +665,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				messages: get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId),
 				error: error instanceof Error ? error.message : 'Failed to send message',
 			})
+			return false
 		}
 	},
 

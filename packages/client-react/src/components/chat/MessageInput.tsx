@@ -5,11 +5,20 @@ interface MessageInputProps {
 	disabled?: boolean
 }
 
+/** Puts back a text that was not sent, before what was typed since. */
+function withUnsent(unsent: string, typed: string): string {
+	return typed ? `${unsent}\n${typed}` : unsent
+}
+
 export function MessageInput({ disabled }: MessageInputProps) {
 	const [content, setContent] = useState('')
 	const [isDragging, setIsDragging] = useState(false)
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const fileInputRef = useRef<HTMLInputElement>(null)
+	// Texts whose sending failed after another session was opened, by the session they belong to.
+	const unsentElsewhere = useRef(new Map<string | null, string>())
+	const sessionId = useSessionStore((s) => s.sessionId)
+	const chatTakesMessages = useSessionStore((s) => s.entryAgentId !== null && s.pendingQuestions.length === 0)
 	const sendMessage = useSessionStore((s) => s.sendMessage)
 	const uploadFile = useSessionStore((s) => s.uploadFile)
 	const removeAttachment = useSessionStore((s) => s.removeAttachment)
@@ -19,15 +28,28 @@ export function MessageInput({ disabled }: MessageInputProps) {
 	const hasReadyAttachments = attachments.some((a) => a.status === 'ready')
 	const attachmentsInFlight = useSessionStore(hasInFlightAttachments)
 
-	const canSubmit = !disabled && !attachmentsInFlight && (content.trim() || hasReadyAttachments)
+	const canSubmit = !disabled && chatTakesMessages && !attachmentsInFlight && (content.trim() || hasReadyAttachments)
 
-	const handleSubmit = (e: React.FormEvent) => {
+	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault()
 		if (!canSubmit) return
 
-		sendMessage(content.trim())
 		setContent('')
+		if (await sendMessage(content.trim()) || !content.trim()) return
+		if (useSessionStore.getState().sessionId === sessionId) {
+			setContent((typed) => withUnsent(content, typed))
+		} else {
+			const earlier = unsentElsewhere.current.get(sessionId)
+			unsentElsewhere.current.set(sessionId, earlier === undefined ? content : withUnsent(earlier, content))
+		}
 	}
+
+	useEffect(() => {
+		const unsent = unsentElsewhere.current.get(sessionId)
+		if (unsent === undefined) return
+		unsentElsewhere.current.delete(sessionId)
+		setContent((typed) => withUnsent(unsent, typed))
+	}, [sessionId])
 
 	const handleKeyDown = (e: React.KeyboardEvent) => {
 		if (e.key === 'Enter' && !e.shiftKey) {
