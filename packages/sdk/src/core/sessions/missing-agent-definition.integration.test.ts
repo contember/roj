@@ -268,6 +268,36 @@ describe('a stored session whose agent is not in the preset any more', () => {
 		},
 	)
 
+	it('keeps the hold over a later load when only a background worker of the agent was held', async () => {
+		const { eventStore, sessionId, workerId } = await storedSession({ busy: false })
+		await append(eventStore, sessionId, workerEvents.create('worker_started', { workerId: WorkerId('w1'), agentId: workerId, workerType: 'crawl', config: {} }))
+		const held = start(eventStore, [HELPER])
+		await held.harness.sessionManager.loadAllSessions({ resume: false })
+		await held.harness.shutdown()
+
+		const later = start(eventStore, [HELPER])
+		const session = await later.harness.openSession(sessionId)
+		await Bun.sleep(50)
+		expect(later.callsOf('lead')).toHaveLength(0)
+		await session.sendMessage('Go on')
+		await waitUntil(() => mentions(later.callsOf('lead'), REASON) === 1, 'the lead read the report')
+	})
+
+	it('goes on with a held agent that comes back after the user released the hold', async () => {
+		const { eventStore, sessionId } = await storedSession({ busy: true })
+		const without = start(eventStore, [HELPER])
+		await without.harness.sessionManager.loadAllSessions({ resume: false })
+		const session = await without.harness.openSession(sessionId)
+		await session.sendMessage('Go on')
+		await waitUntil(() => mentions(without.callsOf('lead'), REASON) === 1, 'the lead read the report')
+		expect(await stopsOf(session)).toHaveLength(1)
+		await without.harness.shutdown()
+
+		const again = start(eventStore)
+		await again.harness.openSession(sessionId)
+		await waitUntil(() => again.callsOf('worker').length === 1, 'the worker went on')
+	})
+
 	it('tells the parent once when two children report to the agent at the same time', async () => {
 		const { eventStore, sessionId, workerId, helperId } = await storedSession({ busy: false })
 		const { harness } = start(eventStore, [HELPER])

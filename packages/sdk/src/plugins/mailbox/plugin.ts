@@ -109,13 +109,15 @@ async function reportMissingAgent(ctx: MissingAgentReporting, agentId: AgentId):
 }
 
 /** Whether an agent without a definition has something left to do or to wait for, so its parent may wait for it. */
-function isUnfinished(state: SessionState, agentId: AgentId): boolean {
+function isUnfinished(state: SessionState, agentId: AgentId, released: boolean): boolean {
 	const workers = selectPluginState<ReadonlyMap<WorkerId, WorkerEntry>>(state, "workers");
 	return state.agents.get(agentId)?.definitionMissing?.hadWork === true
 		|| getAgentUnconsumedMailbox(selectMailboxState(state), agentId).length > 0
 		|| hasPendingUserInput(state, agentId)
 		|| hasOpenQuestion(state, agentId)
-		|| [...workers?.values() ?? []].some((worker) => worker.agentId === agentId && (worker.status === "running" || worker.status === "paused"));
+		|| [...workers?.values() ?? []].some((worker) =>
+			worker.agentId === agentId
+			&& (worker.status === "running" || (worker.status === "paused" && (released || worker.pauseResumesOnInput !== true))));
 }
 
 /** Reports every agent without a definition that its parent may be waiting for. What a restore holds waits for `released`. */
@@ -123,7 +125,7 @@ async function reportMissingAgents(ctx: MissingAgentReporting, { released }: { r
 	const state = ctx.getSessionState();
 	for (const agent of state.agents.values()) {
 		if (!agent.definitionMissing || (agent.definitionMissing.held && !released)) continue;
-		if (isUnfinished(state, agent.id)) await reportMissingAgent(ctx, agent.id);
+		if (isUnfinished(state, agent.id, released)) await reportMissingAgent(ctx, agent.id);
 	}
 }
 

@@ -398,6 +398,12 @@ export class Session {
 		for (const agentId of [...this.store.getState().agents.keys()]) {
 			// The live state: a manual resume or pause can land while an earlier resume awaits.
 			const agentState = this.store.getAgentState(agentId)
+			if (agentState?.definitionMissing?.held) {
+				// Released in the log for when the definition is back; here it stays paused.
+				await this.store.emit(withSessionId(this.id, agentEvents.create('agent_resumed', { agentId, onInput: true })))
+				this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
+				continue
+			}
 			if (agentState?.status !== 'paused' || agentState.pauseResumesOnInput !== true) continue
 			const resumed = await this.resumeAgent(agentId, { onInput: true })
 			if (!resumed.ok) return resumed
