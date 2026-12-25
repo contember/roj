@@ -202,3 +202,15 @@ Without an explicit host, standalone binds to `127.0.0.1`. `config.host` takes
 precedence over the `HOST` environment variable. Explicit non-loopback hosts
 are allowed for intentional network access, but startup logs a warning because
 standalone does not authenticate requests. Protect such a listener externally.
+
+## Allowed origins
+
+A request or WebSocket with an `Origin` header is refused with 403 before any
+route runs, unless the origin is local (`localhost`, `127.0.0.1`, `[::1]`, any
+port) or configured. Bound to another host, the server has to list the origins
+its pages are opened from. `roj-standalone` reads them from the comma-separated
+`ALLOWED_ORIGINS` environment variable; `allowedOrigins` of
+`startStandaloneServer` takes precedence over it. Entries match exactly; there
+are no wildcards. `null` counts as foreign and cannot be configured, because any page
+can send it from a sandboxed frame. Clients that send no `Origin` (CLI, curl,
+tests) are not affected.
