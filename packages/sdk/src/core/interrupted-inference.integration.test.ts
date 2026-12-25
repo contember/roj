@@ -186,4 +186,34 @@ describe('an inference interrupted by a restart', () => {
 		dying.release.resolve()
 		await first.shutdown()
 	})
+
+	it('counts an answer dropped before the restart once, and does not read it again', async () => {
+		const eventStore = new MemoryEventStore()
+		const basePath = callLogPath()
+		const secondCall = Promise.withResolvers<void>()
+		const cut = Promise.withResolvers<InferenceResponse>()
+		let calls = 0
+		const dying = new MockLLMProvider(() => {
+			calls++
+			if (calls === 1) return { ...answer(''), metrics: MockLLMProvider.defaultMetricsWithCost(0.25) }
+			secondCall.resolve()
+			return cut.promise
+		})
+		const first = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: new LLMLogger(loggerConfig(basePath)), llmProvider: dying })
+		const session1 = await first.createSession('test')
+		await session1.sendMessage('Hi')
+		await secondCall.promise
+
+		const resumed = new MockLLMProvider(() => ({ ...answer('Fresh answer.'), metrics: MockLLMProvider.defaultMetricsWithCost(0.5) }))
+		const second = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: new LLMLogger(loggerConfig(basePath)), llmProvider: resumed })
+		const session2 = await second.openSession(session1.sessionId)
+		await session2.waitForIdle()
+
+		expect(resumed.getCallHistory()).toHaveLength(1)
+		expect(selectSessionStats(session2.state).totalCost).toBe(0.75)
+
+		await second.shutdown()
+		cut.reject(new Error('evicted'))
+		await first.shutdown()
+	})
 })

@@ -103,15 +103,17 @@ export const llmEvents = createEventsFactory({
 			llmCallId: llmCallIdSchema.optional(),
 		}),
 		/**
-		 * A side-channel ("auxiliary") inference completed — e.g. the context-compact
-		 * plugin asking the model for a summary. Unlike `inference_completed`, this
-		 * does NOT touch conversation state; it exists purely so the call's token
-		 * usage and cost are still accounted in session stats and metadata. Without
-		 * it, compaction (and any other auxiliary call) would be billed but invisible.
+		 * A billed call whose answer is not a turn of the conversation: a side-channel
+		 * ("auxiliary") inference, e.g. a compaction summary or the description of an
+		 * uploaded image, or an attempt of a turn whose answer was dropped. Unlike
+		 * `inference_completed`, it does NOT touch the conversation; it exists so the
+		 * call's usage and cost are accounted in session stats, budgets and metadata.
 		 */
 		auxiliary_inference_completed: z4.object({
 			agentId: agentIdSchema,
 			metrics: llmMetricsSchema,
+			/** Set for a dropped attempt of a turn. */
+			llmCallId: llmCallIdSchema.optional(),
 		}),
 		inference_failed: z4.object({
 			agentId: agentIdSchema,

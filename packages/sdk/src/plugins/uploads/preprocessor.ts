@@ -9,7 +9,7 @@
  */
 
 import type { FileStore } from '~/core/file-store/types.js'
-import type { InferenceContext } from '~/core/llm/provider.js'
+import type { InferenceContext, LLMMetrics } from '~/core/llm/provider.js'
 import type { ArchiveBudget } from '~/lib/archive/index.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import type { UploadSource } from './source.js'
@@ -37,6 +37,8 @@ export interface PreprocessorContext {
 	signal?: AbortSignal
 	/** Optional metadata required to pass cancellation through LLM providers. */
 	inferenceContext?: Omit<InferenceContext, 'signal'>
+	/** Counts a model call toward the cost of the session. Call it for every billed call, also when its answer is not used. */
+	recordInference?: (metrics: LLMMetrics) => Promise<void>
 	/** Shared extraction budget for all ZIPs nested within one upload. */
 	archiveBudget?: ArchiveBudget
 }

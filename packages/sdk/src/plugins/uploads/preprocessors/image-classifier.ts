@@ -184,9 +184,9 @@ export class ImageClassifierPreprocessor implements Preprocessor {
 			const { url: imageUrl, cleanup } = await this.prepareImageUrl(source, mimeType, signal)
 
 			try {
-				const inferenceCall = () => {
+				const inferenceCall = async () => {
 					throwIfPreprocessingAborted(signal)
-					return this.llmProvider.inference({
+					const inference = await this.llmProvider.inference({
 						model: this.visionModel,
 						systemPrompt: 'You are an image description assistant. Describe images concisely in 1-2 sentences.',
 						messages: [
@@ -210,6 +210,9 @@ export class ImageClassifierPreprocessor implements Preprocessor {
 						...ctx.inferenceContext,
 						signal,
 					} : undefined)
+					const metrics = inference.ok ? inference.value.metrics : inference.error.metrics
+					if (metrics !== undefined) await ctx.recordInference?.(metrics)
+					return inference
 				}
 
 				const result = await (this.gate ? this.gate.run(inferenceCall, signal) : inferenceCall())

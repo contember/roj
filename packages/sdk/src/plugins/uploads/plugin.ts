@@ -2,7 +2,8 @@ import z from 'zod/v4'
 import { createDomainError, type DomainError, ValidationErrors } from '~/core/errors.js'
 import { EventAppendError } from '~/core/events/event-store.js'
 import type { FileStore } from '~/core/file-store/types.js'
-import type { InferenceContext } from '~/core/llm/provider.js'
+import type { InferenceContext, LLMMetrics } from '~/core/llm/provider.js'
+import { llmEvents } from '~/core/llm/state.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import type { SessionContext } from '~/core/sessions/context.js'
 import { RuntimeFileStore } from '~/core/sessions/context.js'
@@ -10,6 +11,7 @@ import type { RuntimeLeaseRelease, RuntimeOperation, SessionRuntimeActivity } fr
 import { SessionId } from '~/core/sessions/schema.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
 import { getEntryAgentId, omittedRejectedContent } from '~/core/sessions/state.js'
+import { AgentId } from '~/core/agents/schema.js'
 import { agentEvents } from '~/core/agents/state.js'
 import { hasPendingUserInput, userChatEvents } from '~/plugins/user-chat/plugin.js'
 import { ArchiveBudget, type ArchiveLimitOverrides } from '~/lib/archive/index.js'
@@ -562,6 +564,7 @@ async function runPreprocessor(args: {
 	archiveLimits?: ArchiveLimitOverrides
 	controller: AbortController
 	inferenceContext?: Omit<InferenceContext, 'signal'>
+	recordInference?: (metrics: LLMMetrics) => Promise<void>
 }): Promise<UploadResult> {
 	args.controller.signal.throwIfAborted()
 	const preprocessor = args.preprocessorRegistry?.getForMimeType(args.mimeType)
@@ -582,6 +585,7 @@ async function runPreprocessor(args: {
 					attempt: args.attempt,
 					signal: args.controller.signal,
 					inferenceContext: args.inferenceContext,
+					recordInference: args.recordInference,
 					archiveBudget: new ArchiveBudget(args.archiveLimits),
 				}),
 			}
@@ -808,12 +812,14 @@ async function processUpload(args: {
 	fs: FileSystem
 	logger: Logger
 	inferenceContext?: Omit<InferenceContext, 'signal'>
+	emitEvent: SessionContext['emitEvent']
 	/** The log recorded the start of this run, so a later runtime can re-run it. */
 	resumable: boolean
 	onTerminal: (result: UploadResult) => Promise<void>
 	/** Runs once the terminal status is durable in metadata, even if its event append failed. */
 	onPersisted?: (result: UploadResult) => Promise<void>
 }): Promise<UploadResult> {
+	const { inferenceContext } = args
 	const result = await runPreprocessor({
 		uploadStore: args.prepared.uploadStore,
 		openSource: async () => {
@@ -840,7 +846,19 @@ async function processUpload(args: {
 		processingAbortGraceMs: args.config.processingAbortGraceMs,
 		archiveLimits: args.config.archiveLimits,
 		controller: args.prepared.lifecycle.controller,
-		inferenceContext: args.inferenceContext,
+		inferenceContext,
+		recordInference: inferenceContext && (async (metrics) => {
+			try {
+				await args.emitEvent(llmEvents.create('auxiliary_inference_completed', { agentId: AgentId(inferenceContext.agentId), metrics }))
+			} catch (error) {
+				// The answer is paid for either way, so the upload keeps it.
+				args.logger.error('Could not record the cost of processing an upload', error instanceof Error ? error : undefined, {
+					uploadId: args.prepared.uploadIdStr,
+					filename: args.upload.filename,
+					cost: metrics.cost,
+				})
+			}
+		}),
 	})
 	await withUploadLock(args.pluginContext, args.prepared.uploadIdStr, async () => {
 		if (args.pluginContext.deletedUploads.has(args.prepared.uploadIdStr)) return
@@ -912,6 +930,7 @@ function startAsyncUpload(args: {
 				fs: args.fs,
 				logger: args.logger,
 				inferenceContext: args.inferenceContext,
+				emitEvent: args.emitEvent,
 				resumable: true,
 				onTerminal: async (result) => {
 					await args.emitEvent(createUploadResultEvent(args.upload, args.prepared.uploadId, result))
@@ -1678,6 +1697,7 @@ export const uploadsPlugin = definePlugin('uploads')
 									fileStore: ctx.files,
 								}
 							: undefined,
+						emitEvent: ctx.emitEvent,
 						onTerminal: async (finalResult) => {
 							await ctx.emitEvent(createUploadResultEvent(upload, prepared.uploadId, finalResult))
 						},
