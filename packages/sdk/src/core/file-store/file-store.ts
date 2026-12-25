@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { containmentOf, isUnder } from '~/core/file-store/containment.js'
+import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
 import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
 import { confineFs, type FileSystem, type WalkEntry } from '~/platform/fs.js'
 import { replaceViaRename } from '~/platform/replace-file.js'
@@ -91,7 +92,7 @@ export class SessionFileStore implements FileStore {
 			return Err(`Failed to write: ${path}`)
 		}
 
-		return Ok({ path: this.toAgentPath(resolved.value) })
+		return Ok({ path: toAgentPath(resolved.value, { sandboxed: this.sandboxed, sessionDir: this.sessionDir, workspaceDir: this.workspaceDir }) })
 	}
 
 	/** Writes beside the file and renames over it, so a reader never sees a partial write. */
@@ -376,33 +377,33 @@ export class SessionFileStore implements FileStore {
 
 		return Ok({ absolute: absolutePath, roots: this.allowedRoots() })
 	}
+}
 
-	// ============================================================================
-	// Agent-visible path conversion
-	// ============================================================================
+/** The path the file tools of the session take for a host path; one outside the session and the workspace stays as it is. */
+export function toAgentPath(
+	realPath: string,
+	{ sandboxed, sessionDir, workspaceDir }: Pick<SessionEnvironment, 'sandboxed' | 'sessionDir' | 'workspaceDir'>,
+): string {
+	if (!sandboxed) return realPath
 
-	private toAgentPath(realPath: string): string {
-		if (!this.sandboxed) return realPath
+	const normalizedSession = resolve(sessionDir)
+	const normalizedWorkspace = workspaceDir ? resolve(workspaceDir) : null
 
-		const normalizedSession = resolve(this.sessionDir)
-		const normalizedWorkspace = this.workspaceDir ? resolve(this.workspaceDir) : null
-
-		// Try workspace first (more specific match if workspace is inside session)
-		if (normalizedWorkspace) {
-			if (realPath === normalizedWorkspace) return VIRTUAL_WORKSPACE
-			if (realPath.startsWith(normalizedWorkspace + '/')) {
-				return VIRTUAL_WORKSPACE + realPath.slice(normalizedWorkspace.length)
-			}
+	// Try workspace first (more specific match if workspace is inside session)
+	if (normalizedWorkspace) {
+		if (realPath === normalizedWorkspace) return VIRTUAL_WORKSPACE
+		if (realPath.startsWith(normalizedWorkspace + '/')) {
+			return VIRTUAL_WORKSPACE + realPath.slice(normalizedWorkspace.length)
 		}
-
-		if (realPath === normalizedSession) return VIRTUAL_SESSION
-		if (realPath.startsWith(normalizedSession + '/')) {
-			return VIRTUAL_SESSION + realPath.slice(normalizedSession.length)
-		}
-
-		// Path is outside known roots - return as-is
-		return realPath
 	}
+
+	if (realPath === normalizedSession) return VIRTUAL_SESSION
+	if (realPath.startsWith(normalizedSession + '/')) {
+		return VIRTUAL_SESSION + realPath.slice(normalizedSession.length)
+	}
+
+	// Path is outside known roots - return as-is
+	return realPath
 }
 
 /** A walked entry as the store reports it: name relative to the listed directory. */
