@@ -190,6 +190,8 @@ function isClosed(sessionState: SessionState): boolean {
 
 interface UserChatPluginContext {
 	nextMessageSequence: number;
+	/** Answers being stored, by question. */
+	inFlightAnswers: Map<ChatMessageId, { answer: unknown; promise: Promise<Result<Record<string, never>, DomainError>> }>;
 	inFlightDeliveries: Map<string, {
 		fingerprint: string;
 		promise: Promise<Result<SendMessageOutput, DomainError>>;
@@ -214,6 +216,12 @@ function answerConflict(): DomainError {
 		"The question was already answered with a different answer",
 		409,
 	);
+}
+
+/** As JSON, the form in which an answer is sent and stored. The order in which choices were picked says nothing. */
+function isSameAnswer(a: unknown, b: unknown): boolean {
+	const [first, second] = [a, b].map((answer) => JSON.stringify(Array.isArray(answer) ? [...answer].sort() : answer));
+	return first === second;
 }
 
 async function deliveryFingerprint(
@@ -530,6 +538,7 @@ export const userChatPlugin = definePlugin("user-chat")
 	.events([userChatEvents])
 	.context(async (ctx): Promise<UserChatPluginContext> => ({
 		inFlightDeliveries: new Map(),
+		inFlightAnswers: new Map(),
 		nextMessageSequence: nextMessageSequence(
 			selectPluginState<UserChatState>(ctx.sessionState, "messages"),
 		),
@@ -915,8 +924,7 @@ export const userChatPlugin = definePlugin("user-chat")
 				(msg) => msg.type === "ask_user" && msg.questionId === input.questionId,
 			);
 			const landed = asked?.type === "ask_user" && asked.answered;
-			// As JSON, the form in which an answer is sent and stored.
-			if (landed && JSON.stringify(asked.answer) !== JSON.stringify(input.answer)) return Err(answerConflict());
+			if (landed && !isSameAnswer(asked.answer, input.answer)) return Err(answerConflict());
 			// No agent of a closed session runs, so a repeat only confirms the answer and a new one is refused.
 			if (isClosed(ctx.getSessionState())) {
 				return landed ? Ok({}) : Err(SessionErrors.closed(String(ctx.sessionId)));
@@ -929,23 +937,31 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (unread) ctx.scheduleAgent(unread.agentId);
 				return Ok({});
 			}
+			const { inFlightAnswers } = ctx.pluginContext;
+			const inFlight = inFlightAnswers.get(input.questionId);
+			if (inFlight) return isSameAnswer(inFlight.answer, input.answer) ? inFlight.promise : Err(answerConflict());
 
-			const messageId = generateChatMessageId(
-				reserveMessageSequence(ctx.pluginContext),
-			);
-			await ctx.emitEvent(
-				userChatEvents.create("user_chat_answer_received", {
-					agentId: input.agentId,
-					messageId,
-					questionId: input.questionId,
-					answerValue: input.answer,
-					timestamp: Date.now(),
-				}),
-			);
-			const released = await ctx.releaseHold();
-			if (!released.ok) return released;
-			ctx.scheduleAgent(input.agentId);
-			return Ok({});
+			const run = async (): Promise<Result<Record<string, never>, DomainError>> => {
+				const messageId = generateChatMessageId(
+					reserveMessageSequence(ctx.pluginContext),
+				);
+				await ctx.emitEvent(
+					userChatEvents.create("user_chat_answer_received", {
+						agentId: input.agentId,
+						messageId,
+						questionId: input.questionId,
+						answerValue: input.answer,
+						timestamp: Date.now(),
+					}),
+				);
+				const released = await ctx.releaseHold();
+				if (!released.ok) return released;
+				ctx.scheduleAgent(input.agentId);
+				return Ok({});
+			};
+			const promise = Promise.resolve().then(run).finally(() => inFlightAnswers.delete(input.questionId));
+			inFlightAnswers.set(input.questionId, { answer: input.answer, promise });
+			return promise;
 		},
 	})
 	.method("getMessages", {

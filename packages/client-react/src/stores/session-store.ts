@@ -263,6 +263,7 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
+	unconfirmedSends = unconfirmedSends.filter((send) => send.sessionId !== read.sessionId || !isShownIn(listed, send))
 	const submitStatus = new Map([...questionSubmitStatus].filter(([questionId, status]) => open.has(questionId) || status === 'conflict'))
 	for (const m of listed) {
 		// The user tried to send another answer than the one the agent has.
@@ -279,9 +280,10 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	})
 }
 
-/** As JSON, the form in which an answer is sent and stored. */
+/** As JSON, the form in which an answer is sent and stored. The order in which choices were picked says nothing. */
 function isSameAnswer(a: unknown, b: unknown): boolean {
-	return JSON.stringify(a) === JSON.stringify(b)
+	const [first, second] = [a, b].map((answer) => JSON.stringify(Array.isArray(answer) ? [...answer].sort() : answer))
+	return first === second
 }
 
 function isAnswerConflict(error: { type: string }): boolean {
@@ -295,10 +297,38 @@ interface UnconfirmedSend {
 	context: string | undefined
 	attachmentIds: ReadonlySet<string>
 	deliveryId: string
+	/** The order in which messages were first sent. */
+	order: number
+	/** Messages with the same text that the chat showed before this one. */
+	earlierIds: ReadonlySet<string>
 }
 
-/** Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. */
+/**
+ * Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. Forgotten when
+ * the conversation goes on or the chat shows the message: the same text is a new message then, and must not be dropped.
+ */
 let unconfirmedSends: UnconfirmedSend[] = []
+let lastSendOrder = 0
+/** How many times the agent wrote or the user answered. */
+let conversationTurns = 0
+
+/** What the user writes from now on is not a repeat. Shows first whether the server had the messages it did not confirm. */
+function noteConversationTurn(sessionId: SessionId): void {
+	conversationTurns++
+	const others = unconfirmedSends.filter((send) => send.sessionId !== sessionId)
+	if (others.length === unconfirmedSends.length) return
+	unconfirmedSends = others
+	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
+}
+
+function isShownIn(messages: ChatMessage[], send: UnconfirmedSend): boolean {
+	return messages.some((m) => m.type === 'user_message' && m.content === send.content && !send.earlierIds.has(m.messageId))
+}
+
+/** The server refused these before it took the message, or would refuse every repeat of the delivery. */
+function isRefusedForGood(error: unknown): boolean {
+	return error instanceof RpcError && ['validation_error', 'user_chat_delivery_conflict'].includes(error.error.type)
+}
 
 /**
  * Takes out the unconfirmed send that this one repeats. One with a file attached since is a new message: the server
@@ -316,6 +346,7 @@ function takeRepeatedSend(sessionId: SessionId, content: string, attachmentIds: 
 function showArrived(message: ChatMessage): void {
 	const { sessionId, messages: shown } = useSessionStore.getState()
 	const key = chatMessageKey(message)
+	if (sessionId) noteConversationTurn(sessionId)
 	if (sessionId) noteInReads(sessionId, (read) => read.arrived.add(key))
 	if (shown.some((m) => chatMessageKey(m) === key)) return
 	const messages = [...shown, message]
@@ -349,6 +380,25 @@ function refreshHistory(sessionId: SessionId, attempt = 1): void {
 			clearTimeout(limit)
 			historyReads.delete(read)
 		})
+}
+
+/**
+ * Closes the refused questions with the answers the agent has: which of several were refused shows only when the chat is
+ * read again. Files that went out with those answers leave the composer.
+ */
+function settleRefusedAnswers(sessionId: SessionId, attachmentIds: readonly string[]): void {
+	refreshHistory(sessionId)
+	if (attachmentIds.length === 0) return
+	const thisGeneration = loadGeneration
+	api.call('uploads.listPending', { sessionId })
+		.then((result) => {
+			if (thisGeneration !== loadGeneration || !result.ok) return
+			const pending = new Set<string>(result.value.uploads.map((upload) => upload.uploadId))
+			const delivered = attachmentIds.filter((id) => !pending.has(id))
+			markGone(delivered)
+			useSessionStore.setState({ pendingAttachments: withoutAttachments(useSessionStore.getState().pendingAttachments, delivered) })
+		})
+		.catch(() => {})
 }
 
 /**
@@ -694,8 +744,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			context: messageContext ?? undefined,
 			attachmentIds: new Set(sentAttachmentIds),
 			deliveryId: messageId,
+			order: ++lastSendOrder,
+			earlierIds: new Set(get().messages.flatMap((m) => (m.type === 'user_message' && m.messageId !== messageId && m.content === messageContent ? [m.messageId] : []))),
 		}
-		const unconfirmedBefore = new Set(unconfirmedSends)
+
+		const turnsBefore = conversationTurns
 
 		// Send via REST API
 		try {
@@ -706,8 +759,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				context: send.context,
 				deliveryId: send.deliveryId,
 			}))
-			// After another message, the same text as before is a new one.
-			if (!repeated) unconfirmedSends = unconfirmedSends.filter((other) => other.sessionId !== sessionId || !unconfirmedBefore.has(other))
+			// After a message sent later, the same text is a new one.
+			unconfirmedSends = unconfirmedSends.filter((earlier) => earlier.sessionId !== sessionId || earlier.order > send.order)
 			// Remove from pending on success, and the attachments that went out with the message
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -731,9 +784,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
-			// A host that changes what it passes on would refuse every repeat of this delivery.
-			if (!(error instanceof RpcError && error.error.type === 'user_chat_delivery_conflict')) unconfirmedSends = [send, ...unconfirmedSends]
+			const isShown = get().sessionId === sessionId && isShownIn(get().messages.filter((m) => m.type !== 'user_message' || !get().pendingMessages.has(m.messageId)), send)
+			const turned = conversationTurns !== turnsBefore
+			if (!turned && !isRefusedForGood(error) && !isShown) unconfirmedSends = [send, ...unconfirmedSends]
 			if (get().sessionId !== sessionId) return false
+			if (turned) refreshHistory(sessionId)
 			// Remove from pending and messages on error
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -861,6 +916,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	answerQuestion: async (questionId, answer) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments } = get()
 		const pendingQuestion = pendingQuestions.find((q) => q.questionId === questionId)
+		const draftBefore = get().draftAnswers.get(questionId)
 		if (!sessionId || !entryAgentId || !pendingQuestion) return
 		if (hasInFlightAttachments(get())) return
 		const sentAttachmentIds = [...pendingAttachments.keys()]
@@ -874,6 +930,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		try {
 			unwrap(await api.call('user-chat.answerQuestion', { sessionId, agentId: AgentId(entryAgentId), questionId: ChatMessageId(questionId), answer }))
 			noteInReads(sessionId, (read) => read.answers.set(questionId, answer))
+			noteConversationTurn(sessionId)
 			if (get().sessionId !== sessionId) return
 
 			// Remove from pending questions and mark as answered
@@ -905,9 +962,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const conflict = error instanceof RpcError && isAnswerConflict(error.error)
 			const errorStatus = new Map(get().questionSubmitStatus)
 			errorStatus.set(questionId, conflict ? 'conflict' : 'error')
-			// Closes the question with the answer the agent has.
-			if (conflict) refreshHistory(sessionId)
+			if (conflict) settleRefusedAnswers(sessionId, sentAttachmentIds)
 			set({
+				// A later read compares it with the answer the agent has. One typed meanwhile stays.
+				draftAnswers: get().draftAnswers.get(questionId) === draftBefore ? new Map(get().draftAnswers).set(questionId, answer) : get().draftAnswers,
 				questionSubmitStatus: errorStatus,
 				error: error instanceof Error ? error.message : 'Failed to answer question',
 			})
@@ -961,8 +1019,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				questionSubmitStatus: errorStatus,
 				error: result.error.message,
 			})
-			// Which answers were refused shows only when the chat is read again; the rest of them landed.
-			if ('type' in result.error && isAnswerConflict(result.error)) refreshHistory(sessionId)
+			if ('type' in result.error && isAnswerConflict(result.error)) settleRefusedAnswers(sessionId, sentAttachmentIds)
 			return
 		}
 
@@ -971,6 +1028,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		noteInReads(sessionId, (read) => {
 			for (const [questionId, answer] of submittedAnswers) read.answers.set(questionId, answer)
 		})
+		noteConversationTurn(sessionId)
 		if (get().sessionId !== sessionId) return
 		const successStatus = new Map(get().questionSubmitStatus)
 		for (const id of submittedIds) {

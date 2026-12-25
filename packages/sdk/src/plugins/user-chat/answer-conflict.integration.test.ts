@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { MemoryEventStore } from '~/core/events/memory.js'
+import type { DomainEvent } from '~/core/events/types.js'
+import type { SessionId } from '~/core/sessions/schema.js'
 import { createTestPreset, TestHarness } from '~/testing/index.js'
 import { userChatEvents } from './plugin.js'
+
+class SlowEventStore extends MemoryEventStore {
+	override async appendBatch(sessionId: SessionId, events: DomainEvent[]): Promise<void> {
+		await Bun.sleep(5)
+		await super.appendBatch(sessionId, events)
+	}
+	override async append(sessionId: SessionId, event: DomainEvent): Promise<void> {
+		await this.appendBatch(sessionId, [event])
+	}
+}
 
 describe('an answer to a question that was already answered', () => {
 	const harnesses: TestHarness[] = []
@@ -12,7 +24,7 @@ describe('an answer to a question that was already answered', () => {
 	const conflict = { ok: false, error: { type: 'user_chat_answer_conflict', httpStatus: 409 } }
 
 	async function asked() {
-		const eventStore = new MemoryEventStore()
+		const eventStore = new SlowEventStore()
 		const start = () => {
 			const harness = new TestHarness({ presets: [createTestPreset()], eventStore })
 			harnesses.push(harness)
@@ -47,6 +59,20 @@ describe('an answer to a question that was already answered', () => {
 		expect(await answer(changed)).toMatchObject(conflict)
 		expect(await answer(first)).toEqual({ ok: true, value: {} })
 		expect(await accepted()).toEqual([first])
+	})
+
+	it('confirms the same choices picked in another order', async () => {
+		const { answer, accepted } = await asked()
+		expect((await answer(['red', 'blue'])).ok).toBe(true)
+		expect(await answer(['blue', 'red'])).toEqual({ ok: true, value: {} })
+		expect(await accepted()).toEqual([['red', 'blue']])
+	})
+
+	it('decides between answers that come while the first is being stored', async () => {
+		const { answer, accepted } = await asked()
+		const results = await Promise.all([answer('Blue'), answer('Green'), answer('Blue')])
+		expect(results).toMatchObject([{ ok: true }, conflict, { ok: true }])
+		expect(await accepted()).toEqual(['Blue'])
 	})
 
 	it('refuses a changed one in a closed session too', async () => {

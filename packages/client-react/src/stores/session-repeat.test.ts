@@ -16,12 +16,16 @@ let answers: Map<string, unknown>
 let lostAnswers: number
 /** A server from before `deliveryId` and the conflict of answers. */
 let oldServer: boolean
+/** What the server answers instead of taking a message. */
+let refusal: unknown
 let restore: () => void
 
 const conflict = { ok: false, error: { type: 'user_chat_answer_conflict', message: 'The question was already answered with a different answer' } }
 
 function receive(method: string, input: Record<string, unknown>): unknown {
+	if (method === 'uploads.listPending') return { ok: true, value: { uploads: [] } }
 	if (method === 'user-chat.sendMessage') {
+		if (refusal !== undefined) return refusal
 		const { content, context, deliveryId } = input
 		if (typeof content !== 'string') throw new Error('No content')
 		const known = typeof deliveryId === 'string' && !oldServer ? receipts.get(deliveryId) : undefined
@@ -65,6 +69,7 @@ beforeEach(() => {
 	questions = []
 	lostAnswers = 0
 	oldServer = false
+	refusal = undefined
 	const log = spyOn(console, 'error').mockImplementation(() => {})
 	const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 		const request = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
@@ -125,6 +130,101 @@ describe('a message sent again after the answer of the server was lost', () => {
 		await store().sendMessage('Make it blue')
 		await store().sendMessage('Yes')
 		expect(delivered.map((message) => message.content)).toEqual(['Yes', 'Make it blue', 'Yes'])
+	})
+
+	it('is a new message when one sent later was repeated and confirmed', async () => {
+		lostAnswers = 2
+		await store().sendMessage('Yes')
+		await store().sendMessage('Make it blue')
+		await store().sendMessage('Make it blue')
+		await store().sendMessage('Yes')
+		expect(delivered.map((message) => message.content)).toEqual(['Yes', 'Make it blue', 'Yes'])
+	})
+
+	it('is the same message when one sent later failed too', async () => {
+		lostAnswers = 2
+		await store().sendMessage('Yes')
+		await store().sendMessage('Make it blue')
+		await store().sendMessage('Yes')
+		await store().sendMessage('Make it blue')
+		expect(delivered.map((message) => message.content)).toEqual(['Yes', 'Make it blue'])
+	})
+
+	const reply: ChatMessage = { type: 'agent_message', messageId: ChatMessageId('m2'), content: 'Done. Shall I publish it too?', format: 'text', timestamp: 2 }
+
+	it('is a new message once the agent wrote, and the chat shows the first', async () => {
+		lostAnswers = 1
+		await store().sendMessage('Yes')
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m1'), content: 'Yes', timestamp: 1 }, reply]
+		store().handleServerMessage('agentMessage', { ...reply, sessionId: 'session-1' })
+		await store().sendMessage('Yes')
+		expect(delivered).toHaveLength(2)
+		await flush()
+		expect(store().messages.map((m) => (m.type === 'ask_user' ? m.question : m.content))).toEqual(['Yes', reply.content, 'Yes'])
+	})
+
+	it('is a new message when the agent wrote before the loss was known', async () => {
+		lostAnswers = 1
+		const sending = store().sendMessage('Yes')
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m1'), content: 'Yes', timestamp: 1 }, reply]
+		store().handleServerMessage('agentMessage', { ...reply, sessionId: 'session-1' })
+		await sending
+		await flush()
+		expect(store().messages.map((m) => (m.type === 'ask_user' ? m.question : m.content))).toEqual(['Yes', reply.content])
+		await store().sendMessage('Yes')
+		expect(delivered).toHaveLength(2)
+	})
+
+	it('is a new message once the chat was read again and shows the first', async () => {
+		lostAnswers = 1
+		await store().sendMessage('Yes')
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m1'), content: 'Yes', timestamp: 1 }, reply]
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		await flush()
+		expect(store().messages).toHaveLength(2)
+		await store().sendMessage('Yes')
+		expect(delivered).toHaveLength(2)
+	})
+
+	it('is the same message when the chat was read again and shows only an older one with that text', async () => {
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m0'), content: 'Yes', timestamp: 1 }]
+		useSessionStore.setState({ messages: questions })
+		lostAnswers = 1
+		await store().sendMessage('Yes')
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		await flush()
+		await store().sendMessage('Yes')
+		expect(delivered).toHaveLength(1)
+	})
+
+	it('is a new message once a question was answered', async () => {
+		lostAnswers = 1
+		await store().sendMessage('Yes')
+		useSessionStore.setState({ messages: [ask('q1')], pendingQuestions: [{ questionId: 'q1', question: 'Question q1?', inputType: { type: 'text' }, timestamp: 1 }] })
+		await store().answerQuestion('q1', 'Blue')
+		await store().sendMessage('Yes')
+		expect(delivered).toHaveLength(2)
+	})
+
+	it('goes out with its present context when the server refused the first', async () => {
+		refusal = { ok: false, error: { type: 'validation_error', message: 'Message too large' } }
+		store().setMessageContext('A long page')
+		await store().sendMessage('Make it blue')
+		refusal = undefined
+		store().setMessageContext('A short page')
+		await store().sendMessage('Make it blue')
+		expect(delivered).toEqual([{ content: 'Make it blue', context: 'A short page' }])
+	})
+
+	it('leaves the session opened since alone', async () => {
+		lostAnswers = 1
+		questions = [ask('q1')]
+		const sending = store().sendMessage('Yes')
+		useSessionStore.setState({ sessionId: SessionId('session-2'), messages: [], pendingMessages: new Map() })
+		store().handleServerMessage('agentMessage', { ...reply, sessionId: 'session-2' })
+		await sending
+		await flush()
+		expect(store().messages).toEqual([reply])
 	})
 
 	it('is a new message in another session', async () => {
@@ -190,6 +290,25 @@ describe('an answer sent again after the answer of the server was lost', () => {
 		expect(shownAnswers()).toEqual(['Blue', undefined])
 		expect(store().questionSubmitStatus.get('q1')).toBe('conflict')
 		expect(store().pendingQuestions.map((q) => q.questionId)).toEqual(['q2'])
+	})
+
+	it('is refused when both attempts got no answer, once the chat is read again', async () => {
+		lostAnswers = 2
+		await store().answerQuestion('q1', 'Blue')
+		await store().answerQuestion('q1', 'Green')
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		await flush()
+		expect(shownAnswers()).toEqual(['Blue', undefined])
+		expect(store().questionSubmitStatus.get('q1')).toBe('conflict')
+	})
+
+	it('takes away the files that went with the first one when it is refused', async () => {
+		useSessionStore.setState({ pendingAttachments: new Map([['upload-1', { uploadId: 'upload-1', filename: 'logo.png', status: 'ready' }]]) })
+		lostAnswers = 1
+		await store().answerQuestion('q1', 'Blue')
+		await store().answerQuestion('q1', 'Green')
+		await flush()
+		expect(store().pendingAttachments.size).toBe(0)
 	})
 
 	it('is refused among several answers, and only the changed one is marked', async () => {
