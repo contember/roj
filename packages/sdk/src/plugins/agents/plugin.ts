@@ -339,22 +339,8 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 		}),
 		output: z.object({}),
 		handler: async (ctx, input) => {
-			const agentId = AgentId(input.agentId)
-
-			// Validate agent exists and is not already paused
-			const agentState = ctx.sessionState.agents.get(agentId)
-			if (!agentState) {
-				return Err(AgentErrors.notFound(String(agentId)))
-			}
-			if (agentState.status === 'paused') {
-				return Err(ValidationErrors.invalid('Agent is already paused'))
-			}
-
-			await ctx.emitEvent(agentEvents.create('agent_paused', {
-				agentId,
-				reason: 'manual',
-				message: input.message,
-			}))
+			const paused = await ctx.pauseAgent(AgentId(input.agentId), input.message)
+			if (!paused.ok) return paused
 
 			ctx.logger.info('Agent paused via agents.pause', { agentId: input.agentId })
 

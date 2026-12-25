@@ -888,6 +888,7 @@ export class Session {
 			pluginState,
 			scheduleAgent: (targetAgentId: AgentId) => this.scheduleAgent(targetAgentId),
 			releaseHold: () => this.releaseHold(activity),
+			pauseAgent: (targetAgentId: AgentId, message?: string) => this.pauseAgent(targetAgentId, message),
 			notify: this.createNotify(pluginName, activity),
 			deps,
 		}

@@ -749,6 +749,11 @@ export class Agent {
 			? await this.llmLogger?.getLoggedMetrics(this.store.sessionId, interrupted.llmCallId) ?? null
 			: null
 
+		// A pause made since the turn began holds, also one still being stored: the start would overwrite it.
+		await this.store.whenSettled()
+		const stateBeforeStart = this.state
+		if (stateBeforeStart?.status === 'paused') return
+
 		// 3. Inference start - emit with pending messages
 		await this.store.emitBatch([
 			...(unusedMetrics === null ? [] : [this.auxiliaryUsage(unusedMetrics, interrupted?.llmCallId)]),
@@ -1019,7 +1024,7 @@ export class Agent {
 					])
 					// Retry inference — the turn never committed, so it keeps its number.
 					const freshState = this.state
-					if (!freshState) return
+					if (!freshState || freshState.status === 'paused') return
 					await this.runInference(freshState, retryCount + 1)
 					return
 				}
@@ -1359,9 +1364,11 @@ export class Agent {
 	// ============================================================================
 
 	/**
-	 * Emit agent_paused, then run onPause plugin hooks.
+	 * Emit agent_paused, then run onPause plugin hooks. An agent paused meanwhile keeps its first pause:
+	 * a second one would replace the reason and tell the parent twice.
 	 */
 	private async emitPause(reason: 'handler' | 'limit', message?: string, inferenceFailure?: InferenceFailure): Promise<void> {
+		if (this.state?.status === 'paused') return
 		await this.store.emit(withSessionId(
 			this.store.sessionId,
 			agentEvents.create('agent_paused', {
@@ -1823,8 +1830,6 @@ export class Agent {
 				switch (pluginResult.action) {
 					case 'pause':
 						await this.emitHandlerCompleted('onError', pluginResult)
-						// Already paused while the call ran: a second pause would replace its reason.
-						if (this.state?.status === 'paused') return
 						await this.emitPause('handler', pluginResult.reason, inferenceFailure)
 						return
 					default:
