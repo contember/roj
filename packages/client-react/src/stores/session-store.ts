@@ -263,7 +263,10 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
-	unconfirmedSends = unconfirmedSends.filter((send) => send.sessionId !== read.sessionId || !isShownIn(listed, send))
+	const shownKeys = new Set(shown.map(chatMessageKey))
+	const agentWrote = listed.some((m) => m.type !== 'user_message' && !shownKeys.has(chatMessageKey(m)))
+	if (agentWrote) conversationTurns++
+	unconfirmedSends = unconfirmedSends.filter((send) => send.sessionId !== read.sessionId || !(agentWrote || isShownIn(listed, send)))
 	const submitStatus = new Map([...questionSubmitStatus].filter(([questionId, status]) => open.has(questionId) || status === 'conflict'))
 	for (const m of listed) {
 		// The user tried to send another answer than the one the agent has.

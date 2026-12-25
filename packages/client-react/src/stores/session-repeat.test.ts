@@ -163,6 +163,16 @@ describe('a message sent again after the answer of the server was lost', () => {
 		expect(store().messages.map((m) => (m.type === 'ask_user' ? m.question : m.content))).toEqual(['Yes', reply.content, 'Yes'])
 	})
 
+	it('is a new message once the chat was read again and the agent wrote, also when the server shortened the first', async () => {
+		lostAnswers = 1
+		await store().sendMessage('A very long text')
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m1'), content: 'A very [shortened]', timestamp: 1 }, reply]
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		await flush()
+		await store().sendMessage('A very long text')
+		expect(delivered).toHaveLength(2)
+	})
+
 	it('is a new message when the agent wrote before the loss was known', async () => {
 		lostAnswers = 1
 		const sending = store().sendMessage('Yes')
