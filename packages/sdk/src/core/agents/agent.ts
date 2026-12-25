@@ -744,18 +744,26 @@ export class Agent {
 		// Chosen before the request so inference_started records it; without a call log it would name no row.
 		const firstCallId = replayed !== null ? interrupted?.llmCallId : this.llmLogger === undefined ? undefined : generateLLMCallId()
 
+		// An answer nobody will use was still paid for. In one batch with the start, which forgets the interrupted call.
+		const unusedMetrics = retried && !interrupted.answerDropped
+			? await this.llmLogger?.getLoggedMetrics(this.store.sessionId, interrupted.llmCallId) ?? null
+			: null
+
 		// 3. Inference start - emit with pending messages
-		await this.store.emit(withSessionId(
-			this.store.sessionId,
-			llmEvents.create('inference_started', {
-				agentId: this.id,
-				messages: pendingMessages,
-				consumedMessageIds: [],
-				llmCallId: firstCallId,
-				inputKey: firstCallId === undefined ? undefined : inputKey,
-				retried: retried ? true : undefined,
-			}),
-		))
+		await this.store.emitBatch([
+			...(unusedMetrics === null ? [] : [this.auxiliaryUsage(unusedMetrics, interrupted?.llmCallId)]),
+			withSessionId(
+				this.store.sessionId,
+				llmEvents.create('inference_started', {
+					agentId: this.id,
+					messages: pendingMessages,
+					consumedMessageIds: [],
+					llmCallId: firstCallId,
+					inputKey: firstCallId === undefined ? undefined : inputKey,
+					retried: retried ? true : undefined,
+				}),
+			),
+		])
 
 		// 4. Build LLM messages — re-read state to include inference_started changes
 		const preInferenceState = this.state

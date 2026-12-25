@@ -253,19 +253,6 @@ export class OpenRouterProvider implements LLMProvider {
 				const data = await response.json() as OpenRouterResponse
 				const latencyMs = Date.now() - startTime
 
-				const choice = data.choices[0]
-				if (!choice) {
-					return Err({ type: 'server_error', message: 'No choices returned from LLM' })
-				}
-
-				const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(
-					(tc) => ({
-						id: ToolCallId(tc.id),
-						name: tc.function.name,
-						input: this.parseToolArguments(tc.function.arguments),
-					}),
-				)
-
 				const promptTokens = data.usage?.prompt_tokens ?? 0
 				const completionTokens = data.usage?.completion_tokens ?? 0
 
@@ -282,14 +269,30 @@ export class OpenRouterProvider implements LLMProvider {
 					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
 				}
 
+				// An unusable answer reports its usage only when the provider did: without one it was not billed.
+				const billed = data.usage && metrics
+
+				const choice = data.choices[0]
+				if (!choice) {
+					return Err({ type: 'server_error', message: 'No choices returned from LLM', metrics: billed })
+				}
+
+				const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(
+					(tc) => ({
+						id: ToolCallId(tc.id),
+						name: tc.function.name,
+						input: this.parseToolArguments(tc.function.arguments),
+					}),
+				)
+
 				const content = this.extractContent(choice.message.content)
 				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
 				if (choice.native_finish_reason === 'refusal' || (!hasAnswer && choice.message.refusal)) {
-					return Err(unusableAnswerError('refusal', data, metrics, choice.message.refusal))
+					return Err(unusableAnswerError('refusal', data, billed, choice.message.refusal))
 				}
-				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, metrics))
+				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, billed))
 				if (choice.finish_reason === 'error' && !hasAnswer) {
-					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering', metrics: data.usage && metrics })
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering', metrics: billed })
 				}
 
 				return Ok({

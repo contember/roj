@@ -8,6 +8,7 @@ import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { AssistantLLMMessage } from '~/core/agents/state.js'
 import type { InferenceResponse } from '~/core/llm/provider.js'
 import { llmEvents } from '~/core/llm/state.js'
+import { definePlugin } from '~/core/plugins/index.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { selectSessionStats } from '~/plugins/session-stats/index.js'
 import { createNodeFileSystem } from '~/testing/node-platform.js'
@@ -24,6 +25,8 @@ const answer = (content: string): InferenceResponse => ({
 	finishReason: 'stop',
 	metrics: MockLLMProvider.defaultMetrics(),
 })
+
+const costing = (cost: number, content: string): InferenceResponse => ({ ...answer(content), metrics: MockLLMProvider.defaultMetricsWithCost(cost) })
 
 /** Dies right after the response is logged: inference_completed is never written. */
 class DyingAfterLog extends LLMLogger {
@@ -166,13 +169,13 @@ describe('an inference interrupted by a restart', () => {
 		const eventStore = new MemoryEventStore()
 		const basePath = callLogPath()
 		const dying = new DyingAfterLog(loggerConfig(basePath))
-		const first = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: dying, mockHandler: () => answer('Logged answer.') })
+		const first = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: dying, mockHandler: () => costing(0.25, 'Logged answer.') })
 		const session1 = await first.createSession('test')
 		await session1.sendMessage('Hi')
 		await dying.logged.promise
 		await session1.sendMessage('Are you there?')
 
-		const resumed = new MockLLMProvider(() => answer('Fresh answer.'))
+		const resumed = new MockLLMProvider(() => costing(0.5, 'Fresh answer.'))
 		const second = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: new LLMLogger(loggerConfig(basePath)), llmProvider: resumed })
 		const session2 = await second.openSession(session1.sessionId)
 		await session2.waitForIdle()
@@ -181,11 +184,40 @@ describe('an inference interrupted by a restart', () => {
 		const [completed] = await session2.getEventsByType(llmEvents, 'inference_completed')
 		expect(completed.response.content).toBe('Fresh answer.')
 		expect(selectSessionStats(session2.state).retriedInferences).toBe(1)
+		// Nobody uses the first answer, but it was paid for.
+		expect(selectSessionStats(session2.state).totalCost).toBe(0.75)
 
 		await second.shutdown()
 		dying.release.resolve()
 		await first.shutdown()
 	})
+
+	for (const dropped of ['', 'Draft']) {
+		it(`counts a logged answer once when the resumed run drops it (${dropped === '' ? 'empty' : 'sent back by a hook'})`, async () => {
+			const retryDrafts = definePlugin('retry-drafts')
+				.hook('afterInference', async (ctx) => ctx.response.content === 'Draft' ? { action: 'retry' } : null)
+				.build()
+			const eventStore = new MemoryEventStore()
+			const basePath = callLogPath()
+			const dying = new DyingAfterLog(loggerConfig(basePath))
+			const first = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: dying, mockHandler: () => costing(0.25, dropped) })
+			const session1 = await first.createSession('test')
+			await session1.sendMessage('Hi')
+			await dying.logged.promise
+
+			const resumed = new MockLLMProvider(() => costing(0.5, 'Fresh answer.'))
+			const second = new TestHarness({ eventStore, presets: [createTestPreset()], llmLogger: new LLMLogger(loggerConfig(basePath)), llmProvider: resumed, systemPlugins: [retryDrafts] })
+			const session2 = await second.openSession(session1.sessionId)
+			await session2.waitForIdle()
+
+			expect(resumed.getCallHistory()).toHaveLength(1)
+			expect(selectSessionStats(session2.state).totalCost).toBe(0.75)
+
+			await second.shutdown()
+			dying.release.resolve()
+			await first.shutdown()
+		})
+	}
 
 	it('counts an answer dropped before the restart once, and does not read it again', async () => {
 		const eventStore = new MemoryEventStore()
