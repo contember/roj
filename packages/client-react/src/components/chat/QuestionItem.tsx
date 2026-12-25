@@ -71,6 +71,12 @@ export function QuestionItem({
 						)}
 					</div>
 
+					{submitStatus === 'conflict' && (
+						<div className="text-xs text-red-500 mb-2">
+							This question was already answered. Your later answer was not sent.
+						</div>
+					)}
+
 					{hasError && (
 						<div className="text-xs text-red-500 mb-2">
 							Failed to submit. Please try again.

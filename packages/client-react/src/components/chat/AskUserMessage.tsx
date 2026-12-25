@@ -1,11 +1,14 @@
 import type { AskUserChatMessage } from '@roj-ai/shared'
 import { CheckIcon } from 'lucide-react'
+import { useSessionStore } from '../../stores/session-store.js'
 
 interface AskUserMessageProps {
 	message: AskUserChatMessage
 }
 
 export function AskUserMessage({ message }: AskUserMessageProps) {
+	const laterAnswerRefused = useSessionStore((s) => s.questionSubmitStatus.get(message.questionId) === 'conflict')
+
 	return (
 		<div className="flex gap-3">
 			<div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-100 to-orange-100 flex items-center justify-center shrink-0 mt-0.5">
@@ -24,6 +27,11 @@ export function AskUserMessage({ message }: AskUserMessageProps) {
 									? message.answer
 									: JSON.stringify(message.answer)}</span>
 							</p>
+							{laterAnswerRefused && (
+								<p role="alert" className="mt-1 text-xs text-red-500">
+									The agent already had this answer. Your later one was not sent.
+								</p>
+							)}
 						</div>
 					)}
 				</div>

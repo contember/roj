@@ -2,7 +2,7 @@ import type { AskUserInputType, ChatMessage } from '@roj-ai/shared'
 import { AgentId, ChatMessageId, SessionId, UploadId } from '@roj-ai/shared'
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { api, configureProjectId, instanceApi, unwrap } from '@roj-ai/client'
+import { api, configureProjectId, instanceApi, RpcError, unwrap } from '@roj-ai/client'
 import { type ConnectionStatus, useConnectionStore } from './connection-store.js'
 
 function isChatMessage(msg: unknown): msg is ChatMessage {
@@ -32,7 +32,8 @@ interface PendingMessageData {
 	timestamp: number
 }
 
-export type QuestionSubmitStatus = 'idle' | 'submitting' | 'success' | 'error'
+/** `conflict`: the question was answered before with something else, which the agent keeps; the later answer was not taken. */
+export type QuestionSubmitStatus = 'idle' | 'submitting' | 'success' | 'error' | 'conflict'
 
 export interface PendingAttachment {
 	uploadId: string
@@ -262,12 +263,53 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
+	const submitStatus = new Map([...questionSubmitStatus].filter(([questionId, status]) => open.has(questionId) || status === 'conflict'))
+	for (const m of listed) {
+		// The user tried to send another answer than the one the agent has.
+		if (
+			m.type === 'ask_user' && m.answered && questionSubmitStatus.get(m.questionId) === 'error'
+			&& draftAnswers.has(m.questionId) && !isSameAnswer(draftAnswers.get(m.questionId), m.answer)
+		) submitStatus.set(m.questionId, 'conflict')
+	}
 	useSessionStore.setState({
 		messages,
 		pendingQuestions,
 		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
-		questionSubmitStatus: new Map([...questionSubmitStatus].filter(([questionId]) => open.has(questionId))),
+		questionSubmitStatus: submitStatus,
 	})
+}
+
+/** As JSON, the form in which an answer is sent and stored. */
+function isSameAnswer(a: unknown, b: unknown): boolean {
+	return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function isAnswerConflict(error: { type: string }): boolean {
+	return error.type === 'user_chat_answer_conflict'
+}
+
+/** A message whose sending failed, maybe only after the server took it. */
+interface UnconfirmedSend {
+	sessionId: SessionId
+	content: string
+	context: string | undefined
+	attachmentIds: ReadonlySet<string>
+	deliveryId: string
+}
+
+/** Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. */
+let unconfirmedSends: UnconfirmedSend[] = []
+
+/**
+ * Takes out the unconfirmed send that this one repeats. One with a file attached since is a new message: the server
+ * would take it for the first one and not deliver the file.
+ */
+function takeRepeatedSend(sessionId: SessionId, content: string, attachmentIds: readonly string[]): UnconfirmedSend | undefined {
+	const repeated = unconfirmedSends.find((send) =>
+		send.sessionId === sessionId && send.content === content && attachmentIds.every((id) => send.attachmentIds.has(id))
+	)
+	unconfirmedSends = unconfirmedSends.filter((send) => send !== repeated)
+	return repeated
 }
 
 /** Shows a message or question a notification brought, unless a read has listed it already, and keeps it through running reads. */
@@ -642,16 +684,30 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const message = { type: 'user_message' as const, messageId, content: displayContent, timestamp }
 		set({ messages: [...get().messages, message] })
 
+		// Use content or a placeholder if only attachments
+		const messageContent = content.trim() || (readyAttachments.length > 0 ? `[${readyAttachments.map((a) => a.filename).join(', ')}]` : '')
+		const repeated = takeRepeatedSend(sessionId, messageContent, sentAttachmentIds)
+		// The server compares the context too, so a repeat keeps the one it was first sent with.
+		const send: UnconfirmedSend = repeated ?? {
+			sessionId,
+			content: messageContent,
+			context: messageContext ?? undefined,
+			attachmentIds: new Set(sentAttachmentIds),
+			deliveryId: messageId,
+		}
+		const unconfirmedBefore = new Set(unconfirmedSends)
+
 		// Send via REST API
 		try {
-			// Use content or a placeholder if only attachments
-			const messageContent = content.trim() || (readyAttachments.length > 0 ? `[${readyAttachments.map((a) => a.filename).join(', ')}]` : '')
 			const accepted = unwrap(await api.call('user-chat.sendMessage', {
 				sessionId,
 				agentId: AgentId(entryAgentId),
-				content: messageContent,
-				context: messageContext ?? undefined,
+				content: send.content,
+				context: send.context,
+				deliveryId: send.deliveryId,
 			}))
+			// After another message, the same text as before is a new one.
+			if (!repeated) unconfirmedSends = unconfirmedSends.filter((other) => other.sessionId !== sessionId || !unconfirmedBefore.has(other))
 			// Remove from pending on success, and the attachments that went out with the message
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -675,6 +731,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
+			// A host that changes what it passes on would refuse every repeat of this delivery.
+			if (!(error instanceof RpcError && error.error.type === 'user_chat_delivery_conflict')) unconfirmedSends = [send, ...unconfirmedSends]
 			if (get().sessionId !== sessionId) return false
 			// Remove from pending and messages on error
 			const newPendingMessages = new Map(get().pendingMessages)
@@ -844,8 +902,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		} catch (error) {
 			console.error('Failed to answer question:', error)
 			if (get().sessionId !== sessionId) return
+			const conflict = error instanceof RpcError && isAnswerConflict(error.error)
 			const errorStatus = new Map(get().questionSubmitStatus)
-			errorStatus.set(questionId, 'error')
+			errorStatus.set(questionId, conflict ? 'conflict' : 'error')
+			// Closes the question with the answer the agent has.
+			if (conflict) refreshHistory(sessionId)
 			set({
 				questionSubmitStatus: errorStatus,
 				error: error instanceof Error ? error.message : 'Failed to answer question',
@@ -900,6 +961,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				questionSubmitStatus: errorStatus,
 				error: result.error.message,
 			})
+			// Which answers were refused shows only when the chat is read again; the rest of them landed.
+			if ('type' in result.error && isAnswerConflict(result.error)) refreshHistory(sessionId)
 			return
 		}
 
