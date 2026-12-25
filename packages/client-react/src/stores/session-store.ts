@@ -1180,47 +1180,61 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	},
 }))
 
-/** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. Returns the unsubscribe. */
+/** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. */
+function resyncAfterReconnect(): void {
+	const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
+	if (sessionId) {
+		// A loadSession while these are in flight makes them the wrong
+		// session's answers — same guard loadSession uses on its own writes.
+		const thisGeneration = loadGeneration
+		// Drop stale agent activity — we may have missed `idle` events while disconnected.
+		useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
+		fetchAllServiceUrls(sessionId)
+		// Chat notifications sent during the gap were never delivered.
+		refreshHistory(sessionId)
+		// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
+		const processingWhenListed = new Set(
+			[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),
+		)
+		api.call('uploads.listPending', { sessionId })
+			.then(result => {
+				if (thisGeneration !== loadGeneration) return
+				if (!result.ok) return
+				const { pendingAttachments } = useSessionStore.getState()
+				useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, processingWhenListed, result.value.uploads) })
+			})
+			.catch(() => {})
+		// Refetch session state
+		api.call('sessionState.get', { sessionId })
+			.then(result => {
+				if (thisGeneration !== loadGeneration) return
+				if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
+					useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
+				}
+			})
+			.catch(() => {})
+	}
+}
+
+const reconnectResyncUsers = new Set<symbol>()
+let stopReconnectResync: (() => void) | null = null
+
+/** Re-syncs the session after each reconnect, once however many hooks ask for it. Returns the unsubscribe. */
 export function subscribeToReconnectResync(): () => void {
-	return useConnectionStore.subscribe(
+	const user = Symbol('reconnect-resync')
+	reconnectResyncUsers.add(user)
+	stopReconnectResync ??= useConnectionStore.subscribe(
 		(s) => s.status,
 		(status, prevStatus) => {
-			if (status === 'connected' && prevStatus === 'reconnecting') {
-				const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
-				if (sessionId) {
-					// A loadSession while these are in flight makes them the wrong
-					// session's answers — same guard loadSession uses on its own writes.
-					const thisGeneration = loadGeneration
-					// Drop stale agent activity — we may have missed `idle` events while disconnected.
-					useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
-					fetchAllServiceUrls(sessionId)
-					// Chat notifications sent during the gap were never delivered.
-					refreshHistory(sessionId)
-					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
-					const processingWhenListed = new Set(
-						[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),
-					)
-					api.call('uploads.listPending', { sessionId })
-						.then(result => {
-							if (thisGeneration !== loadGeneration) return
-							if (!result.ok) return
-							const { pendingAttachments } = useSessionStore.getState()
-							useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, processingWhenListed, result.value.uploads) })
-						})
-						.catch(() => {})
-					// Refetch session state
-					api.call('sessionState.get', { sessionId })
-						.then(result => {
-							if (thisGeneration !== loadGeneration) return
-							if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
-								useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
-							}
-						})
-						.catch(() => {})
-				}
-			}
+			if (status === 'connected' && prevStatus === 'reconnecting') resyncAfterReconnect()
 		},
 	)
+	return () => {
+		reconnectResyncUsers.delete(user)
+		if (reconnectResyncUsers.size > 0) return
+		stopReconnectResync?.()
+		stopReconnectResync = null
+	}
 }
 
 /**
