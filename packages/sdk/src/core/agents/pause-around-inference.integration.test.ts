@@ -30,21 +30,24 @@ const entryOf = (session: TestSession): AgentId => {
 
 type Pause = () => Promise<void>
 
-/** Stores a pause late, so what the agent emits meanwhile waits behind it. */
+/** Stores a pause late, and can start one while the result of a hook is being stored. */
 class SlowPauseStore extends MemoryEventStore {
 	pauseArrived = false
 	whileStoringHookResult: Pause | undefined
 	override async append(sessionId: SessionId, event: DomainEvent): Promise<void> {
-		if (event.type === 'agent_paused') {
-			this.pauseArrived = true
-			await Bun.sleep(30)
-		}
 		if (event.type === 'handler_completed' && this.whileStoringHookResult) {
 			void this.whileStoringHookResult()
 			this.whileStoringHookResult = undefined
 			await Bun.sleep(30)
 		}
 		await super.append(sessionId, event)
+	}
+	override async appendBatch(sessionId: SessionId, events: DomainEvent[]): Promise<void> {
+		if (events.some((event) => event.type === 'agent_paused')) {
+			this.pauseArrived = true
+			await Bun.sleep(30)
+		}
+		await super.appendBatch(sessionId, events)
 	}
 }
 
@@ -105,6 +108,7 @@ describe('a pause made around a model call', () => {
 			if (++asked === 1) {
 				void pause()
 				await waitUntil(() => eventStore.pauseArrived, 'the pause reached the store')
+				expect(session.state.agents.get(entryOf(session))?.status).not.toBe('paused')
 			}
 			return null
 		}).build(), eventStore)

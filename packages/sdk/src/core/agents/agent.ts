@@ -1559,8 +1559,8 @@ export class Agent {
 
 		// Run plugin handlers with per-plugin isolation - first skip/pause wins
 		for (const plugin of this.plugins) {
-			// Paused by an earlier hook or meanwhile: the turn ends here, and a later hook could still make a paid call.
-			if (this.isPaused()) return null
+			// Paused by an earlier hook or meanwhile: the turn ends here, so a resume runs all hooks again.
+			if (this.isPaused()) return { action: 'pause' }
 			if (!plugin.agentHooks?.beforeInference) continue
 			try {
 				const ctx = {
