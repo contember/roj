@@ -79,6 +79,11 @@ interface OpenRouterUsage {
 	completion_tokens: number
 	total_tokens: number
 	cost?: number
+	/** The request ran on a provider key stored in the account: `cost` is then only OpenRouter's fee. */
+	is_byok?: boolean
+	cost_details?: {
+		upstream_inference_cost?: number | null
+	}
 	prompt_tokens_details?: {
 		cached_tokens?: number
 		cache_write_tokens?: number
@@ -86,6 +91,12 @@ interface OpenRouterUsage {
 	completion_tokens_details?: {
 		reasoning_tokens?: number
 	}
+}
+
+/** What the call cost the account in total, or undefined when the answer does not say. */
+function totalCost(usage: OpenRouterUsage | undefined): number | undefined {
+	const providerPrice = usage?.is_byok ? usage.cost_details?.upstream_inference_cost : undefined
+	return providerPrice == null ? usage?.cost : (usage?.cost ?? 0) + providerPrice
 }
 
 interface OpenRouterResponse {
@@ -257,7 +268,6 @@ export class OpenRouterProvider implements LLMProvider {
 
 				const promptTokens = data.usage?.prompt_tokens ?? 0
 				const completionTokens = data.usage?.completion_tokens ?? 0
-				const cost = data.usage?.cost
 
 				const metrics: LLMMetrics = {
 					promptTokens,
@@ -266,7 +276,7 @@ export class OpenRouterProvider implements LLMProvider {
 					latencyMs,
 					model: data.model,
 					provider: this.name,
-					cost,
+					cost: totalCost(data.usage),
 					cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens || undefined,
 					cacheWriteTokens: data.usage?.prompt_tokens_details?.cache_write_tokens || undefined,
 					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
@@ -279,7 +289,7 @@ export class OpenRouterProvider implements LLMProvider {
 				}
 				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, metrics))
 				if (choice.finish_reason === 'error' && !hasAnswer) {
-					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering', metrics: data.usage && metrics })
 				}
 
 				return Ok({

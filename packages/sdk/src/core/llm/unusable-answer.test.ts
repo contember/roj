@@ -46,7 +46,7 @@ describe('answers that cannot be used', () => {
 
 	test('OpenRouter: a provider failure without an answer is a retryable error', async () => {
 		expect(await openRouter({ message: { content: '' }, finish_reason: 'error', error: { message: 'Upstream overloaded' } }))
-			.toMatchObject({ ok: false, error: { type: 'server_error', message: 'Upstream overloaded' } })
+			.toMatchObject({ ok: false, error: { type: 'server_error', message: 'Upstream overloaded', metrics: { promptTokens: 10 } } })
 		expect(await openRouter({ message: { content: 'Partial' }, finish_reason: 'error' }))
 			.toMatchObject({ ok: true, value: { content: 'Partial', finishReason: 'error' } })
 	})
