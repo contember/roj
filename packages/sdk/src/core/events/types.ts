@@ -54,9 +54,10 @@ export const createEventsFactory = <TEvents extends EventsMap>(_args: { events: 
 	return {
 		create: (type, input) => ({
 			type,
+			// Before the input: an event that declares its own timestamp keeps the one its caller also passes on.
+			timestamp: Date.now(),
 			...input,
 			...({} as TheBrand<'Event'>),
-			timestamp: Date.now(),
 		}),
 		EventType: undefined!,
 		Events: undefined!,
