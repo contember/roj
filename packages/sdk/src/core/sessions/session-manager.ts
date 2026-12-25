@@ -1552,6 +1552,7 @@ export class SessionManager {
 			// Before the ready hooks, so nothing they start can act on the work first; a failure disposes the runtime.
 			if (opts.holdInterruptedWork) await this.pauseUnresumedAgents(session)
 			this.assertAdmission(entry.tenure)
+			session.pauseAgentsWithoutDefinition()
 
 			// Skipped for closed sessions to preserve event log immutability.
 			if (!opts.skipReadyHooks) await session.callSessionReadyHooks({ resumeInterruptedWork: opts.holdInterruptedWork !== true })

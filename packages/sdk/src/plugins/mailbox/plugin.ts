@@ -15,9 +15,13 @@ import type { InferenceFailure } from "~/core/llm/schema.js";
 import { llmEvents } from "~/core/llm/state.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
 import type { SessionContext } from "~/core/sessions/context.js";
+import { selectPluginState } from "~/core/sessions/reducer.js";
+import type { SessionState } from "~/core/sessions/state.js";
 import { createTool } from "~/core/tools/definition.js";
 import type { ToolError } from "~/core/tools/index.js";
 import { Err, Ok } from "~/lib/utils/result.js";
+import { hasOpenQuestion, hasPendingUserInput } from "~/plugins/user-chat/plugin.js";
+import type { WorkerEntry, WorkerId } from "~/plugins/workers/worker.js";
 import { canCommunicateWith, getCommunicableAgents } from "./helpers.js";
 import {
 	CHILD_REPORTING_SECTION,
@@ -58,49 +62,81 @@ function describeFailure(error: string, failure: InferenceFailure | undefined): 
 type MissingAgentReporting = Pick<
 	SessionContext,
 	"getSessionState" | "emitEvents" | "reserveMailboxMessageSequence"
-> & { scheduleAgent: (agentId: AgentId) => void };
+> & { scheduleAgent: (agentId: AgentId) => void; pluginContext: MailboxPluginContext };
 
-/** Tells the parent of an agent without a definition, once, that the agent will not answer. */
+interface MailboxPluginContext {
+	/** Agents whose report is being written, so a concurrent one does not repeat it. */
+	reporting: Set<AgentId>;
+}
+
+/**
+ * Tells, once, the nearest defined agent above one without a definition that no answer will come from that branch.
+ * The report names the child of that agent, the one it knows.
+ */
 async function reportMissingAgent(ctx: MissingAgentReporting, agentId: AgentId): Promise<void> {
 	const state = ctx.getSessionState();
-	const agent = state.agents.get(agentId);
-	if (!agent?.definitionMissing || !agent.parentId) return;
-	const parent = state.agents.get(agent.parentId);
-	// A parent that is missing too hears of it once it is back.
-	if (!parent || parent.definitionMissing) return;
-	if (selectMailboxState(state).reportedMissing?.has(agentId)) return;
+	let agent = state.agents.get(agentId);
+	if (!agent?.definitionMissing) return;
+	let parent = agent.parentId ? state.agents.get(agent.parentId) : undefined;
+	while (parent?.definitionMissing) {
+		agent = parent;
+		parent = agent.parentId ? state.agents.get(agent.parentId) : undefined;
+	}
+	const { reporting } = ctx.pluginContext;
+	if (!parent || reporting.has(agent.id) || selectMailboxState(state).reportedMissing?.has(agent.id)) return;
 
-	const sequence = ctx.reserveMailboxMessageSequence();
-	await ctx.emitEvents([
-		mailboxEvents.create("mailbox_message", {
-			toAgentId: parent.id,
-			sequence,
-			message: {
-				id: generateMessageId(sequence),
-				from: agentId,
-				content: describePause(agentId, agent.pauseMessage),
-				timestamp: Date.now(),
-				consumed: false,
-			},
-		}),
-		mailboxEvents.create("missing_agent_reported", { agentId }),
-	]);
+	reporting.add(agent.id);
+	try {
+		const sequence = ctx.reserveMailboxMessageSequence();
+		await ctx.emitEvents([
+			mailboxEvents.create("mailbox_message", {
+				toAgentId: parent.id,
+				sequence,
+				message: {
+					id: generateMessageId(sequence),
+					from: agent.id,
+					content: describePause(agent.id, agent.pauseMessage),
+					timestamp: Date.now(),
+					consumed: false,
+				},
+			}),
+			mailboxEvents.create("missing_agent_reported", { agentId: agent.id, parentId: parent.id }),
+		]);
+	} finally {
+		reporting.delete(agent.id);
+	}
 	ctx.scheduleAgent(parent.id);
 }
 
-/** Reports every agent without a definition that its parent may be waiting for. */
-async function reportMissingAgents(ctx: MissingAgentReporting): Promise<void> {
+/** Whether an agent without a definition has something left to do or to wait for, so its parent may wait for it. */
+function isUnfinished(state: SessionState, agentId: AgentId): boolean {
+	const workers = selectPluginState<ReadonlyMap<WorkerId, WorkerEntry>>(state, "workers");
+	return state.agents.get(agentId)?.definitionMissing?.hadWork === true
+		|| getAgentUnconsumedMailbox(selectMailboxState(state), agentId).length > 0
+		|| hasPendingUserInput(state, agentId)
+		|| hasOpenQuestion(state, agentId)
+		|| [...workers?.values() ?? []].some((worker) => worker.agentId === agentId && (worker.status === "running" || worker.status === "paused"));
+}
+
+/** Reports every agent without a definition that its parent may be waiting for. What a restore holds waits for `released`. */
+async function reportMissingAgents(ctx: MissingAgentReporting, { released }: { released: boolean }): Promise<void> {
 	const state = ctx.getSessionState();
 	for (const agent of state.agents.values()) {
-		if (!agent.definitionMissing) continue;
-		if (!agent.definitionMissing.hadWork && getAgentUnconsumedMailbox(selectMailboxState(state), agent.id).length === 0) continue;
-		await reportMissingAgent(ctx, agent.id);
+		if (!agent.definitionMissing || (agent.definitionMissing.held && !released)) continue;
+		if (isUnfinished(state, agent.id)) await reportMissingAgent(ctx, agent.id);
 	}
 }
 
 /** What a parent reads when its child paused. */
 function describePause(agentId: AgentId, reason: string | undefined): string {
 	return `<child-paused agent="${agentId}">${reason ?? "no reason given"}</child-paused>`;
+}
+
+function withoutReport(state: MailboxPluginState, agentId: AgentId): MailboxPluginState {
+	if (!state.reportedMissing?.has(agentId)) return state;
+	const reportedMissing = new Map(state.reportedMissing);
+	reportedMissing.delete(agentId);
+	return { ...state, reportedMissing };
 }
 
 export const mailboxPlugin = definePlugin("mailbox")
@@ -126,8 +162,10 @@ export const mailboxPlugin = definePlugin("mailbox")
 						event.sequence ?? 0,
 						parsedSequence ? Number(parsedSequence[1]) : (state.messageSequence ?? 0) + 1,
 					);
+					// New work from the parent that was told: the next absence is news again.
+					const answered = state.reportedMissing?.get(event.toAgentId) === event.message.from;
 					return {
-						...state,
+						...(answered ? withoutReport(state, event.toAgentId) : state),
 						agentMailboxes: newMailboxes,
 						messageSequence,
 					};
@@ -145,20 +183,17 @@ export const mailboxPlugin = definePlugin("mailbox")
 				}
 
 				case "missing_agent_reported":
-					return { ...state, reportedMissing: new Set(state.reportedMissing).add(event.agentId) };
+					return { ...state, reportedMissing: new Map(state.reportedMissing).set(event.agentId, event.parentId) };
 
-				case "inference_started": {
-					if (!state.reportedMissing?.has(event.agentId)) return state;
-					const reportedMissing = new Set(state.reportedMissing);
-					reportedMissing.delete(event.agentId);
-					return { ...state, reportedMissing };
-				}
+				case "inference_started":
+					return withoutReport(state, event.agentId);
 
 				default:
 					return state;
 			}
 		},
 	})
+	.context(async (): Promise<MailboxPluginContext> => ({ reporting: new Set() }))
 	.method("send", {
 		input: z.object({
 			fromAgentId: agentIdSchema.optional(),
@@ -198,9 +233,9 @@ export const mailboxPlugin = definePlugin("mailbox")
 				}
 				from = fromAgentId;
 
-				// Its parent would wait for an answer that cannot come. A child's report is kept for when the agent is back.
+				// The sender would wait for an answer that cannot come. A child's report is kept for when the agent is back.
 				const target = ctx.getSessionState().agents.get(toAgentId);
-				const refusal = target?.parentId === fromAgentId ? missingDefinitionRefusal(target) : null;
+				const refusal = target && ctx.getSessionState().agents.get(fromAgentId)?.parentId !== toAgentId ? missingDefinitionRefusal(target) : null;
 				if (refusal !== null) return Err(ValidationErrors.invalid(refusal));
 			}
 
@@ -266,10 +301,10 @@ export const mailboxPlugin = definePlugin("mailbox")
 		},
 	})
 	.sessionHook("onSessionReady", async (ctx) => {
-		if (ctx.resumeInterruptedWork) await reportMissingAgents(ctx);
+		if (ctx.resumeInterruptedWork) await reportMissingAgents(ctx, { released: false });
 	})
 	.sessionHook("onHoldRelease", async (ctx) => {
-		await reportMissingAgents(ctx);
+		await reportMissingAgents(ctx, { released: true });
 	})
 	.hook("onComplete", async (ctx) => {
 		if (!ctx.agentState.parentId) return null;

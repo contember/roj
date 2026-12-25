@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import z from 'zod/v4'
-import { type AgentId, agentIdSchema } from '~/core/agents/schema.js'
+import { COMMUNICATOR_ROLE } from '~/core/agents/agent-roles.js'
+import { AgentId, agentIdSchema } from '~/core/agents/schema.js'
 import { agentEvents, agentStopSchema } from '~/core/agents/state.js'
 import { MemoryEventStore } from '~/core/events/memory.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { InferenceRequest } from '~/core/llm/provider.js'
+import type { SessionId } from '~/core/sessions/schema.js'
+import { MessageId } from '~/plugins/mailbox/schema.js'
+import { mailboxEvents } from '~/plugins/mailbox/state.js'
+import { userChatEvents } from '~/plugins/user-chat/plugin.js'
+import { ChatMessageId } from '~/plugins/user-chat/schema.js'
+import { workerEvents, workerPlugin } from '~/plugins/workers/index.js'
+import { WorkerId } from '~/plugins/workers/worker.js'
 import { createTestPreset, TestHarness, type TestSession } from '~/testing/index.js'
 
 const harnesses: TestHarness[] = []
@@ -22,7 +30,8 @@ function start(eventStore: MemoryEventStore, agents = [WORKER, HELPER]) {
 	const requests: InferenceRequest[] = []
 	const harness = new TestHarness({
 		eventStore,
-		presets: [createTestPreset({ orchestratorSystem: 'You are the lead.', agents })],
+		systemPlugins: [workerPlugin],
+		presets: [createTestPreset({ orchestratorSystem: 'You are the lead.', agents, plugins: [workerPlugin.configure({ workers: [] })] })],
 		llmProvider: new MockLLMProvider((request) => {
 			requests.push(request)
 			return { content: 'Fine.', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
@@ -82,6 +91,9 @@ const stopsOf = async (session: TestSession) => {
 	const result = await session.callPluginMethod('sessions.get', {})
 	if (!result.ok) throw new Error(result.error.message)
 	return z.object({ stoppedAgents: z.array(agentStopSchema) }).parse(result.value).stoppedAgents
+}
+const append = async (eventStore: MemoryEventStore, sessionId: SessionId, ...events: Parameters<typeof withSessionId>[1][]) => {
+	for (const event of events) await eventStore.append(sessionId, withSessionId(sessionId, event))
 }
 const mentions = (requests: InferenceRequest[], text: string) => JSON.stringify(requests.at(-1)?.messages ?? []).split(text).length - 1
 const reportsIn = async (eventStore: MemoryEventStore, session: TestSession) =>
@@ -196,6 +208,104 @@ describe('a stored session whose agent is not in the preset any more', () => {
 
 		await session.sendMessage('Go on')
 		await waitUntil(() => mentions(callsOf('lead'), REASON) === 1, 'the lead read the report')
+	})
+
+	it('tells the lead when the chain below it is gone and only the end of it has work', async () => {
+		const { eventStore, sessionId, workerId, helperId } = await storedSession({ busy: false })
+		await append(eventStore, sessionId, agentEvents.create('agent_resumed', { agentId: helperId }))
+		const { harness, callsOf } = start(eventStore, [])
+		const session = await harness.openSession(sessionId)
+		await waitUntil(() => callsOf('lead').length === 1, 'the lead read the report')
+		expect(mentions(callsOf('lead'), `child-paused agent=\\"${workerId}`)).toBe(1)
+		expect(await reportsIn(eventStore, session)).toHaveLength(1)
+	})
+
+	it.each([
+		['a question the user has not answered', (workerId: AgentId) => [
+			userChatEvents.create('user_question_asked', { agentId: workerId, messageId: ChatMessageId('m90'), question: 'Which tone?', inputType: { type: 'text' } }),
+		]],
+		['a message from the user it has not read', (workerId: AgentId) => [
+			userChatEvents.create('user_chat_message_received', { agentId: workerId, messageId: ChatMessageId('m90'), content: 'Shorter, please', timestamp: Date.now() }),
+		]],
+		['a background worker', (workerId: AgentId) => [
+			workerEvents.create('worker_started', { workerId: WorkerId('w1'), agentId: workerId, workerType: 'crawl', config: {} }),
+		]],
+	])('tells the parent when the agent ended its turn with %s', async (_what, eventsFor) => {
+		const { eventStore, sessionId, workerId } = await storedSession({ busy: false })
+		await append(eventStore, sessionId, ...eventsFor(workerId))
+		const { harness, callsOf } = start(eventStore, [HELPER])
+		await harness.openSession(sessionId)
+		await waitUntil(() => mentions(callsOf('lead'), REASON) === 1, 'the lead read the report')
+	})
+
+	it.each([['before', [WORKER, HELPER]], ['after', [HELPER]]])(
+		'keeps the hold over a later load when the definition was gone %s it',
+		async (_when, agentsOfHeldLoad) => {
+			const { eventStore, sessionId, leadId, workerId } = await storedSession({ busy: true })
+			const held = start(eventStore, agentsOfHeldLoad)
+			await held.harness.sessionManager.loadAllSessions({ resume: false })
+			expect((await held.harness.openSession(sessionId)).state.agents.get(leadId)?.status).not.toBe('paused')
+			await held.harness.shutdown()
+
+			const without = start(eventStore, [HELPER])
+			const session = await without.harness.openSession(sessionId)
+			await Bun.sleep(50)
+			expect(without.callsOf('lead')).toHaveLength(0)
+			await without.harness.shutdown()
+
+			const again = start(eventStore)
+			await again.harness.openSession(sessionId)
+			await Bun.sleep(50)
+			expect(again.callsOf('worker')).toHaveLength(0)
+			await again.harness.shutdown()
+
+			const last = start(eventStore, [HELPER])
+			const released = await last.harness.openSession(sessionId)
+			await released.sendMessage('Go on')
+			await waitUntil(() => mentions(last.callsOf('lead'), REASON) === 1, 'the lead read the report')
+			expect(released.state.agents.get(workerId)?.status).toBe('paused')
+			expect(await reportsIn(eventStore, session)).toHaveLength(1)
+		},
+	)
+
+	it('tells the parent once when two children report to the agent at the same time', async () => {
+		const { eventStore, sessionId, workerId, helperId } = await storedSession({ busy: false })
+		const { harness } = start(eventStore, [HELPER])
+		const session = await harness.openSession(sessionId)
+		const send = () => session.callPluginMethod('mailbox.send', { fromAgentId: helperId, toAgentId: workerId, content: 'Links are fine' })
+		await Promise.all([send(), send()])
+		expect(await reportsIn(eventStore, session)).toHaveLength(1)
+	})
+
+	it('reports again when the agent is gone before it started on new work', async () => {
+		const { eventStore, sessionId, leadId, workerId } = await storedSession({ busy: true })
+		const without = start(eventStore, [HELPER])
+		await without.harness.openSession(sessionId)
+		await waitUntil(() => without.callsOf('lead').length === 1, 'the lead read the report')
+		await without.harness.shutdown()
+		await append(eventStore, sessionId, mailboxEvents.create('mailbox_message', {
+			toAgentId: workerId,
+			message: { id: MessageId('m900'), from: leadId, content: 'Another try', timestamp: Date.now(), consumed: false },
+		}))
+
+		const gone = start(eventStore, [HELPER])
+		await gone.harness.openSession(sessionId)
+		await waitUntil(() => gone.callsOf('lead').length === 1, 'the lead read the second report')
+	})
+
+	it('refuses to start an agent under it', async () => {
+		const { eventStore, sessionId, workerId } = await storedSession({ busy: false })
+		const session = await start(eventStore, [HELPER]).harness.openSession(sessionId)
+		const spawned = await session.callPluginMethod('agents.spawn', { definitionName: 'helper', parentId: workerId, message: 'Go' })
+		expect(spawned).toMatchObject({ ok: false, error: { message: expect.stringContaining(REASON) } })
+	})
+
+	it('refuses a message of the orchestrator to a communicator the preset does not have', async () => {
+		const { eventStore, sessionId, leadId } = await storedSession({ busy: false })
+		await append(eventStore, sessionId, agentEvents.create('agent_spawned', { agentId: AgentId('communicator_1'), definitionName: COMMUNICATOR_ROLE, parentId: null }))
+		const session = await start(eventStore).harness.openSession(sessionId)
+		const sent = await session.callPluginMethod('mailbox.send', { fromAgentId: leadId, toAgentId: 'communicator_1', content: 'Tell the user' })
+		expect(sent).toMatchObject({ ok: false, error: { message: expect.stringContaining(REASON) } })
 	})
 
 	it('can be forked', async () => {

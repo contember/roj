@@ -293,9 +293,10 @@ export interface AgentState {
 	pausedAt?: number
 	/**
 	 * The preset does not define the agent, so this runtime keeps it paused. Never in the log: the agent goes on once a
-	 * preset defines it again. `hadWork` tells whether it stopped short of finishing, so its parent may wait for it.
+	 * preset defines it again. `hadWork`: it stopped inside a turn. `held`: a restore's hold paused it before, until
+	 * `Session.releaseHold`.
 	 */
-	definitionMissing?: { hadWork: boolean }
+	definitionMissing?: { hadWork: boolean; held: boolean }
 	/**
 	 * The failure that opened the current inference-failure episode (a repeat keeps the first, as `onError` reports only
 	 * that one), until a turn commits. A restart keeps it: resetting the agent does not answer the input that failed.
@@ -398,7 +399,10 @@ export const pauseWithoutDefinition = (agent: AgentState, at: number): AgentStat
 	pauseInferenceFailure: undefined,
 	pauseResumesOnInput: undefined,
 	pausedAt: at,
-	definitionMissing: { hadWork: agent.status === 'paused' ? agent.pauseResumesOnInput === true : agent.completionHandled !== true },
+	definitionMissing: {
+		hadWork: agent.status === 'paused' ? agent.pauseResumesOnInput === true : agent.completionHandled !== true,
+		held: agent.pauseResumesOnInput === true,
+	},
 })
 
 /** Why nothing can run or change an agent the preset does not define. Null for any other agent. */

@@ -425,6 +425,15 @@ export class Session {
 		return Ok(paused)
 	}
 
+	/** Keep every agent the preset does not define paused, in this runtime only. After a hold, which goes to the log. */
+	pauseAgentsWithoutDefinition(): void {
+		for (const [agentId, { definitionName }] of this.state.agents) {
+			if (this.getAgentConfig(definitionName)) continue
+			this.logger.warn('Agent definition not found, keeping the agent paused', { sessionId: this.id, agentId, definitionName })
+			this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
+		}
+	}
+
 	/**
 	 * Pause an agent manually via API.
 	 */
@@ -895,10 +904,6 @@ export class Session {
 	 */
 	private initializeAgents(): void {
 		for (const [agentId, agentState] of this.state.agents) {
-			if (!this.getAgentConfig(agentState.definitionName)) {
-				this.logger.warn('Agent definition not found, keeping the agent paused', { sessionId: this.id, agentId, definitionName: agentState.definitionName })
-				this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
-			}
 			const agent = this.createAgent(agentState)
 			this.agents.set(agentId, agent)
 		}

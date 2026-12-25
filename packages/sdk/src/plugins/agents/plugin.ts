@@ -255,9 +255,12 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 			const parentId = AgentId(input.parentId)
 
 			// Validate parent exists
-			if (!ctx.sessionState.agents.has(parentId)) {
+			const parent = ctx.sessionState.agents.get(parentId)
+			if (!parent) {
 				return Err(AgentErrors.notFound(String(parentId)))
 			}
+			const refusal = missingDefinitionRefusal(parent)
+			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 			// Validate definition exists
 			if (!ctx.pluginConfig.agentDefinitions.has(input.definitionName)) {
