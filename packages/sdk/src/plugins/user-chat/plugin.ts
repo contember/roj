@@ -208,6 +208,14 @@ function deliveryConflict(): DomainError {
 	);
 }
 
+function answerConflict(): DomainError {
+	return createDomainError(
+		"user_chat_answer_conflict",
+		"The question was already answered with a different answer",
+		409,
+	);
+}
+
 async function deliveryFingerprint(
 	content: string,
 	context: string | undefined,
@@ -902,11 +910,13 @@ export const userChatPlugin = definePlugin("user-chat")
 		}),
 		output: z.object({}),
 		handler: async (ctx, input) => {
-			// A retried batch resubmits answers that already landed; the agent must see one.
+			// A retried batch resubmits answers that already landed; the agent must see one, and a changed one is refused.
 			const asked = ctx.pluginState.messages.find(
 				(msg) => msg.type === "ask_user" && msg.questionId === input.questionId,
 			);
 			const landed = asked?.type === "ask_user" && asked.answered;
+			// As JSON, the form in which an answer is sent and stored.
+			if (landed && JSON.stringify(asked.answer) !== JSON.stringify(input.answer)) return Err(answerConflict());
 			// No agent of a closed session runs, so a repeat only confirms the answer and a new one is refused.
 			if (isClosed(ctx.getSessionState())) {
 				return landed ? Ok({}) : Err(SessionErrors.closed(String(ctx.sessionId)));
