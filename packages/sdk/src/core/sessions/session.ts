@@ -11,7 +11,7 @@ import z4 from 'zod/v4'
 import { COMMUNICATOR_ROLE, ORCHESTRATOR_ROLE } from '~/core/agents/agent-roles.js'
 import { AgentId, generateAgentId } from '~/core/agents/schema.js'
 import type { AgentState } from '~/core/agents/state.js'
-import { agentEvents, getChildren, resumeRefusal } from '~/core/agents/state.js'
+import { agentEvents, getChildren, pauseWithoutDefinition, resumeRefusal } from '~/core/agents/state.js'
 import { AgentErrors, createDomainError, type DomainError, MethodErrors, SessionErrors, ValidationErrors } from '~/core/errors.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent } from '~/core/events/types.js'
@@ -508,6 +508,9 @@ export class Session {
 		const parentState = this.store.getAgentState(parentId)
 		if (parentState) {
 			const parentConfig = this.getAgentConfig(parentState.definitionName)
+			if (!parentConfig) {
+				return Err(ValidationErrors.invalid(`Agent definition not found: ${parentState.definitionName}`))
+			}
 			if (parentConfig.spawnableAgents.length > 0 && !parentConfig.spawnableAgents.includes(definitionName)) {
 				return Err(ValidationErrors.invalid(`Agent '${parentState.definitionName}' is not authorized to spawn '${definitionName}'`))
 			}
@@ -892,6 +895,10 @@ export class Session {
 	 */
 	private initializeAgents(): void {
 		for (const [agentId, agentState] of this.state.agents) {
+			if (!this.getAgentConfig(agentState.definitionName)) {
+				this.logger.warn('Agent definition not found, keeping the agent paused', { sessionId: this.id, agentId, definitionName: agentState.definitionName })
+				this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
+			}
 			const agent = this.createAgent(agentState)
 			this.agents.set(agentId, agent)
 		}
@@ -901,7 +908,9 @@ export class Session {
 	 * Create an Agent instance from state.
 	 */
 	private createAgent(agentState: AgentState): Agent {
+		// An agent without a definition stays paused, so nothing of this empty config reaches a model.
 		const config = this.getAgentConfig(agentState.definitionName)
+			?? { systemPrompt: '', model: this.preset.orchestrator.model, spawnableAgents: [] }
 
 		// Filter plugins by isEnabled for this specific agent
 		const agentPlugins = this.plugins.filter((plugin) => {
@@ -1312,10 +1321,10 @@ export class Session {
 	}
 
 	/**
-	 * Get agent config from preset definition.
+	 * Get agent config from preset definition, or null when the preset does not define the agent.
 	 * Tools are provided by plugins (Agent collects from plugins).
 	 */
-	private getAgentConfig(definitionName: string): AgentConfig {
+	private getAgentConfig(definitionName: string): AgentConfig | null {
 		const withServicePluginConfig = (
 			config: { services?: { type: string; agentVisible?: boolean }[]; plugins?: AgentPluginConfig[] },
 		): AgentPluginConfig[] | undefined => {
@@ -1365,9 +1374,7 @@ export class Session {
 		}
 
 		const agentDef = this.preset.agents.find((a) => a.name === definitionName)
-		if (!agentDef) {
-			throw new Error(`Agent definition not found: ${definitionName}`)
-		}
+		if (!agentDef) return null
 
 		return {
 			systemPrompt: agentDef.system,

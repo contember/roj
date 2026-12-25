@@ -9,10 +9,12 @@
 import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
-import { closedTurnAdvice } from "~/core/agents/state.js";
+import { closedTurnAdvice, missingDefinitionRefusal } from "~/core/agents/state.js";
 import { SessionErrors, ValidationErrors } from "~/core/errors.js";
 import type { InferenceFailure } from "~/core/llm/schema.js";
+import { llmEvents } from "~/core/llm/state.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
+import type { SessionContext } from "~/core/sessions/context.js";
 import { createTool } from "~/core/tools/definition.js";
 import type { ToolError } from "~/core/tools/index.js";
 import { Err, Ok } from "~/lib/utils/result.js";
@@ -27,6 +29,7 @@ import {
 import {
 	getAgentUnconsumedMailbox,
 	type MailboxPluginState,
+	selectMailboxState,
 } from "./query.js";
 import { generateMessageId, type MessageId } from "./schema.js";
 import type { MailboxMessage, MailboxMessageSender } from "./schema.js";
@@ -52,11 +55,59 @@ function describeFailure(error: string, failure: InferenceFailure | undefined): 
 	return advice === null ? report : `${report}. ${advice}`;
 }
 
+type MissingAgentReporting = Pick<
+	SessionContext,
+	"getSessionState" | "emitEvents" | "reserveMailboxMessageSequence"
+> & { scheduleAgent: (agentId: AgentId) => void };
+
+/** Tells the parent of an agent without a definition, once, that the agent will not answer. */
+async function reportMissingAgent(ctx: MissingAgentReporting, agentId: AgentId): Promise<void> {
+	const state = ctx.getSessionState();
+	const agent = state.agents.get(agentId);
+	if (!agent?.definitionMissing || !agent.parentId) return;
+	const parent = state.agents.get(agent.parentId);
+	// A parent that is missing too hears of it once it is back.
+	if (!parent || parent.definitionMissing) return;
+	if (selectMailboxState(state).reportedMissing?.has(agentId)) return;
+
+	const sequence = ctx.reserveMailboxMessageSequence();
+	await ctx.emitEvents([
+		mailboxEvents.create("mailbox_message", {
+			toAgentId: parent.id,
+			sequence,
+			message: {
+				id: generateMessageId(sequence),
+				from: agentId,
+				content: describePause(agentId, agent.pauseMessage),
+				timestamp: Date.now(),
+				consumed: false,
+			},
+		}),
+		mailboxEvents.create("missing_agent_reported", { agentId }),
+	]);
+	ctx.scheduleAgent(parent.id);
+}
+
+/** Reports every agent without a definition that its parent may be waiting for. */
+async function reportMissingAgents(ctx: MissingAgentReporting): Promise<void> {
+	const state = ctx.getSessionState();
+	for (const agent of state.agents.values()) {
+		if (!agent.definitionMissing) continue;
+		if (!agent.definitionMissing.hadWork && getAgentUnconsumedMailbox(selectMailboxState(state), agent.id).length === 0) continue;
+		await reportMissingAgent(ctx, agent.id);
+	}
+}
+
+/** What a parent reads when its child paused. */
+function describePause(agentId: AgentId, reason: string | undefined): string {
+	return `<child-paused agent="${agentId}">${reason ?? "no reason given"}</child-paused>`;
+}
+
 export const mailboxPlugin = definePlugin("mailbox")
 	.order(30)
 	.pluginConfig<MailboxPresetConfig>()
 	.agentConfig<MailboxAgentConfig>()
-	.events([mailboxEvents])
+	.events([mailboxEvents, llmEvents])
 	.state<MailboxPluginState>({
 		key: "mailbox",
 		initial: (): MailboxPluginState => ({
@@ -91,6 +142,16 @@ export const mailboxPlugin = definePlugin("mailbox")
 					if (remaining.length === 0) newMailboxes.delete(event.agentId);
 					else newMailboxes.set(event.agentId, remaining);
 					return { ...state, agentMailboxes: newMailboxes };
+				}
+
+				case "missing_agent_reported":
+					return { ...state, reportedMissing: new Set(state.reportedMissing).add(event.agentId) };
+
+				case "inference_started": {
+					if (!state.reportedMissing?.has(event.agentId)) return state;
+					const reportedMissing = new Set(state.reportedMissing);
+					reportedMissing.delete(event.agentId);
+					return { ...state, reportedMissing };
 				}
 
 				default:
@@ -136,6 +197,11 @@ export const mailboxPlugin = definePlugin("mailbox")
 					);
 				}
 				from = fromAgentId;
+
+				// Its parent would wait for an answer that cannot come. A child's report is kept for when the agent is back.
+				const target = ctx.getSessionState().agents.get(toAgentId);
+				const refusal = target?.parentId === fromAgentId ? missingDefinitionRefusal(target) : null;
+				if (refusal !== null) return Err(ValidationErrors.invalid(refusal));
 			}
 
 			let sequence: number;
@@ -162,6 +228,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 			);
 
 			ctx.scheduleAgent(toAgentId);
+			await reportMissingAgent(ctx, toAgentId);
 
 			return Ok({ messageId });
 		},
@@ -197,6 +264,12 @@ export const mailboxPlugin = definePlugin("mailbox")
 				}),
 			);
 		},
+	})
+	.sessionHook("onSessionReady", async (ctx) => {
+		if (ctx.resumeInterruptedWork) await reportMissingAgents(ctx);
+	})
+	.sessionHook("onHoldRelease", async (ctx) => {
+		await reportMissingAgents(ctx);
 	})
 	.hook("onComplete", async (ctx) => {
 		if (!ctx.agentState.parentId) return null;
@@ -248,7 +321,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 		await ctx.self.send({
 			fromAgentId: ctx.agentId,
 			toAgentId: parentId,
-			content: `<child-paused agent="${ctx.agentId}">${ctx.reason ?? "no reason given"}</child-paused>`,
+			content: describePause(ctx.agentId, ctx.reason),
 		});
 		return null;
 	})
