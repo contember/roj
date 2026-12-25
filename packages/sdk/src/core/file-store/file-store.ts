@@ -386,20 +386,21 @@ export function toAgentPath(
 ): string {
 	if (!sandboxed) return realPath
 
+	const target = resolve(realPath)
 	const normalizedSession = resolve(sessionDir)
 	const normalizedWorkspace = workspaceDir ? resolve(workspaceDir) : null
 
 	// Try workspace first (more specific match if workspace is inside session)
 	if (normalizedWorkspace) {
-		if (realPath === normalizedWorkspace) return VIRTUAL_WORKSPACE
-		if (realPath.startsWith(normalizedWorkspace + '/')) {
-			return VIRTUAL_WORKSPACE + realPath.slice(normalizedWorkspace.length)
+		if (target === normalizedWorkspace) return VIRTUAL_WORKSPACE
+		if (target.startsWith(normalizedWorkspace + '/')) {
+			return VIRTUAL_WORKSPACE + target.slice(normalizedWorkspace.length)
 		}
 	}
 
-	if (realPath === normalizedSession) return VIRTUAL_SESSION
-	if (realPath.startsWith(normalizedSession + '/')) {
-		return VIRTUAL_SESSION + realPath.slice(normalizedSession.length)
+	if (target === normalizedSession) return VIRTUAL_SESSION
+	if (target.startsWith(normalizedSession + '/')) {
+		return VIRTUAL_SESSION + target.slice(normalizedSession.length)
 	}
 
 	// Path is outside known roots - return as-is
