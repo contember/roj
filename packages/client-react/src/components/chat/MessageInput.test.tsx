@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { SessionId } from '@roj-ai/shared'
 import { JSDOM } from 'jsdom'
+import type { ReactNode } from 'react'
 
 import { useSessionStore } from '../../stores/session-store.js'
 
@@ -15,6 +16,7 @@ let MessageInput: typeof import('./MessageInput.js').MessageInput
 
 /** The sends the server got, oldest first; the test answers each. */
 let sends: Array<{ content: string; accept: () => void; lose: () => void }>
+let render: (field: ReactNode) => Promise<void>
 let cleanup = () => {}
 
 beforeAll(async () => {
@@ -55,7 +57,8 @@ beforeEach(async () => {
 		log.mockRestore()
 		useSessionStore.setState(initialState, true)
 	}
-	await act(async () => root.render(<MessageInput />))
+	render = (field) => act(async () => root.render(field))
+	await render(<MessageInput />)
 })
 
 afterEach(() => cleanup())
@@ -155,10 +158,85 @@ describe('the text of a message', () => {
 		await answer(sends[0].lose)
 		expect(field().value).toBe('For the second')
 
-		await type('')
 		await act(async () => useSessionStore.setState({ sessionId: SessionId('session-1') }))
 		expect(field().value).toBe('For the first')
 	})
+})
+
+describe('the text in a host that hides the field or opens another session', () => {
+	const question = { questionId: 'q1', question: 'Which colour?', inputType: { type: 'text' as const }, timestamp: 1 }
+
+	/** Shows the field as the demo does: not while a question waits or the chat connects. */
+	function Host() {
+		const hidden = useSessionStore((s) => s.pendingQuestions.length > 0 || s.initStatus !== 'ready')
+		return hidden ? null : <MessageInput />
+	}
+	const renderHost = async () => {
+		await set({ initStatus: 'ready' })
+		await render(<Host />)
+	}
+	const set = (state: Partial<ReturnType<typeof useSessionStore.getState>>) => act(async () => useSessionStore.setState(state))
+
+	it('brings back a failed one after a question that replaced the field', async () => {
+		await renderHost()
+		await type('Make it blue')
+		await pressEnter()
+		await set({ pendingQuestions: [question] })
+		await answer(sends[0].lose)
+		await set({ pendingQuestions: [] })
+		expect(field().value).toBe('Make it blue')
+	})
+
+	it('keeps what was typed during the sending when a question replaced the field', async () => {
+		await renderHost()
+		await type('Make it blue')
+		await pressEnter()
+		await type('And bigger')
+		await answer(sends[0].accept)
+		await set({ pendingQuestions: [question] })
+		await set({ pendingQuestions: [] })
+		expect(field().value).toBe('And bigger')
+	})
+
+	it('keeps a failed one for its session when the field was hidden during the switch', async () => {
+		await renderHost()
+		await type('For the first')
+		await pressEnter()
+		await set({ sessionId: SessionId('session-2'), initStatus: 'connecting' })
+		await set({ initStatus: 'ready' })
+		await answer(sends[0].lose)
+		await set({ sessionId: SessionId('session-1') })
+		expect(field().value).toBe('For the first')
+	})
+
+	it('stays in the session it was typed in', async () => {
+		await type('For the first')
+		await pressEnter()
+		await type('Also for the first')
+		await set({ sessionId: SessionId('session-2') })
+		expect(field().value).toBe('')
+	})
+
+	it('does not join the texts of two sessions', async () => {
+		await type('For the first')
+		await pressEnter()
+		await set({ sessionId: SessionId('session-2') })
+		await type('For the second')
+		await answer(sends[0].lose)
+		await set({ sessionId: SessionId('session-1') })
+		expect(field().value).toBe('For the first')
+	})
+})
+
+it('gives what was typed before a session was open to the one that opens', async () => {
+	await act(async () => useSessionStore.setState({ sessionId: null }))
+	await type('Hello')
+	await act(async () => {
+		void useSessionStore.getState().loadSession(SessionId('session-1'), 'project-1')
+	})
+	expect(field().value).toBe('Hello')
+	await act(async () => useSessionStore.getState().clearSession())
+	expect(field().value).toBe('')
 })
 
 it('tells the caller of sendMessage whether the server took the message', async () => {

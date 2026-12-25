@@ -77,7 +77,7 @@ export interface ChatState {
 	currentToken: string
 
 	// Actions
-	/** Tells whether the server took the message. On `false` the chat does not show it, so the caller should keep its text. */
+	/** Tells whether the server confirmed the message. On `false` the chat does not show it, so the caller should keep its text. */
 	sendMessage: (content: string) => Promise<boolean>
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void

@@ -134,6 +134,12 @@ interface SessionState {
 	 */
 	releasingUploads: Map<string, SessionId>
 
+	/**
+	 * Text in the message field, by session; under `null` while none is open. Kept across loads and clears, as a host
+	 * may take the field away meanwhile, for example while a question waits.
+	 */
+	draftMessages: Map<SessionId | null, string>
+
 	// Message context (invisible to user, visible to LLM)
 	messageContext: string | null
 
@@ -152,8 +158,12 @@ interface SessionState {
 	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
 	/** The last load ended because it got no answer in time, so another one may succeed. */
 	loadTimedOut: boolean
-	/** Tells whether the server took the message. On `false` the chat does not show it, so the caller should keep its text. */
+	/**
+	 * Tells whether the server confirmed the message. On `false` the chat does not show it, so the caller should keep
+	 * its text; when only the response got lost, the server has the message all the same.
+	 */
 	sendMessage: (content: string) => Promise<boolean>
+	setDraftMessage: (sessionId: SessionId | null, text: string) => void
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
@@ -481,6 +491,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	pendingMessages: new Map(),
 	pendingAttachments: new Map(),
 	releasingUploads: new Map(),
+	draftMessages: new Map(),
 	messageContext: null,
 	services: new Map(),
 	sessionState: {},
@@ -507,6 +518,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		earlyUploadStatuses.clear()
 		goneSinceLoadStart.clear()
 		const attachmentsAtLoadStart = get().pendingAttachments
+		// What the user typed before any session was open goes to the one that opens.
+		const earlyDraft = get().sessionId === null ? get().draftMessages.get(null) : undefined
+		if (earlyDraft !== undefined) {
+			const known = get().draftMessages.get(sessionId)
+			get().setDraftMessage(sessionId, known ? `${known}\n${earlyDraft}` : earlyDraft)
+			get().setDraftMessage(null, '')
+		}
 		set({
 			status: 'loading',
 			error: null,
@@ -668,6 +686,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			})
 			return false
 		}
+	},
+
+	setDraftMessage: (sessionId, text) => {
+		const drafts = new Map(get().draftMessages)
+		if (text) drafts.set(sessionId, text)
+		else drafts.delete(sessionId)
+		set({ draftMessages: drafts })
 	},
 
 	uploadFile: async (file, callbacks) => {

@@ -5,19 +5,13 @@ interface MessageInputProps {
 	disabled?: boolean
 }
 
-/** Puts back a text that was not sent, before what was typed since. */
-function withUnsent(unsent: string, typed: string): string {
-	return typed ? `${unsent}\n${typed}` : unsent
-}
-
 export function MessageInput({ disabled }: MessageInputProps) {
-	const [content, setContent] = useState('')
 	const [isDragging, setIsDragging] = useState(false)
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const fileInputRef = useRef<HTMLInputElement>(null)
-	// Texts whose sending failed after another session was opened, by the session they belong to.
-	const unsentElsewhere = useRef(new Map<string | null, string>())
 	const sessionId = useSessionStore((s) => s.sessionId)
+	const content = useSessionStore((s) => s.draftMessages.get(s.sessionId) ?? '')
+	const setDraftMessage = useSessionStore((s) => s.setDraftMessage)
 	const chatTakesMessages = useSessionStore((s) => s.entryAgentId !== null && s.pendingQuestions.length === 0)
 	const sendMessage = useSessionStore((s) => s.sendMessage)
 	const uploadFile = useSessionStore((s) => s.uploadFile)
@@ -34,22 +28,11 @@ export function MessageInput({ disabled }: MessageInputProps) {
 		e.preventDefault()
 		if (!canSubmit) return
 
-		setContent('')
+		setDraftMessage(sessionId, '')
 		if (await sendMessage(content.trim()) || !content.trim()) return
-		if (useSessionStore.getState().sessionId === sessionId) {
-			setContent((typed) => withUnsent(content, typed))
-		} else {
-			const earlier = unsentElsewhere.current.get(sessionId)
-			unsentElsewhere.current.set(sessionId, earlier === undefined ? content : withUnsent(earlier, content))
-		}
+		const typedSince = useSessionStore.getState().draftMessages.get(sessionId)
+		setDraftMessage(sessionId, typedSince ? `${content}\n${typedSince}` : content)
 	}
-
-	useEffect(() => {
-		const unsent = unsentElsewhere.current.get(sessionId)
-		if (unsent === undefined) return
-		unsentElsewhere.current.delete(sessionId)
-		setContent((typed) => withUnsent(unsent, typed))
-	}, [sessionId])
 
 	const handleKeyDown = (e: React.KeyboardEvent) => {
 		if (e.key === 'Enter' && !e.shiftKey) {
@@ -153,7 +136,7 @@ export function MessageInput({ disabled }: MessageInputProps) {
 				<textarea
 					ref={textareaRef}
 					value={content}
-					onChange={(e) => setContent(e.target.value)}
+					onChange={(e) => setDraftMessage(sessionId, e.target.value)}
 					onKeyDown={handleKeyDown}
 					placeholder={attachments.length > 0 ? 'Add a message (optional)...' : 'Type a message...'}
 					disabled={disabled}
