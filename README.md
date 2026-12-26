@@ -170,6 +170,7 @@ The server reads these environment variables (see
 |---|---|---|
 | `PORT` | `2486` | Listen port |
 | `HOST` | `0.0.0.0` | Bind address |
+| `ALLOWED_ORIGINS` | — | Comma-separated web origins allowed besides the local ones, e.g. `https://studio.example.com` |
 | `DATA_PATH` | `./data` | Event store, workspaces, local registry |
 | `PERSISTENCE` | `file` | `file` or `memory` |
 | `ANTHROPIC_API_KEY` | — | Anthropic provider |
