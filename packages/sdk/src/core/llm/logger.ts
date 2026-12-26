@@ -417,12 +417,7 @@ export class LLMLogger {
 	 * when the call has no row, has not succeeded, or its row does not parse.
 	 */
 	async getLoggedResponse(sessionId: SessionId, callId: LLMCallId): Promise<InferenceResponse | null> {
-		let entry: LLMCallLogEntry | null
-		try {
-			entry = await this.getCall(sessionId, callId)
-		} catch {
-			return null
-		}
+		const entry = await this.findCall(sessionId, callId)
 		if (entry === null || entry.status !== 'success') return null
 		const response = loggedResponseSchema.safeParse(entry.response)
 		const metrics = loggedMetricsSchema.safeParse(entry.metrics)
@@ -436,6 +431,20 @@ export class LLMLogger {
 			reasoning: response.data.reasoning,
 			reasoningDetails: response.data.reasoningDetails,
 			thinkingBlocks: response.data.thinkingBlocks,
+		}
+	}
+
+	/** The usage a finished call logged, also a failed one that was billed; null when there is none to read. */
+	async getLoggedMetrics(sessionId: SessionId, callId: LLMCallId): Promise<LLMMetrics | null> {
+		const metrics = loggedMetricsSchema.safeParse((await this.findCall(sessionId, callId))?.metrics)
+		return metrics.success ? metrics.data : null
+	}
+
+	private async findCall(sessionId: SessionId, callId: LLMCallId): Promise<LLMCallLogEntry | null> {
+		try {
+			return await this.getCall(sessionId, callId)
+		} catch {
+			return null
 		}
 	}
 

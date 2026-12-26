@@ -739,23 +739,31 @@ export class Agent {
 		// turn still answers the same input, commit that response instead of paying for it again.
 		const inputKey = inferenceInputKey(agentState, pluginDequeued)
 		const interrupted = agentState.interruptedInference
-		const replayed = interrupted === undefined ? null : await this.readInterruptedResponse(interrupted, inputKey)
+		const replayed = interrupted === undefined || interrupted.answerDropped ? null : await this.readInterruptedResponse(interrupted, inputKey)
 		const retried = interrupted !== undefined && replayed === null
 		// Chosen before the request so inference_started records it; without a call log it would name no row.
 		const firstCallId = replayed !== null ? interrupted?.llmCallId : this.llmLogger === undefined ? undefined : generateLLMCallId()
 
+		// An answer nobody will use was still paid for. In one batch with the start, which forgets the interrupted call.
+		const unusedMetrics = retried && !interrupted.answerDropped
+			? await this.llmLogger?.getLoggedMetrics(this.store.sessionId, interrupted.llmCallId) ?? null
+			: null
+
 		// 3. Inference start - emit with pending messages
-		await this.store.emit(withSessionId(
-			this.store.sessionId,
-			llmEvents.create('inference_started', {
-				agentId: this.id,
-				messages: pendingMessages,
-				consumedMessageIds: [],
-				llmCallId: firstCallId,
-				inputKey: firstCallId === undefined ? undefined : inputKey,
-				retried: retried ? true : undefined,
-			}),
-		))
+		await this.store.emitBatch([
+			...(unusedMetrics === null ? [] : [this.auxiliaryUsage(unusedMetrics, interrupted?.llmCallId)]),
+			withSessionId(
+				this.store.sessionId,
+				llmEvents.create('inference_started', {
+					agentId: this.id,
+					messages: pendingMessages,
+					consumedMessageIds: [],
+					llmCallId: firstCallId,
+					inputKey: firstCallId === undefined ? undefined : inputKey,
+					retried: retried ? true : undefined,
+				}),
+			),
+		])
 
 		// 4. Build LLM messages — re-read state to include inference_started changes
 		const preInferenceState = this.state
@@ -820,8 +828,8 @@ export class Agent {
 				replayedResponse = undefined
 			} else {
 				llmResponse = await withLLMRetry(
-					() =>
-						this.llmProvider.inference(request, {
+					async () => {
+						const attempt = await this.llmProvider.inference(request, {
 							sessionId: this.store.sessionId,
 							agentId: this.id,
 							onLLMCallCreated: (createdId) => {
@@ -835,7 +843,10 @@ export class Agent {
 							signal: this.abortController.signal,
 							fileStore: this.stepFileStore(),
 							providers: this.llmProviders,
-						}),
+						})
+						if (!attempt.ok && attempt.error.metrics !== undefined) await this.store.emit(this.auxiliaryUsage(attempt.error.metrics, llmCallId))
+						return attempt
+					},
 					{ logger: this.logger, signal: this.abortController.signal },
 				)
 			}
@@ -851,9 +862,11 @@ export class Agent {
 					llmResponse = Ok({ ...answer, content: 'WAITING' })
 					break
 				}
-				llmResponse = Err({ type: 'empty_response', message: `The model returned an empty answer ${emptyAttempts + 1} times in a row`, metrics: answer.metrics })
+				await this.store.emit(this.auxiliaryUsage(answer.metrics, llmCallId))
+				llmResponse = Err({ type: 'empty_response', message: `The model returned an empty answer ${emptyAttempts + 1} times in a row` })
 				break
 			}
+			await this.store.emit(this.auxiliaryUsage(answer.metrics, llmCallId))
 			emptyAttempts++
 			this.logger.warn('LLM returned an empty response, retrying', {
 				agentId: this.id,
@@ -929,7 +942,6 @@ export class Agent {
 			await this.store.emitBatch([
 				...(closesTurn && stateBeforeFailure !== null ? [this.closeUnansweredTurn(stateBeforeFailure, llmResponse.error.type)] : []),
 				failed,
-				...(llmResponse.error.metrics === undefined ? [] : [this.auxiliaryUsage(llmResponse.error.metrics)]),
 			])
 			if (closesTurn) await this.releaseUnansweredInput(pluginDequeued, llmResponse.error.type)
 			const errorState = this.state
@@ -1001,10 +1013,10 @@ export class Agent {
 					// inference_started) so the retry's inference_started doesn't
 					// double-append. Tokens are still unconsumed, so the recursion
 					// re-collects the same messages — nothing is lost or duplicated.
-					await this.store.emit(withSessionId(
-						this.store.sessionId,
-						llmEvents.create('inference_retried', { agentId: this.id }),
-					))
+					await this.store.emitBatch([
+						this.auxiliaryUsage(llmResponse.value.metrics, llmCallId),
+						withSessionId(this.store.sessionId, llmEvents.create('inference_retried', { agentId: this.id })),
+					])
 					// Retry inference — the turn never committed, so it keeps its number.
 					const freshState = this.state
 					if (!freshState) return
@@ -1056,8 +1068,8 @@ export class Agent {
 	}
 
 	/** Usage of a call whose answer never reaches the conversation: it was billed, so stats and budgets must see it. */
-	private auxiliaryUsage(metrics: LLMMetrics): DomainEvent {
-		return withSessionId(this.store.sessionId, llmEvents.create('auxiliary_inference_completed', { agentId: this.id, metrics }))
+	private auxiliaryUsage(metrics: LLMMetrics, llmCallId?: LLMCallId): DomainEvent {
+		return withSessionId(this.store.sessionId, llmEvents.create('auxiliary_inference_completed', { agentId: this.id, metrics, llmCallId }))
 	}
 
 	/**

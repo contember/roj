@@ -320,6 +320,8 @@ export interface InferenceCallRef {
 	llmCallId: LLMCallId
 	/** See inference_started.inputKey. */
 	inputKey: string
+	/** Its answer was dropped and its usage counted, so a restart must not read it from the call log again. */
+	answerDropped?: true
 }
 
 // ============================================================================

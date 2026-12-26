@@ -79,6 +79,11 @@ interface OpenRouterUsage {
 	completion_tokens: number
 	total_tokens: number
 	cost?: number
+	/** The request ran on a provider key stored in the account: `cost` is then only OpenRouter's fee. */
+	is_byok?: boolean
+	cost_details?: {
+		upstream_inference_cost?: number | null
+	}
 	prompt_tokens_details?: {
 		cached_tokens?: number
 		cache_write_tokens?: number
@@ -86,6 +91,12 @@ interface OpenRouterUsage {
 	completion_tokens_details?: {
 		reasoning_tokens?: number
 	}
+}
+
+/** What the call cost the account in total, or undefined when the answer does not say. */
+function totalCost(usage: OpenRouterUsage | undefined): number | undefined {
+	const providerPrice = usage?.is_byok ? usage.cost_details?.upstream_inference_cost : undefined
+	return providerPrice == null ? usage?.cost : (usage?.cost ?? 0) + providerPrice
 }
 
 interface OpenRouterResponse {
@@ -242,9 +253,28 @@ export class OpenRouterProvider implements LLMProvider {
 				const data = await response.json() as OpenRouterResponse
 				const latencyMs = Date.now() - startTime
 
+				const promptTokens = data.usage?.prompt_tokens ?? 0
+				const completionTokens = data.usage?.completion_tokens ?? 0
+
+				const metrics: LLMMetrics = {
+					promptTokens,
+					completionTokens,
+					totalTokens: data.usage?.total_tokens ?? 0,
+					latencyMs,
+					model: data.model,
+					provider: this.name,
+					cost: totalCost(data.usage),
+					cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens || undefined,
+					cacheWriteTokens: data.usage?.prompt_tokens_details?.cache_write_tokens || undefined,
+					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
+				}
+
+				// An unusable answer reports its usage only when the provider did: without one it was not billed.
+				const billed = data.usage && metrics
+
 				const choice = data.choices[0]
 				if (!choice) {
-					return Err({ type: 'server_error', message: 'No choices returned from LLM' })
+					return Err({ type: 'server_error', message: 'No choices returned from LLM', metrics: billed })
 				}
 
 				const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(
@@ -255,31 +285,14 @@ export class OpenRouterProvider implements LLMProvider {
 					}),
 				)
 
-				const promptTokens = data.usage?.prompt_tokens ?? 0
-				const completionTokens = data.usage?.completion_tokens ?? 0
-				const cost = data.usage?.cost
-
-				const metrics: LLMMetrics = {
-					promptTokens,
-					completionTokens,
-					totalTokens: data.usage?.total_tokens ?? 0,
-					latencyMs,
-					model: data.model,
-					provider: this.name,
-					cost,
-					cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens || undefined,
-					cacheWriteTokens: data.usage?.prompt_tokens_details?.cache_write_tokens || undefined,
-					reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens || undefined,
-				}
-
 				const content = this.extractContent(choice.message.content)
 				const hasAnswer = Boolean(content?.trim()) || toolCalls.length > 0
 				if (choice.native_finish_reason === 'refusal' || (!hasAnswer && choice.message.refusal)) {
-					return Err(unusableAnswerError('refusal', data, metrics, choice.message.refusal))
+					return Err(unusableAnswerError('refusal', data, billed, choice.message.refusal))
 				}
-				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, metrics))
+				if (choice.finish_reason === 'content_filter') return Err(unusableAnswerError('content_filter', data, billed))
 				if (choice.finish_reason === 'error' && !hasAnswer) {
-					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering' })
+					return Err({ type: 'server_error', message: choice.error?.message || 'The provider failed while answering', metrics: billed })
 				}
 
 				return Ok({

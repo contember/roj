@@ -8,8 +8,11 @@ import { MemoryEventStore } from '~/core/events/memory.js'
 import z from 'zod/v4'
 import { SessionFileStore } from '~/core/file-store/file-store.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
+import { getEntryAgentId } from '~/core/sessions/state.js'
 import { silentLogger } from '~/lib/logger/logger.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
+import { limitsGuardPlugin, selectAgentCounters } from '~/plugins/limits-guard/plugin.js'
+import { selectSessionStats } from '~/plugins/session-stats/index.js'
 import { createTestPreset, TestHarness, type TestSession } from '~/testing/index.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { type UploadsPluginConfig, uploadsPlugin } from './plugin.js'
@@ -114,6 +117,7 @@ function createFixture(config: Omit<UploadsPluginConfig, 'dataFileStore'>) {
 		const harness = new TestHarness({
 			presets: [preset],
 			eventStore,
+			systemPlugins: [limitsGuardPlugin],
 			llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
 		})
 		harnesses.push(harness)
@@ -857,6 +861,53 @@ describe('attachment message', () => {
 					+ ` To place or publish the original, pass ${basePath}/photo.png to a host tool that takes it.\n`
 					+ '</attachment>',
 			)
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	it('counts the description of an image toward the cost of the session and of its entry agent', async () => {
+		const blobStore = new MemoryBlobStore()
+		blobStore.blobs.set('blob-original', new Uint8Array([1, 2, 3]))
+		const classifier = new ImageClassifierPreprocessor({
+			llmProvider: MockLLMProvider.withFixedResponse({ content: 'A red square.', metrics: MockLLMProvider.defaultMetricsWithCost(0.25) }),
+			logger: silentLogger,
+			fs: createNodePlatform().fs,
+		})
+		const fixture = createFixture({ preprocessorRegistry: registryWith(classifier), blobStore })
+		try {
+			const session = await fixture.harness.createSession('test')
+			const stored = okValue(
+				await session.callPluginMethod('uploads.registerStored', {
+					sessionId: String(session.sessionId),
+					filename: 'photo.png',
+					mimeType: 'image/png',
+					size: 3,
+					blobRef: 'blob-original',
+				}),
+				processingSchema,
+			)
+			await waitForStatus(fixture.harness, stored.uploadId, 'ready')
+			okValue(
+				await session.callPluginMethod('uploads.upload', {
+					sessionId: String(session.sessionId),
+					filename: 'second.png',
+					mimeType: 'image/png',
+					size: 3,
+					fileBuffer: Buffer.from([1, 2, 3]),
+				}),
+				syncUploadSchema,
+			)
+
+			const spent = (state: TestSession['state']) => {
+				const entryAgentId = getEntryAgentId(state)
+				if (!entryAgentId) throw new Error('Expected entry agent')
+				return { session: selectSessionStats(state).totalCost, budget: selectAgentCounters(state, entryAgentId).costSpent }
+			}
+			expect(spent(session.state)).toEqual({ session: 0.5, budget: 0.5 })
+
+			const reopened = await fixture.reopen().openSession(session.sessionId)
+			expect(spent(reopened.state)).toEqual({ session: 0.5, budget: 0.5 })
 		} finally {
 			await fixture.cleanup()
 		}

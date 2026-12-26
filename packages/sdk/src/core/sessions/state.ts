@@ -298,6 +298,12 @@ export const coreReducer = createTypedReducer(
 				})
 			}
 
+			case 'auxiliary_inference_completed':
+				return updateAgent(state, event.agentId, (agent) =>
+					event.llmCallId !== undefined && agent.inferenceCall?.llmCallId === event.llmCallId
+						? { ...agent, inferenceCall: { ...agent.inferenceCall, answerDropped: true } }
+						: agent)
+
 			case 'inference_failed':
 				// Failure is a clean rollback: pendingMessages are dropped (not promoted to history)
 				// and pendingToolResults / mailbox tokens stay intact so the next inference
