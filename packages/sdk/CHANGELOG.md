@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - **Behaviour change: `user-chat.sendMessage` and `user-chat.answerQuestion` return `session_closed` (409) for a closed session**, instead of storing input no agent reads. A retry with the `deliveryId` of a message accepted before the close still returns its message ID, and a repeat of an answer that landed is confirmed. After `sessions.reopen` both work again.
 - An agent paused while a model call runs stays paused when the call fails, and a resume runs the turn again. Before, it became `errored` and went on by itself.
@@ -8,6 +8,20 @@
 - `ClientConnection` accepts a function as `url` and calls it for every attempt. The connection store calls the builder given to `configureConnectionUrl` before each reconnect, so a reconnect uses the current token. Before, the builder was called once per connection.
 - **Behaviour change: `useChat({ services })` and `usePreviewUrl` ask for a missing service at most five times**, over two minutes, and not without end when it keeps failing. A service that ran for a minute, or that the user comes back to later, gets new attempts. A service URL asked for before the service stopped is dropped.
 - The debug pages Dashboard, Logs and Services show why a session cannot be read, instead of staying empty or loading.
+- **Behaviour change: the session cost, session stats and budgets include every paid model call**: attempts whose answer was dropped, descriptions of uploaded images, and the provider's price for OpenRouter calls made with an own key. Reported costs go up, and `maxCost` or `maxSessionCost` can trigger earlier. Sessions stored earlier keep their numbers. `PreprocessorContext.recordInference` lets a custom preprocessor count its model calls.
+- **Behaviour change: `user-chat.answerQuestion` returns `user_chat_answer_conflict` (409) for a different answer to a question that was already answered**, instead of confirming it and keeping the first. A repeat of the same answer still succeeds. The chat components show which answer the agent has; `QuestionSubmitStatus` has a new value, `conflict`.
+- **Behaviour change: the standalone server refuses requests and WebSockets from a web origin that is neither local nor configured** with 403. If you open your app from anything except `localhost`, `127.0.0.1` or `[::1]`, for example by a LAN address, list its origin in `ALLOWED_ORIGINS`, or in `allowedOrigins` when you call `startStandaloneServer`.
+- A stored session opens although its preset no longer defines one of its agents. That agent is shown as paused with the reason, its parent is told, and it goes on once a preset defines it again.
+- A pause made during a `beforeInference` hook, or before a retry that an `afterInference` hook asks for, holds. `agents.pause` runs the `onPause` hooks, so the parent of the agent is told about it. Method handlers of plugins have `ctx.pauseAgent(agentId, message)`.
+- In a sandboxed session the system prompt names injected resources by the path the file tools take.
+- The timestamp of a stored user message equals the one in its `userMessage` notification.
+- The chat keeps what the user sends and what the agent sends while the session reloads, with the drafts of open questions, and shows each message once. Agent messages in the store carry the server's message ID.
+- Loading a session ends with an error after 60 seconds without an answer, and `useChat` tries it again up to three times. `loadSession` and `api.call` take an optional `{ signal }` that cancels them.
+- `useChat` shows messages and questions that came while the connection was down as soon as it reconnects. Before, they appeared only after a page reload.
+- The chat client sends a `deliveryId` with each message. A message sent again after its response got lost reaches the agent once.
+- `sendMessage` of `useChat` and of the session store returns whether the server confirmed the message (`Promise<boolean>`). `MessageInput` keeps the text of a message that was not sent, and the store keeps the text of the field for each session (`draftMessages`).
+- All files attached to a question go to the session where they were attached.
+- A multi-choice question saves every change, so the panel sends what it shows, and a question reopened with "Back to answer" no longer counts as answered. `MultiChoice` takes `value` and `onChange`.
 
 ## 0.5.0
 
