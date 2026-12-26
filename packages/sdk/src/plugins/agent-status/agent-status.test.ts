@@ -86,8 +86,7 @@ describe('agent-status plugin', () => {
 			const session = await harness.createSession('test')
 			await session.sendAndWaitForIdle('Start')
 
-			// Manual pause via Session.pauseAgent — the real manual-pause API that
-			// runs onPause hooks (agents.pause only emits the event, no hooks).
+			// Manual pause via Session.pauseAgent, which runs onPause hooks.
 			const innerSession = (session as unknown as { session: { pauseAgent: (id: AgentId, message?: string) => Promise<{ ok: boolean }> } }).session
 			const result = await innerSession.pauseAgent(AgentId('worker_1'), 'Pausing for review')
 			expect(result.ok).toBe(true)

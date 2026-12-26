@@ -1,5 +1,6 @@
 import { join, posix, resolve } from 'node:path'
 import { isUnder } from '~/core/file-store/containment.js'
+import { toAgentPath } from '~/core/file-store/file-store.js'
 import z from 'zod/v4'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
@@ -292,10 +293,10 @@ export const resourcesPlugin = definePlugin('resources')
 
 		const lines = resources.map(r => {
 			const label = r.name ?? r.slug ?? r.filename
-			const target = r.targetDir ? ` in \`${r.targetDir}\`` : ''
+			const target = r.targetDir ? ` in \`${toAgentPath(r.targetDir, ctx.environment)}\`` : ''
 			return `- **${label}** (${r.filename}): ${r.paths.length} files${target}`
 		})
-		const targetDirs = [...new Set(resources.flatMap((r) => r.targetDir ? [r.targetDir] : []))]
+		const targetDirs = [...new Set(resources.flatMap((r) => r.targetDir ? [toAgentPath(r.targetDir, ctx.environment)] : []))]
 		const targetSummary = targetDirs.length === 1
 			? `\`${targetDirs[0]}\``
 			: targetDirs.length > 1 ? 'multiple target directories' : 'the configured target directory'

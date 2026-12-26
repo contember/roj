@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path'
 import { Hono } from 'hono'
 import { bootstrap, createSessionManager } from '~/bootstrap.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
+import { ToolCallId } from '~/core/tools/schema.js'
 import { SAFE_INFO_ZIP_6_FIXTURE } from '~/lib/archive/archive-inspection.fixtures.js'
 import { createNodePlatform, createTestPreset, TestHarness } from '~/testing/index.js'
+import { filesystemPlugin } from '~/plugins/filesystem/plugin.js'
 import type { AppEnv, AppServices } from '~/transport/http/context.js'
 import { createResourceRoutes } from '~/transport/http/routes/resources.js'
 import { resourcesPlugin } from './plugin.js'
@@ -80,6 +82,47 @@ async function createResourceHarness(
 }
 
 describe('resources plugin', () => {
+	it.each([
+		['the workspace of a sandboxed session', { sandboxed: true, workspace: true }, () => '/home/user/workspace'],
+		['a directory in the workspace of a sandboxed session', { sandboxed: true, workspace: true, targetDir: 'packages/web' }, () => '/home/user/workspace/packages/web'],
+		['the session directory of a sandboxed session', { sandboxed: true, workspace: false }, () => '/home/user/session'],
+		['the workspace of a session without a sandbox', { sandboxed: false, workspace: true }, (workspaceDir: string) => workspaceDir],
+	])('names in the prompt %s as the file tools take it', async (_where, { sandboxed, workspace, targetDir }: { sandboxed: boolean; workspace: boolean; targetDir?: string }, expected) => {
+		const root = await mkdtemp(join(tmpdir(), 'roj-resources-prompt-'))
+		const workspaceDir = join(root, 'workspace')
+		await mkdir(workspaceDir)
+		const named = expected(workspaceDir)
+		const prompts: string[] = []
+		let lastMessages = ''
+		try {
+			currentHarness = new TestHarness({
+				presets: [{
+					...createTestPreset({ ...(workspace && { workspaceDir }), plugins: [resourcesPlugin.configure({ targetDir }), filesystemPlugin.configure({})] }),
+					sandboxed,
+				}],
+				llmProvider: new MockLLMProvider((request) => {
+					prompts.push(request.systemPrompt)
+					lastMessages = JSON.stringify(request.messages)
+					if (prompts.length === 1) return { content: null, toolCalls: [{ id: ToolCallId('read'), name: 'read_file', input: { path: `${named}/hello.txt` } }], finishReason: 'tool_calls', metrics: MockLLMProvider.defaultMetrics() }
+					return { content: 'Ok', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
+				}),
+			})
+			const session = await currentHarness.createSession('test')
+			expect((await session.callPluginMethod('resources.inject', resourceInput({ filename: 'hello.txt', fileBuffer: Buffer.from('Hello from the resource') }))).ok).toBe(true)
+			await session.sendAndWaitForIdle('Use the resource')
+
+			const section = prompts[0].slice(prompts[0].indexOf('## Injected Resources'))
+			expect(section).toContain(`extracted into your workspace (\`${named}\`)`)
+			expect(section).toContain(`1 files in \`${named}\``)
+			expect(lastMessages).toContain('Hello from the resource')
+			if (sandboxed) expect(section).not.toContain(root)
+		} finally {
+			await currentHarness?.shutdown()
+			currentHarness = undefined
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
 	it('resolves targetDir callback relative to workspace and records it in state', async () => {
 		const workspaceDir = await mkdtemp(join(tmpdir(), 'roj-resources-'))
 		const targetDir = join(workspaceDir, 'packages', 'web')

@@ -162,6 +162,8 @@ export type MethodHandlerContext<TConfig, TContext, TState, TNotifications exten
 		scheduleAgent: (agentId: AgentId) => void
 		/** Release the hold a restore left on the session (see `SessionManager.loadAllSessions`); a no-op when nothing is held. */
 		releaseHold: () => Promise<Result<void, DomainError>>
+		/** Pause an agent by hand and run its onPause hooks. */
+		pauseAgent: (agentId: AgentId, message?: string) => Promise<Result<void, DomainError>>
 		notify: <K extends string & keyof TNotifications>(type: K, payload: z4.infer<TNotifications[K]['schema']>) => void
 		deps: TDeps
 	}
@@ -320,6 +322,7 @@ export type BaseMethodHandlerContext = SessionContext & {
 	pluginState: unknown
 	scheduleAgent: (agentId: AgentId) => void
 	releaseHold: () => Promise<Result<void, DomainError>>
+	pauseAgent: (agentId: AgentId, message?: string) => Promise<Result<void, DomainError>>
 	notify: (type: string, payload: unknown) => void
 	deps: Record<string, Record<string, (input: unknown) => Promise<Result<unknown, DomainError>>>>
 }

@@ -12,7 +12,7 @@
 
 import z from 'zod/v4'
 import { AgentId, agentIdSchema, generateAgentId } from '~/core/agents/schema.js'
-import { type AgentState, agentEvents, resumeRefusal } from '~/core/agents/state.js'
+import { type AgentState, agentEvents, missingDefinitionRefusal, resumeRefusal } from '~/core/agents/state.js'
 import { AgentErrors, ValidationErrors } from '~/core/errors.js'
 import { definePlugin } from '~/core/plugins/index.js'
 import type { SessionContext } from '~/core/sessions/context.js'
@@ -255,9 +255,12 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 			const parentId = AgentId(input.parentId)
 
 			// Validate parent exists
-			if (!ctx.sessionState.agents.has(parentId)) {
+			const parent = ctx.sessionState.agents.get(parentId)
+			if (!parent) {
 				return Err(AgentErrors.notFound(String(parentId)))
 			}
+			const refusal = missingDefinitionRefusal(parent)
+			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 			// Validate definition exists
 			if (!ctx.pluginConfig.agentDefinitions.has(input.definitionName)) {
@@ -336,22 +339,8 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 		}),
 		output: z.object({}),
 		handler: async (ctx, input) => {
-			const agentId = AgentId(input.agentId)
-
-			// Validate agent exists and is not already paused
-			const agentState = ctx.sessionState.agents.get(agentId)
-			if (!agentState) {
-				return Err(AgentErrors.notFound(String(agentId)))
-			}
-			if (agentState.status === 'paused') {
-				return Err(ValidationErrors.invalid('Agent is already paused'))
-			}
-
-			await ctx.emitEvent(agentEvents.create('agent_paused', {
-				agentId,
-				reason: 'manual',
-				message: input.message,
-			}))
+			const paused = await ctx.pauseAgent(AgentId(input.agentId), input.message)
+			if (!paused.ok) return paused
 
 			ctx.logger.info('Agent paused via agents.pause', { agentId: input.agentId })
 
@@ -370,6 +359,9 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 			if (!agentState) {
 				return Err(AgentErrors.notFound(String(agentId)))
 			}
+
+			const refusal = missingDefinitionRefusal(agentState)
+			if (refusal !== null) return Err(ValidationErrors.invalid(refusal))
 
 			if (input.messageIndex >= agentState.conversationHistory.length) {
 				return Err(ValidationErrors.invalid('messageIndex out of range'))

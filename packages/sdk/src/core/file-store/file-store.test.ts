@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import type { FileSystem } from '~/platform/fs.js'
 import { createNodeFileSystem } from '~/testing/node-platform.js'
-import { SessionFileStore } from './file-store.js'
+import { SessionFileStore, toAgentPath } from './file-store.js'
 
 let base: string
 let root: string
@@ -304,5 +304,13 @@ describe('SessionFileStore atomic write', () => {
 
 		expect((await inPlace.write('meta.json', '{"status":"ready"}', { atomic: true })).ok).toBe(true)
 		expect(fs.readFileSync(path.join(root, 'meta.json'), 'utf8')).toBe('{"status":"ready"}')
+	})
+})
+
+describe('toAgentPath', () => {
+	it('names a workspace configured by a relative path', () => {
+		const environment = { sandboxed: true, sessionDir: '/data/sessions/s1', workspaceDir: './workspace' }
+		expect(toAgentPath('./workspace', environment)).toBe('/home/user/workspace')
+		expect(toAgentPath('./workspace', { ...environment, sandboxed: false })).toBe('./workspace')
 	})
 })

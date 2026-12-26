@@ -40,6 +40,12 @@ export interface StartStandaloneOptions extends SessionDefaults {
 	 * `defaultResourceSlugs` (or input.resourceIds) match a slug here.
 	 */
 	localResources?: LocalResource[]
+	/**
+	 * Origins whose pages may call this server besides the local ones, each exactly as the
+	 * browser sends it (`https://studio.example.com`, `tauri://localhost`).
+	 * Default: `ALLOWED_ORIGINS`, comma-separated.
+	 */
+	allowedOrigins?: readonly string[]
 	onShutdown?: () => Promise<void> | void
 	onBeforeStart?: (ctx: { config: Config; logger: Logger }) => void | Promise<void>
 }
@@ -71,7 +77,8 @@ export async function startStandaloneServer(options: StartStandaloneOptions): Pr
 			?? DEFAULT_SESSION_IDLE_TIMEOUT_MS,
 	}
 
-	const errors = validateConfig(config)
+	const configuredOrigins = options.allowedOrigins ?? originsFromEnv(process.env.ALLOWED_ORIGINS)
+	const errors = [...validateConfig(config), ...validateOrigins(configuredOrigins)]
 	if (errors.length > 0) {
 		throw new Error(`Configuration errors:\n${errors.map(e => `  - ${e}`).join('\n')}`)
 	}
@@ -146,6 +153,7 @@ export async function startStandaloneServer(options: StartStandaloneOptions): Pr
 	// Reflect the request origin and allow credentials — the SPA uses
 	// `credentials: 'include'` on its RPC fetches, which requires a specific
 	// origin header (not `*`) plus `Access-Control-Allow-Credentials: true`.
+	// Only allowed origins get here: `startBunServer` refuses the rest.
 	outerApp.use('*', cors({ origin: (origin) => origin ?? '*', credentials: true }))
 
 	outerApp.get('/health', (c) => c.json({ status: 'ok', timestamp: Date.now() }))
@@ -183,7 +191,8 @@ export async function startStandaloneServer(options: StartStandaloneOptions): Pr
 		return agentApp.fetch(new Request(innerUrl, c.req.raw))
 	})
 
-	const server = startBunServer(config, outerApp, serverAdapter)
+	const isAllowedOrigin = (origin: string) => isLoopbackOrigin(origin) || configuredOrigins.includes(origin)
+	const server = startBunServer(config, outerApp, serverAdapter, isAllowedOrigin, logger)
 	publicPort = server.port ?? config.port
 	let transportStopPromise: Promise<void> | undefined
 	let transportStopErrorReported = false
@@ -244,6 +253,29 @@ export function isLoopbackHost(host: string): boolean {
 		&& ipv4[0] === '127'
 }
 
+/** `null` is not local: any page can send it, from a sandboxed frame. */
+function isLoopbackOrigin(origin: string): boolean {
+	const url = URL.parse(origin)
+	return url !== null && (url.protocol === 'http:' || url.protocol === 'https:') && isLoopbackHost(url.hostname)
+}
+
+function originsFromEnv(value: string | undefined): string[] {
+	return (value ?? '').split(',').map(origin => origin.trim()).filter(origin => origin !== '')
+}
+
+function validateOrigins(origins: readonly string[]): string[] {
+	return origins
+		.filter(origin => !isOrigin(origin))
+		.map(origin => `Invalid allowed origin: ${origin} (expected scheme, host and port only, e.g. https://studio.example.com)`)
+}
+
+/** Whether a browser sends exactly this as `Origin`. A custom scheme, as desktop shells use, has no `URL.origin`. */
+function isOrigin(value: string): boolean {
+	const url = URL.parse(value)
+	if (url === null || url.host === '' || url.protocol === 'ws:' || url.protocol === 'wss:') return false
+	return value === (url.origin === 'null' ? `${url.protocol}//${url.host}` : url.origin)
+}
+
 export function warnIfStandaloneExposed(host: string, logger: Pick<Logger, 'warn'>): void {
 	if (isLoopbackHost(host)) return
 	logger.warn('Standalone server is listening on a non-loopback host without authentication', {
@@ -268,6 +300,8 @@ function startBunServer(
 	config: Config,
 	app: Hono,
 	serverAdapter: ServerAdapter | null,
+	isAllowedOrigin: (origin: string) => boolean,
+	logger: Logger,
 ) {
 	const wsHandlers = serverAdapter
 		? createBunWebSocketHandlers<WSData>({
@@ -283,6 +317,15 @@ function startBunServer(
 		port: config.port,
 		hostname: config.host,
 		fetch(req, server) {
+			// Before any route: CORS headers alone do not keep a request from running.
+			const origin = req.headers.get('origin')
+			if (origin !== null && !isAllowedOrigin(origin)) {
+				logger.warn('Refused a request from an origin that is not allowed', {
+					origin,
+					action: 'Add it to ALLOWED_ORIGINS, or to allowedOrigins of startStandaloneServer, if its pages should use this server',
+				})
+				return new Response('Origin not allowed', { status: 403 })
+			}
 			const url = new URL(req.url)
 			const wsMatch = url.pathname.match(/^\/api\/v1\/instances\/[^/]+\/ws$/)
 			if (wsMatch && serverAdapter) {

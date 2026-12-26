@@ -216,13 +216,24 @@ export class SessionStore {
 		await this.enqueue(events, () => this.eventStore.appendBatch(this.sessionId, events))
 	}
 
-	private enqueue(events: DomainEvent[], append: () => Promise<void>): Promise<void> {
+	/**
+	 * Emit the batch only when `condition` holds once every earlier write is applied, and say whether it was emitted.
+	 * A check of the state before an emit misses what is still being stored.
+	 */
+	async emitBatchIf(events: DomainEvent[], condition: () => boolean): Promise<boolean> {
+		let emitted = false
+		await this.enqueue(events, () => this.eventStore.appendBatch(this.sessionId, events), () => emitted = condition())
+		return emitted
+	}
+
+	private enqueue(events: DomainEvent[], append: () => Promise<void>, condition?: () => boolean): Promise<void> {
 		if (this.fence) return Promise.reject(this.refusal(this.fence))
 		if (this.detached) return Promise.reject(new SessionRuntimeDetachedError(this.sessionId, events))
 		if (events.length === 0) return Promise.resolve()
 		const operation = this.tail.then(async () => {
 			if (this.fence) throw this.refusal(this.fence)
 			if (this.detached) throw new SessionRuntimeDetachedError(this.sessionId, events)
+			if (condition && !condition()) return
 			try {
 				await this.appendWithin(append)
 			} catch (error) {
@@ -288,6 +299,12 @@ export class SessionStore {
 	 */
 	getState(): SessionState {
 		return this._state
+	}
+
+	/** Adjust an agent in the loaded state only, for what this runtime knows and the log must not hold. */
+	overlayAgentState(agentId: AgentId, overlay: (agent: AgentState) => AgentState): void {
+		const agent = this.getAgentState(agentId)
+		if (agent) this._state = { ...this._state, agents: new Map(this._state.agents).set(agentId, overlay(agent)) }
 	}
 
 	/**

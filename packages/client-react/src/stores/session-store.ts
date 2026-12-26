@@ -2,7 +2,7 @@ import type { AskUserInputType, ChatMessage } from '@roj-ai/shared'
 import { AgentId, ChatMessageId, SessionId, UploadId } from '@roj-ai/shared'
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { api, configureProjectId, instanceApi, unwrap } from '@roj-ai/client'
+import { api, configureProjectId, instanceApi, RpcError, unwrap } from '@roj-ai/client'
 import { type ConnectionStatus, useConnectionStore } from './connection-store.js'
 
 function isChatMessage(msg: unknown): msg is ChatMessage {
@@ -32,7 +32,8 @@ interface PendingMessageData {
 	timestamp: number
 }
 
-export type QuestionSubmitStatus = 'idle' | 'submitting' | 'success' | 'error'
+/** `conflict`: the question was answered before with something else, which the agent keeps; the later answer was not taken. */
+export type QuestionSubmitStatus = 'idle' | 'submitting' | 'success' | 'error' | 'conflict'
 
 export interface PendingAttachment {
 	uploadId: string
@@ -134,6 +135,12 @@ interface SessionState {
 	 */
 	releasingUploads: Map<string, SessionId>
 
+	/**
+	 * Text in the message field, by session; under `null` while none is open. Kept across loads and clears, as a host
+	 * may take the field away meanwhile, for example while a question waits.
+	 */
+	draftMessages: Map<SessionId | null, string>
+
 	// Message context (invisible to user, visible to LLM)
 	messageContext: string | null
 
@@ -152,10 +159,16 @@ interface SessionState {
 	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
 	/** The last load ended because it got no answer in time, so another one may succeed. */
 	loadTimedOut: boolean
-	sendMessage: (content: string) => Promise<void>
+	/**
+	 * Tells whether the server confirmed the message. On `false` the chat does not show it, so the caller should keep
+	 * its text; when only the response got lost, the server has the message all the same.
+	 */
+	sendMessage: (content: string) => Promise<boolean>
+	setDraftMessage: (sessionId: SessionId | null, text: string) => void
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
+	/** `undefined` removes the draft: the question counts as not answered. */
 	setDraftAnswer: (questionId: string, answer: unknown) => void
 	submitAllAnswers: () => Promise<void>
 	setMessageContext: (context: string | null) => void
@@ -250,18 +263,150 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	]
 	const pendingQuestions = unansweredQuestions(messages)
 	const open = new Set(pendingQuestions.map((q) => q.questionId))
+	const shownKeys = new Set(shown.map(chatMessageKey))
+	const agentWrote = listed.some((m) => m.type !== 'user_message' && !shownKeys.has(chatMessageKey(m)))
+	if (agentWrote) conversationTurns++
+	const undecided = settleUnconfirmedSends(read, listed, agentWrote)
+	const submitStatus = new Map([...questionSubmitStatus].filter(([questionId, status]) => open.has(questionId) || status === 'conflict'))
+	for (const m of listed) {
+		// The user tried to send another answer than the one the agent has.
+		if (
+			m.type === 'ask_user' && m.answered && questionSubmitStatus.get(m.questionId) === 'error'
+			&& draftAnswers.has(m.questionId) && !isSameAnswer(draftAnswers.get(m.questionId), m.answer)
+		) submitStatus.set(m.questionId, 'conflict')
+	}
 	useSessionStore.setState({
 		messages,
 		pendingQuestions,
 		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
-		questionSubmitStatus: new Map([...questionSubmitStatus].filter(([questionId]) => open.has(questionId))),
+		questionSubmitStatus: submitStatus,
 	})
+	if (undecided) refreshHistory(read.sessionId)
+}
+
+/** As JSON, the form in which an answer is sent and stored. The order in which choices were picked says nothing. */
+function isSameAnswer(a: unknown, b: unknown): boolean {
+	const [first, second] = [a, b].map((answer) => JSON.stringify(Array.isArray(answer) ? [...answer].sort() : answer))
+	return first === second
+}
+
+function isAnswerConflict(error: { type: string }): boolean {
+	return error.type === 'user_chat_answer_conflict'
+}
+
+/** A message whose sending failed, maybe only after the server took it. */
+interface UnconfirmedSend {
+	sessionId: SessionId
+	content: string
+	context: string | undefined
+	attachmentIds: ReadonlySet<string>
+	deliveryId: string
+	/** The order in which messages were first sent. */
+	order: number
+	/** Messages that are not this one: those with the same text that the chat showed before, and those of the sends around it. */
+	earlierIds: Set<string>
+	/** The conversation went on, so the same text is a new message. Kept until a read tells whether the server has this one. */
+	isOver: boolean
+	/** The latest read asked before the failure. Only a later one can tell that the server does not have the message. */
+	failedAfterRead: number
+}
+
+/**
+ * Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. No longer when
+ * the conversation goes on or the chat shows the message: the same text is a new message then, and must not be dropped.
+ */
+let unconfirmedSends: UnconfirmedSend[] = []
+let lastSendOrder = 0
+/** How many times the agent wrote or the user answered. */
+let conversationTurns = 0
+
+/** What the user writes from now on is not a repeat. Shows first whether the server had the messages it did not confirm. */
+function noteConversationTurn(sessionId: SessionId): void {
+	conversationTurns++
+	if (!unconfirmedSends.some((send) => send.sessionId === sessionId && !send.isOver)) return
+	unconfirmedSends = unconfirmedSends.map((send) => (send.sessionId === sessionId ? { ...send, isOver: true } : send))
+	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
+}
+
+const sendsInFlight = new Set<UnconfirmedSend>()
+
+/** The message is this send, so another one with the same text must not be taken for it. */
+function claimMessage(send: UnconfirmedSend, messageId: string): void {
+	for (const other of [...sendsInFlight, ...unconfirmedSends]) {
+		if (other.deliveryId !== send.deliveryId && other.sessionId === send.sessionId) other.earlierIds.add(messageId)
+	}
+}
+
+/** Claims the message that the send became, if `messages` have it. */
+function claimLanded(messages: ChatMessage[], send: UnconfirmedSend): boolean {
+	for (const m of messages) {
+		if (m.type !== 'user_message' || m.content !== send.content || send.earlierIds.has(m.messageId)) continue
+		claimMessage(send, m.messageId)
+		return true
+	}
+	return false
+}
+
+/** Forgets the sends the read decided. Tells whether it leaves one that is over and that only a later read can decide. */
+function settleUnconfirmedSends(read: HistoryRead, listed: ChatMessage[], agentWrote: boolean): boolean {
+	const landed: UnconfirmedSend[] = []
+	const missing: UnconfirmedSend[] = []
+	// Oldest first: of two with the same text, one listed message is the first.
+	for (const send of [...unconfirmedSends].reverse()) {
+		if (send.sessionId !== read.sessionId) continue
+		if (claimLanded(listed, send)) landed.push(send)
+		else missing.push({ ...send, isOver: send.isOver || agentWrote })
+	}
+	const kept = missing.filter((send) => !send.isOver || read.order <= send.failedAfterRead)
+	unconfirmedSends = [...unconfirmedSends.filter((send) => send.sessionId !== read.sessionId), ...kept.reverse()]
+	takeOutOfComposer(read.sessionId, landed.filter((send) => !missing.some(({ content }) => content === send.content)))
+	return kept.some((send) => send.isOver)
+}
+
+/** The composer got the text and files back when the sending failed, but the server has them. */
+function takeOutOfComposer(sessionId: SessionId, landed: UnconfirmedSend[]): void {
+	const { draftMessages, setDraftMessage, pendingAttachments } = useSessionStore.getState()
+	const draft = draftMessages.get(sessionId) ?? ''
+	const texts = landed.map((send) => send.content)
+	// `MessageInput` puts each text that came back on lines of its own, before what was typed since.
+	let rest = draft
+	for (let text = texts.find((t) => startsWithLines(rest, t)); text !== undefined; text = texts.find((t) => startsWithLines(rest, t))) {
+		texts.splice(texts.indexOf(text), 1)
+		rest = rest.trimStart().slice(text.length).replace(/^[^\S\n]*\n?/, '')
+	}
+	if (rest !== draft) setDraftMessage(sessionId, rest)
+	const attachmentIds = landed.flatMap((send) => [...send.attachmentIds])
+	markGone(attachmentIds)
+	useSessionStore.setState({ pendingAttachments: withoutAttachments(pendingAttachments, attachmentIds) })
+}
+
+function startsWithLines(draft: string, text: string): boolean {
+	const start = draft.trimStart()
+	return start.startsWith(text) && /^[^\S\n]*(\n|$)/.test(start.slice(text.length))
+}
+
+/** The server refused these before it took the message, or would refuse every repeat of the delivery. */
+function isRefusedForGood(error: unknown): boolean {
+	return error instanceof RpcError && ['validation_error', 'user_chat_delivery_conflict'].includes(error.error.type)
+}
+
+/**
+ * Takes out the unconfirmed send that this one repeats. One with a file attached since is a new message: the server
+ * would take it for the first one and not deliver the file.
+ */
+function takeRepeatedSend(sessionId: SessionId, content: string, attachmentIds: readonly string[]): UnconfirmedSend | undefined {
+	const repeated = unconfirmedSends.find((send) =>
+		!send.isOver && send.sessionId === sessionId && send.content === content && attachmentIds.every((id) => send.attachmentIds.has(id))
+	)
+	unconfirmedSends = unconfirmedSends.filter((send) => send !== repeated)
+	return repeated
 }
 
 /** Shows a message or question a notification brought, unless a read has listed it already, and keeps it through running reads. */
 function showArrived(message: ChatMessage): void {
 	const { sessionId, messages: shown } = useSessionStore.getState()
 	const key = chatMessageKey(message)
+	if (sessionId) noteConversationTurn(sessionId)
 	if (sessionId) noteInReads(sessionId, (read) => read.arrived.add(key))
 	if (shown.some((m) => chatMessageKey(m) === key)) return
 	const messages = [...shown, message]
@@ -269,8 +414,9 @@ function showArrived(message: ChatMessage): void {
 }
 
 const HISTORY_READ_ATTEMPTS = 3
+const HISTORY_READ_PAUSE_MS = 2_000
 
-/** Reads the chat again in the background and keeps the shown one meanwhile. A read that hangs is given up and repeated. */
+/** Reads the chat again in the background and keeps the shown one meanwhile. A read that hangs is given up; that one and one that fails are repeated. */
 function refreshHistory(sessionId: SessionId, attempt = 1): void {
 	const thisGeneration = loadGeneration
 	const read = startHistoryRead(sessionId)
@@ -279,17 +425,40 @@ function refreshHistory(sessionId: SessionId, attempt = 1): void {
 	api.call('user-chat.getMessages', { sessionId }, { signal: request.signal })
 		.then((result) => {
 			// A load that began since reads the chat itself.
-			if (thisGeneration !== loadGeneration || !result.ok) return
-			const messages = result.value.messages.filter(isChatMessage)
+			if (thisGeneration !== loadGeneration) return
+			const messages = unwrap(result).messages.filter(isChatMessage)
 			if (messages.length > 0) showHistory(read, messages)
 		})
 		.catch(() => {
-			if (request.signal.aborted && attempt < HISTORY_READ_ATTEMPTS && thisGeneration === loadGeneration) refreshHistory(sessionId, attempt + 1)
+			const readAgain = () => {
+				if (attempt < HISTORY_READ_ATTEMPTS && thisGeneration === loadGeneration) refreshHistory(sessionId, attempt + 1)
+			}
+			if (request.signal.aborted) readAgain()
+			else setTimeout(readAgain, HISTORY_READ_PAUSE_MS)
 		})
 		.finally(() => {
 			clearTimeout(limit)
 			historyReads.delete(read)
 		})
+}
+
+/**
+ * Closes the refused questions with the answers the agent has: which of several were refused shows only when the chat is
+ * read again. Files that went out with those answers leave the composer.
+ */
+function settleRefusedAnswers(sessionId: SessionId, attachmentIds: readonly string[]): void {
+	refreshHistory(sessionId)
+	if (attachmentIds.length === 0) return
+	const thisGeneration = loadGeneration
+	api.call('uploads.listPending', { sessionId })
+		.then((result) => {
+			if (thisGeneration !== loadGeneration || !result.ok) return
+			const pending = new Set<string>(result.value.uploads.map((upload) => upload.uploadId))
+			const delivered = attachmentIds.filter((id) => !pending.has(id))
+			markGone(delivered)
+			useSessionStore.setState({ pendingAttachments: withoutAttachments(useSessionStore.getState().pendingAttachments, delivered) })
+		})
+		.catch(() => {})
 }
 
 /**
@@ -474,6 +643,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	pendingMessages: new Map(),
 	pendingAttachments: new Map(),
 	releasingUploads: new Map(),
+	draftMessages: new Map(),
 	messageContext: null,
 	services: new Map(),
 	sessionState: {},
@@ -500,6 +670,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		earlyUploadStatuses.clear()
 		goneSinceLoadStart.clear()
 		const attachmentsAtLoadStart = get().pendingAttachments
+		// What the user typed before any session was open goes to the one that opens.
+		const earlyDraft = get().sessionId === null ? get().draftMessages.get(null) : undefined
+		if (earlyDraft !== undefined) {
+			const known = get().draftMessages.get(sessionId)
+			get().setDraftMessage(sessionId, known ? `${known}\n${earlyDraft}` : earlyDraft)
+			get().setDraftMessage(null, '')
+		}
 		set({
 			status: 'loading',
 			error: null,
@@ -590,8 +767,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	sendMessage: async (content) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments, messageContext } = get()
-		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return
-		if (hasInFlightAttachments(get())) return
+		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return false
+		if (hasInFlightAttachments(get())) return false
 		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		// Collect ready attachments for display
@@ -600,7 +777,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		)
 
 		// Don't send if no content and no attachments
-		if (!content.trim() && readyAttachments.length === 0) return
+		if (!content.trim() && readyAttachments.length === 0) return false
 
 		const messageId = ChatMessageId(crypto.randomUUID())
 		const timestamp = Date.now()
@@ -617,23 +794,46 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const message = { type: 'user_message' as const, messageId, content: displayContent, timestamp }
 		set({ messages: [...get().messages, message] })
 
+		// Use content or a placeholder if only attachments
+		const messageContent = content.trim() || (readyAttachments.length > 0 ? `[${readyAttachments.map((a) => a.filename).join(', ')}]` : '')
+		const repeated = takeRepeatedSend(sessionId, messageContent, sentAttachmentIds)
+		// The server compares the context too, so a repeat keeps the one it was first sent with.
+		const send: UnconfirmedSend = repeated ?? {
+			sessionId,
+			content: messageContent,
+			context: messageContext ?? undefined,
+			attachmentIds: new Set(sentAttachmentIds),
+			deliveryId: messageId,
+			order: ++lastSendOrder,
+			earlierIds: new Set(get().messages.flatMap((m) => (m.type === 'user_message' && m.messageId !== messageId && m.content === messageContent ? [m.messageId] : []))),
+			isOver: false,
+			failedAfterRead: 0,
+		}
+
+		const turnsBefore = conversationTurns
+		sendsInFlight.add(send)
+
 		// Send via REST API
 		try {
-			// Use content or a placeholder if only attachments
-			const messageContent = content.trim() || (readyAttachments.length > 0 ? `[${readyAttachments.map((a) => a.filename).join(', ')}]` : '')
 			const accepted = unwrap(await api.call('user-chat.sendMessage', {
 				sessionId,
 				agentId: AgentId(entryAgentId),
-				content: messageContent,
-				context: messageContext ?? undefined,
+				content: send.content,
+				context: send.context,
+				deliveryId: send.deliveryId,
 			}))
+			claimMessage(send, accepted.messageId)
+			// After a message sent later, the same text is a new one.
+			const isPassed = (earlier: UnconfirmedSend) => earlier.sessionId === sessionId && earlier.order < send.order
+			const hasPassed = unconfirmedSends.some(isPassed)
+			unconfirmedSends = unconfirmedSends.map((earlier) => (isPassed(earlier) ? { ...earlier, isOver: true } : earlier))
 			// Remove from pending on success, and the attachments that went out with the message
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
 			markGone(sentAttachmentIds)
 			const acceptedMessage = { ...message, messageId: accepted.messageId }
 			noteInReads(sessionId, (read) => read.arrived.add(chatMessageKey(acceptedMessage)))
-			if (get().sessionId !== sessionId) return
+			if (get().sessionId !== sessionId) return true
 			// A reload may have listed it before this answer came, and a visit to another session drops the optimistic one.
 			const shown = get().messages
 			const isShownAs = (id: string) => shown.some((m) => m.type === 'user_message' && m.messageId === id)
@@ -647,18 +847,43 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
 			})
+			if (hasPassed) refreshHistory(sessionId)
+			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
-			if (get().sessionId !== sessionId) return
+			const isOpen = get().sessionId === sessionId
+			const isRefused = isRefusedForGood(error)
 			// Remove from pending and messages on error
-			const newPendingMessages = new Map(get().pendingMessages)
+			const pendingIds = get().pendingMessages
+			const confirmed = get().messages.filter((m) => m.type !== 'user_message' || !pendingIds.has(m.messageId))
+			const messages = get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId)
+			const newPendingMessages = new Map(pendingIds)
 			newPendingMessages.delete(messageId)
+			if (isOpen && !isRefused && claimLanded(confirmed, send)) {
+				markGone(sentAttachmentIds)
+				set({ messages, pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
+				return true
+			}
+			const isOver = conversationTurns !== turnsBefore
+			if (!isRefused) unconfirmedSends = [{ ...send, isOver, failedAfterRead: lastReadOrder }, ...unconfirmedSends]
+			if (!isOpen) return false
+			if (isOver) refreshHistory(sessionId)
 			set({
 				pendingMessages: newPendingMessages,
-				messages: get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId),
+				messages,
 				error: error instanceof Error ? error.message : 'Failed to send message',
 			})
+			return false
+		} finally {
+			sendsInFlight.delete(send)
 		}
+	},
+
+	setDraftMessage: (sessionId, text) => {
+		const drafts = new Map(get().draftMessages)
+		if (text) drafts.set(sessionId, text)
+		else drafts.delete(sessionId)
+		set({ draftMessages: drafts })
 	},
 
 	uploadFile: async (file, callbacks) => {
@@ -769,6 +994,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	answerQuestion: async (questionId, answer) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments } = get()
 		const pendingQuestion = pendingQuestions.find((q) => q.questionId === questionId)
+		const draftBefore = get().draftAnswers.get(questionId)
 		if (!sessionId || !entryAgentId || !pendingQuestion) return
 		if (hasInFlightAttachments(get())) return
 		const sentAttachmentIds = [...pendingAttachments.keys()]
@@ -782,6 +1008,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		try {
 			unwrap(await api.call('user-chat.answerQuestion', { sessionId, agentId: AgentId(entryAgentId), questionId: ChatMessageId(questionId), answer }))
 			noteInReads(sessionId, (read) => read.answers.set(questionId, answer))
+			noteConversationTurn(sessionId)
 			if (get().sessionId !== sessionId) return
 
 			// Remove from pending questions and mark as answered
@@ -810,9 +1037,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		} catch (error) {
 			console.error('Failed to answer question:', error)
 			if (get().sessionId !== sessionId) return
+			const conflict = error instanceof RpcError && isAnswerConflict(error.error)
 			const errorStatus = new Map(get().questionSubmitStatus)
-			errorStatus.set(questionId, 'error')
+			errorStatus.set(questionId, conflict ? 'conflict' : 'error')
+			if (conflict) settleRefusedAnswers(sessionId, sentAttachmentIds)
 			set({
+				// A later read compares it with the answer the agent has. One typed meanwhile stays.
+				draftAnswers: get().draftAnswers.get(questionId) === draftBefore ? new Map(get().draftAnswers).set(questionId, answer) : get().draftAnswers,
 				questionSubmitStatus: errorStatus,
 				error: error instanceof Error ? error.message : 'Failed to answer question',
 			})
@@ -821,7 +1052,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	setDraftAnswer: (questionId, answer) => {
 		const newDrafts = new Map(get().draftAnswers)
-		newDrafts.set(questionId, answer)
+		if (answer === undefined) newDrafts.delete(questionId)
+		else newDrafts.set(questionId, answer)
 		set({ draftAnswers: newDrafts })
 	},
 
@@ -865,6 +1097,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				questionSubmitStatus: errorStatus,
 				error: result.error.message,
 			})
+			if ('type' in result.error && isAnswerConflict(result.error)) settleRefusedAnswers(sessionId, sentAttachmentIds)
 			return
 		}
 
@@ -873,6 +1106,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		noteInReads(sessionId, (read) => {
 			for (const [questionId, answer] of submittedAnswers) read.answers.set(questionId, answer)
 		})
+		noteConversationTurn(sessionId)
 		if (get().sessionId !== sessionId) return
 		const successStatus = new Map(get().questionSubmitStatus)
 		for (const id of submittedIds) {
@@ -1180,47 +1414,61 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	},
 }))
 
-/** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. Returns the unsubscribe. */
+/** Re-fetches what notifications sent while the WebSocket was reconnecting would have changed. */
+function resyncAfterReconnect(): void {
+	const { sessionId, status: sessionStatus, fetchAllServiceUrls } = useSessionStore.getState()
+	if (sessionId && sessionStatus !== 'closed') {
+		// A loadSession while these are in flight makes them the wrong
+		// session's answers — same guard loadSession uses on its own writes.
+		const thisGeneration = loadGeneration
+		// Drop stale agent activity — we may have missed `idle` events while disconnected.
+		useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
+		fetchAllServiceUrls(sessionId)
+		// Chat notifications sent during the gap were never delivered.
+		refreshHistory(sessionId)
+		// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
+		const processingWhenListed = new Set(
+			[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),
+		)
+		api.call('uploads.listPending', { sessionId })
+			.then(result => {
+				if (thisGeneration !== loadGeneration) return
+				if (!result.ok) return
+				const { pendingAttachments } = useSessionStore.getState()
+				useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, processingWhenListed, result.value.uploads) })
+			})
+			.catch(() => {})
+		// Refetch session state
+		api.call('sessionState.get', { sessionId })
+			.then(result => {
+				if (thisGeneration !== loadGeneration) return
+				if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
+					useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
+				}
+			})
+			.catch(() => {})
+	}
+}
+
+const reconnectResyncUsers = new Set<symbol>()
+let stopReconnectResync: (() => void) | null = null
+
+/** Re-syncs the session after each reconnect, once however many hooks ask for it. Returns the unsubscribe. */
 export function subscribeToReconnectResync(): () => void {
-	return useConnectionStore.subscribe(
+	const user = Symbol('reconnect-resync')
+	reconnectResyncUsers.add(user)
+	stopReconnectResync ??= useConnectionStore.subscribe(
 		(s) => s.status,
 		(status, prevStatus) => {
-			if (status === 'connected' && prevStatus === 'reconnecting') {
-				const { sessionId, fetchAllServiceUrls } = useSessionStore.getState()
-				if (sessionId) {
-					// A loadSession while these are in flight makes them the wrong
-					// session's answers — same guard loadSession uses on its own writes.
-					const thisGeneration = loadGeneration
-					// Drop stale agent activity — we may have missed `idle` events while disconnected.
-					useSessionStore.setState({ activeAgents: new Map(), isAgentTyping: false })
-					fetchAllServiceUrls(sessionId)
-					// Chat notifications sent during the gap were never delivered.
-					refreshHistory(sessionId)
-					// A missed `uploadStatusChanged` would leave an attachment processing, and Send and Submit disabled, for good.
-					const processingWhenListed = new Set(
-						[...useSessionStore.getState().pendingAttachments.values()].flatMap((a) => (a.status === 'processing' ? [a.uploadId] : [])),
-					)
-					api.call('uploads.listPending', { sessionId })
-						.then(result => {
-							if (thisGeneration !== loadGeneration) return
-							if (!result.ok) return
-							const { pendingAttachments } = useSessionStore.getState()
-							useSessionStore.setState({ pendingAttachments: withServerUploadStatus(pendingAttachments, processingWhenListed, result.value.uploads) })
-						})
-						.catch(() => {})
-					// Refetch session state
-					api.call('sessionState.get', { sessionId })
-						.then(result => {
-							if (thisGeneration !== loadGeneration) return
-							if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
-								useSessionStore.setState({ sessionState: (result.value as { state: Record<string, unknown> }).state })
-							}
-						})
-						.catch(() => {})
-				}
-			}
+			if (status === 'connected' && prevStatus === 'reconnecting') resyncAfterReconnect()
 		},
 	)
+	return () => {
+		reconnectResyncUsers.delete(user)
+		if (reconnectResyncUsers.size > 0) return
+		stopReconnectResync?.()
+		stopReconnectResync = null
+	}
 }
 
 /**

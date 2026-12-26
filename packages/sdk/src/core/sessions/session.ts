@@ -11,7 +11,7 @@ import z4 from 'zod/v4'
 import { COMMUNICATOR_ROLE, ORCHESTRATOR_ROLE } from '~/core/agents/agent-roles.js'
 import { AgentId, generateAgentId } from '~/core/agents/schema.js'
 import type { AgentState } from '~/core/agents/state.js'
-import { agentEvents, getChildren, resumeRefusal } from '~/core/agents/state.js'
+import { agentEvents, getChildren, pauseWithoutDefinition, resumeRefusal } from '~/core/agents/state.js'
 import { AgentErrors, createDomainError, type DomainError, MethodErrors, SessionErrors, ValidationErrors } from '~/core/errors.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent } from '~/core/events/types.js'
@@ -398,6 +398,12 @@ export class Session {
 		for (const agentId of [...this.store.getState().agents.keys()]) {
 			// The live state: a manual resume or pause can land while an earlier resume awaits.
 			const agentState = this.store.getAgentState(agentId)
+			if (agentState?.definitionMissing?.held) {
+				// Released in the log for when the definition is back; here it stays paused.
+				await this.store.emit(withSessionId(this.id, agentEvents.create('agent_resumed', { agentId, onInput: true })))
+				this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
+				continue
+			}
 			if (agentState?.status !== 'paused' || agentState.pauseResumesOnInput !== true) continue
 			const resumed = await this.resumeAgent(agentId, { onInput: true })
 			if (!resumed.ok) return resumed
@@ -423,6 +429,15 @@ export class Session {
 			paused.push(agent.id)
 		}
 		return Ok(paused)
+	}
+
+	/** Keep every agent the preset does not define paused, in this runtime only. After a hold, which goes to the log. */
+	pauseAgentsWithoutDefinition(): void {
+		for (const [agentId, { definitionName }] of this.state.agents) {
+			if (this.getAgentConfig(definitionName)) continue
+			this.logger.warn('Agent definition not found, keeping the agent paused', { sessionId: this.id, agentId, definitionName })
+			this.store.overlayAgentState(agentId, (agent) => pauseWithoutDefinition(agent, Date.now()))
+		}
 	}
 
 	/**
@@ -452,7 +467,7 @@ export class Session {
 			return Err(ValidationErrors.invalid('Agent is already paused'))
 		}
 
-		await this.store.emit(withSessionId(
+		const paused = await this.store.emitBatchIf([withSessionId(
 			this.id,
 			agentEvents.create('agent_paused', {
 				agentId,
@@ -460,7 +475,8 @@ export class Session {
 				message,
 				...(resumeOnInput && { resumeOnInput }),
 			}),
-		))
+		)], () => this.store.getAgentState(agentId)?.status !== 'paused')
+		if (!paused) return Err(ValidationErrors.invalid('Agent is already paused'))
 
 		await agent.notifyPaused(message, activity)
 
@@ -508,6 +524,9 @@ export class Session {
 		const parentState = this.store.getAgentState(parentId)
 		if (parentState) {
 			const parentConfig = this.getAgentConfig(parentState.definitionName)
+			if (!parentConfig) {
+				return Err(ValidationErrors.invalid(`Agent definition not found: ${parentState.definitionName}`))
+			}
 			if (parentConfig.spawnableAgents.length > 0 && !parentConfig.spawnableAgents.includes(definitionName)) {
 				return Err(ValidationErrors.invalid(`Agent '${parentState.definitionName}' is not authorized to spawn '${definitionName}'`))
 			}
@@ -870,6 +889,7 @@ export class Session {
 			pluginState,
 			scheduleAgent: (targetAgentId: AgentId) => this.scheduleAgent(targetAgentId),
 			releaseHold: () => this.releaseHold(activity),
+			pauseAgent: (targetAgentId: AgentId, message?: string) => this.performPauseAgent(targetAgentId, message, activity),
 			notify: this.createNotify(pluginName, activity),
 			deps,
 		}
@@ -901,7 +921,9 @@ export class Session {
 	 * Create an Agent instance from state.
 	 */
 	private createAgent(agentState: AgentState): Agent {
+		// An agent without a definition stays paused, so nothing of this empty config reaches a model.
 		const config = this.getAgentConfig(agentState.definitionName)
+			?? { systemPrompt: '', model: this.preset.orchestrator.model, spawnableAgents: [] }
 
 		// Filter plugins by isEnabled for this specific agent
 		const agentPlugins = this.plugins.filter((plugin) => {
@@ -1312,10 +1334,10 @@ export class Session {
 	}
 
 	/**
-	 * Get agent config from preset definition.
+	 * Get agent config from preset definition, or null when the preset does not define the agent.
 	 * Tools are provided by plugins (Agent collects from plugins).
 	 */
-	private getAgentConfig(definitionName: string): AgentConfig {
+	private getAgentConfig(definitionName: string): AgentConfig | null {
 		const withServicePluginConfig = (
 			config: { services?: { type: string; agentVisible?: boolean }[]; plugins?: AgentPluginConfig[] },
 		): AgentPluginConfig[] | undefined => {
@@ -1365,9 +1387,7 @@ export class Session {
 		}
 
 		const agentDef = this.preset.agents.find((a) => a.name === definitionName)
-		if (!agentDef) {
-			throw new Error(`Agent definition not found: ${definitionName}`)
-		}
+		if (!agentDef) return null
 
 		return {
 			systemPrompt: agentDef.system,

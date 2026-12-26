@@ -28,8 +28,8 @@ export function QuestionItem({
 	questionNumber,
 	totalQuestions,
 }: QuestionItemProps) {
-	const [showCustomText, setShowCustomText] = useState(false)
 	const isSkipped = draftAnswer === '[skipped]'
+	const [showCustomText, setShowCustomText] = useState(inputType?.type === 'multi_choice' && typeof draftAnswer === 'string' && !isSkipped)
 	const isAnswered = draftAnswer !== undefined
 	const isSubmitting = submitStatus === 'submitting'
 	const hasError = submitStatus === 'error'
@@ -70,6 +70,12 @@ export function QuestionItem({
 							</span>
 						)}
 					</div>
+
+					{submitStatus === 'conflict' && (
+						<div className="text-xs text-red-500 mb-2">
+							This question was already answered. Your later answer was not sent.
+						</div>
+					)}
 
 					{hasError && (
 						<div className="text-xs text-red-500 mb-2">
@@ -120,7 +126,10 @@ export function QuestionItem({
 									{!isTextInput && (
 										<button
 											type="button"
-											onClick={() => setShowCustomText(true)}
+											onClick={() => {
+												setShowCustomText(true)
+												onAnswerChange(questionId, undefined)
+											}}
 											className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
 										>
 											Write custom answer
@@ -173,15 +182,18 @@ function renderInput(
 				/>
 			)
 
-		case 'multi_choice':
+		case 'multi_choice': {
+			const minSelect = inputType?.type === 'multi_choice' ? inputType.minSelect : undefined
 			return (
 				<MultiChoice
 					options={inputType?.type === 'multi_choice' ? inputType.options : []}
-					minSelect={inputType?.type === 'multi_choice' ? inputType.minSelect : undefined}
+					minSelect={minSelect}
 					maxSelect={inputType?.type === 'multi_choice' ? inputType.maxSelect : undefined}
-					onSubmit={onChange}
+					value={Array.isArray(currentValue) ? currentValue : undefined}
+					onChange={(values) => onChange(values.length > 0 && values.length >= (minSelect ?? 0) ? values : undefined)}
 				/>
 			)
+		}
 
 		case 'rating':
 			return (
@@ -221,10 +233,11 @@ function QuestionAttachments() {
 
 	const attachments = Array.from(pendingAttachments.values())
 
-	const handleFiles = async (files: FileList | null) => {
+	const handleFiles = (files: FileList | null) => {
 		if (!files) return
-		for (const file of Array.from(files)) {
-			await uploadFile(file)
+		// All at once: an upload belongs to the session open when it starts, and waiting would let the user switch it.
+		for (const file of files) {
+			uploadFile(file)
 		}
 	}
 

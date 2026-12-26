@@ -44,9 +44,18 @@ describe('answers that cannot be used', () => {
 			.toMatchObject({ ok: true, value: { content: 'Hi', finishReason: 'stop' } })
 	})
 
+	test('OpenRouter: an answer without choices keeps its usage, and a refusal without usage reports none', async () => {
+		const respond = (body: Record<string, unknown>) =>
+			new OpenRouterProvider({ apiKey: 'test-key', imageProcessor, fetch: respondWith({ id: 'gen-1', model: 'test/model', ...body }) }).inference(request)
+		expect(await respond({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10, cost: 0.25 } }))
+			.toMatchObject({ ok: false, error: { type: 'server_error', metrics: { cost: 0.25 } } })
+		const refused = await respond({ choices: [{ message: { content: null, refusal: 'No.' }, finish_reason: 'stop' }] })
+		expect(refused.ok ? undefined : refused.error).toMatchObject({ type: 'refusal', metrics: undefined })
+	})
+
 	test('OpenRouter: a provider failure without an answer is a retryable error', async () => {
 		expect(await openRouter({ message: { content: '' }, finish_reason: 'error', error: { message: 'Upstream overloaded' } }))
-			.toMatchObject({ ok: false, error: { type: 'server_error', message: 'Upstream overloaded' } })
+			.toMatchObject({ ok: false, error: { type: 'server_error', message: 'Upstream overloaded', metrics: { promptTokens: 10 } } })
 		expect(await openRouter({ message: { content: 'Partial' }, finish_reason: 'error' }))
 			.toMatchObject({ ok: true, value: { content: 'Partial', finishReason: 'error' } })
 	})

@@ -164,6 +164,8 @@ export interface UserChatState {
 	pendingAnswers?: Map<number, PendingAnswerRecord>;
 	/** Highest reducer-assigned inbound occurrence. */
 	nextInboundOrdinal?: number;
+	/** Who asked each question the user has not answered yet. */
+	openQuestions?: ReadonlyMap<ChatMessageId, AgentId>;
 }
 
 /** Inbound messages and answers no agent has read yet; a replay of a read one schedules nothing. */
@@ -176,12 +178,20 @@ export function hasPendingUserInput(sessionState: SessionState, agentId: AgentId
 	return pendingInboundOf(sessionState).some((message) => message.agentId === agentId && message.unscheduled !== true);
 }
 
+/** Whether the agent asked the user something and has no answer yet. */
+export function hasOpenQuestion(sessionState: SessionState, agentId: AgentId): boolean {
+	const asked = selectPluginState<UserChatState>(sessionState, "messages")?.openQuestions;
+	return asked !== undefined && [...asked.values()].includes(agentId);
+}
+
 function isClosed(sessionState: SessionState): boolean {
 	return sessionState.status === "closed";
 }
 
 interface UserChatPluginContext {
 	nextMessageSequence: number;
+	/** Answers being stored, by question. */
+	inFlightAnswers: Map<ChatMessageId, { answer: unknown; promise: Promise<Result<Record<string, never>, DomainError>> }>;
 	inFlightDeliveries: Map<string, {
 		fingerprint: string;
 		promise: Promise<Result<SendMessageOutput, DomainError>>;
@@ -198,6 +208,20 @@ function deliveryConflict(): DomainError {
 		"Delivery ID was already used with different content, context, agent target, keepHold or schedule",
 		409,
 	);
+}
+
+function answerConflict(): DomainError {
+	return createDomainError(
+		"user_chat_answer_conflict",
+		"The question was already answered with a different answer",
+		409,
+	);
+}
+
+/** As JSON, the form in which an answer is sent and stored. The order in which choices were picked says nothing. */
+function isSameAnswer(a: unknown, b: unknown): boolean {
+	const [first, second] = [a, b].map((answer) => JSON.stringify(Array.isArray(answer) ? [...answer].sort() : answer));
+	return first === second;
 }
 
 async function deliveryFingerprint(
@@ -514,6 +538,7 @@ export const userChatPlugin = definePlugin("user-chat")
 	.events([userChatEvents])
 	.context(async (ctx): Promise<UserChatPluginContext> => ({
 		inFlightDeliveries: new Map(),
+		inFlightAnswers: new Map(),
 		nextMessageSequence: nextMessageSequence(
 			selectPluginState<UserChatState>(ctx.sessionState, "messages"),
 		),
@@ -552,11 +577,11 @@ export const userChatPlugin = definePlugin("user-chat")
 						})
 						: state.acceptedDeliveries;
 					return {
+						...state,
 						acceptedDeliveries,
 						messages: [...state.messages, userMessage],
 						counter: nextStateCounter(state, event.messageId),
 						pendingInbound: [...state.pendingInbound, pending],
-						pendingAnswers: state.pendingAnswers,
 						nextInboundOrdinal: ordinal,
 					};
 				}
@@ -580,8 +605,11 @@ export const userChatPlugin = definePlugin("user-chat")
 						questionId: event.questionId,
 						answerValue: event.answerValue,
 					});
+					const openQuestions = new Map(state.openQuestions);
+					openQuestions.delete(event.questionId);
 					return {
 						...state,
+						openQuestions,
 						messages: updatedMessages,
 						counter: nextStateCounter(state, event.messageId),
 						pendingInbound: [...state.pendingInbound, pending],
@@ -641,6 +669,7 @@ export const userChatPlugin = definePlugin("user-chat")
 					return {
 						...state,
 						messages: [...state.messages, askMessage],
+						openQuestions: new Map(state.openQuestions).set(event.messageId, event.agentId),
 						counter: nextStateCounter(state, event.messageId),
 					};
 				}
@@ -890,11 +919,12 @@ export const userChatPlugin = definePlugin("user-chat")
 		}),
 		output: z.object({}),
 		handler: async (ctx, input) => {
-			// A retried batch resubmits answers that already landed; the agent must see one.
+			// A retried batch resubmits answers that already landed; the agent must see one, and a changed one is refused.
 			const asked = ctx.pluginState.messages.find(
 				(msg) => msg.type === "ask_user" && msg.questionId === input.questionId,
 			);
 			const landed = asked?.type === "ask_user" && asked.answered;
+			if (landed && !isSameAnswer(asked.answer, input.answer)) return Err(answerConflict());
 			// No agent of a closed session runs, so a repeat only confirms the answer and a new one is refused.
 			if (isClosed(ctx.getSessionState())) {
 				return landed ? Ok({}) : Err(SessionErrors.closed(String(ctx.sessionId)));
@@ -907,23 +937,31 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (unread) ctx.scheduleAgent(unread.agentId);
 				return Ok({});
 			}
+			const { inFlightAnswers } = ctx.pluginContext;
+			const inFlight = inFlightAnswers.get(input.questionId);
+			if (inFlight) return isSameAnswer(inFlight.answer, input.answer) ? inFlight.promise : Err(answerConflict());
 
-			const messageId = generateChatMessageId(
-				reserveMessageSequence(ctx.pluginContext),
-			);
-			await ctx.emitEvent(
-				userChatEvents.create("user_chat_answer_received", {
-					agentId: input.agentId,
-					messageId,
-					questionId: input.questionId,
-					answerValue: input.answer,
-					timestamp: Date.now(),
-				}),
-			);
-			const released = await ctx.releaseHold();
-			if (!released.ok) return released;
-			ctx.scheduleAgent(input.agentId);
-			return Ok({});
+			const run = async (): Promise<Result<Record<string, never>, DomainError>> => {
+				const messageId = generateChatMessageId(
+					reserveMessageSequence(ctx.pluginContext),
+				);
+				await ctx.emitEvent(
+					userChatEvents.create("user_chat_answer_received", {
+						agentId: input.agentId,
+						messageId,
+						questionId: input.questionId,
+						answerValue: input.answer,
+						timestamp: Date.now(),
+					}),
+				);
+				const released = await ctx.releaseHold();
+				if (!released.ok) return released;
+				ctx.scheduleAgent(input.agentId);
+				return Ok({});
+			};
+			const promise = Promise.resolve().then(run).finally(() => inFlightAnswers.delete(input.questionId));
+			inFlightAnswers.set(input.questionId, { answer: input.answer, promise });
+			return promise;
 		},
 	})
 	.method("getMessages", {

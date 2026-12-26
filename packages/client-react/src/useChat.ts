@@ -4,7 +4,7 @@ import { configureApiBaseUrl, configureAuthToken } from '@roj-ai/client'
 import { buildApiBaseUrl, buildWsUrl } from '@roj-ai/client/platform'
 import { keepServiceStarted } from './stores/requested-services.js'
 import { useConnectionStore, configureConnectionUrl } from './stores/connection-store.js'
-import { needsReload, useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
+import { needsReload, subscribeToReconnectResync, useSessionStore, type ServiceInfo, type UploadFileCallbacks } from './stores/session-store.js'
 
 /**
  * Auth token for a roj instance. Pass a plain string for a static (non-refreshing)
@@ -77,7 +77,8 @@ export interface ChatState {
 	currentToken: string
 
 	// Actions
-	sendMessage: (content: string) => Promise<void>
+	/** Tells whether the server confirmed the message. On `false` the chat does not show it, so the caller should keep its text. */
+	sendMessage: (content: string) => Promise<boolean>
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
@@ -281,6 +282,9 @@ export function useChat(options: UseChatOptions): ChatState {
 
 		return () => clearTimeout(timer)
 	}, [autoConnect, connectionStatus, sessionStatus, loadTimedOut, loadSession])
+
+	// The server does not repeat what it sent while the connection was down.
+	useEffect(() => subscribeToReconnectResync(), [])
 
 	// Keep requested services started. By content: hosts pass a new array on every render.
 	const [requestedServices, setRequestedServices] = useState(options.services)

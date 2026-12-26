@@ -292,6 +292,12 @@ export interface AgentState {
 	/** When the current pause began (`agent_paused` timestamp) */
 	pausedAt?: number
 	/**
+	 * The preset does not define the agent, so this runtime keeps it paused. Never in the log: the agent goes on once a
+	 * preset defines it again. `hadWork`: it stopped inside a turn. `held`: a restore's hold paused it before, until
+	 * `Session.releaseHold`.
+	 */
+	definitionMissing?: { hadWork: boolean; held: boolean }
+	/**
 	 * The failure that opened the current inference-failure episode (a repeat keeps the first, as `onError` reports only
 	 * that one), until a turn commits. A restart keeps it: resetting the agent does not answer the input that failed.
 	 */
@@ -320,6 +326,8 @@ export interface InferenceCallRef {
 	llmCallId: LLMCallId
 	/** See inference_started.inputKey. */
 	inputKey: string
+	/** Its answer was dropped and its usage counted, so a restart must not read it from the call log again. */
+	answerDropped?: true
 }
 
 // ============================================================================
@@ -382,8 +390,29 @@ export const closedTurnAdvice = (failure: InferenceFailure | undefined): string 
 		: 'There is nothing to resume, and what was refused is no longer in its conversation. Send it a new message with the task worded differently.'
 }
 
-/** Why an agent stopped by an unusable answer cannot be resumed, also after a restart. Null for any other agent. */
+/** Pauses an agent whose definition the preset lacks, in the loaded state only. */
+export const pauseWithoutDefinition = (agent: AgentState, at: number): AgentState => ({
+	...agent,
+	status: 'paused',
+	pauseReason: 'handler',
+	pauseMessage: `The preset no longer defines the agent "${agent.definitionName}", so it cannot run. Its history is kept, and it goes on once the preset defines it again.`,
+	pauseInferenceFailure: undefined,
+	pauseResumesOnInput: undefined,
+	pausedAt: at,
+	definitionMissing: {
+		hadWork: agent.status === 'paused' ? agent.pauseResumesOnInput === true : agent.completionHandled !== true,
+		held: agent.pauseResumesOnInput === true,
+	},
+})
+
+/** Why nothing can run or change an agent the preset does not define. Null for any other agent. */
+export const missingDefinitionRefusal = (agent: AgentState): string | null =>
+	agent.definitionMissing === undefined ? null : `Agent "${agent.id}" is stopped. ${agent.pauseMessage}`
+
+/** Why an agent without a definition or stopped by an unusable answer cannot be resumed, also after a restart. Null for any other agent. */
 export const resumeRefusal = (agent: AgentState): string | null => {
+	const missing = missingDefinitionRefusal(agent)
+	if (missing !== null) return missing
 	const advice = getAgentStop(agent)?.kind === 'errored' ? closedTurnAdvice(agent.inferenceError?.failure) : null
 	return advice === null ? null : `The last turn of agent "${agent.id}" failed: ${agent.inferenceError?.message}. ${advice}`
 }
