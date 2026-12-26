@@ -47,6 +47,11 @@ export const mailboxEvents = createEventsFactory({
 			agentId: agentIdSchema,
 			messageIds: z4.array(messageIdSchema),
 		}),
+		/** The agent's parent was told that the preset does not define the agent. Holds until the agent runs again or the parent sends it new work. */
+		missing_agent_reported: z4.object({
+			agentId: agentIdSchema,
+			parentId: agentIdSchema,
+		}),
 	},
 })
 

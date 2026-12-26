@@ -164,6 +164,8 @@ export interface UserChatState {
 	pendingAnswers?: Map<number, PendingAnswerRecord>;
 	/** Highest reducer-assigned inbound occurrence. */
 	nextInboundOrdinal?: number;
+	/** Who asked each question the user has not answered yet. */
+	openQuestions?: ReadonlyMap<ChatMessageId, AgentId>;
 }
 
 /** Inbound messages and answers no agent has read yet; a replay of a read one schedules nothing. */
@@ -174,6 +176,12 @@ function pendingInboundOf(sessionState: SessionState): PendingInboundMessage[] {
 /** Whether the agent has a user message or answer it has not read yet; a host's unscheduled note is neither. */
 export function hasPendingUserInput(sessionState: SessionState, agentId: AgentId): boolean {
 	return pendingInboundOf(sessionState).some((message) => message.agentId === agentId && message.unscheduled !== true);
+}
+
+/** Whether the agent asked the user something and has no answer yet. */
+export function hasOpenQuestion(sessionState: SessionState, agentId: AgentId): boolean {
+	const asked = selectPluginState<UserChatState>(sessionState, "messages")?.openQuestions;
+	return asked !== undefined && [...asked.values()].includes(agentId);
 }
 
 function isClosed(sessionState: SessionState): boolean {
@@ -580,8 +588,11 @@ export const userChatPlugin = definePlugin("user-chat")
 						questionId: event.questionId,
 						answerValue: event.answerValue,
 					});
+					const openQuestions = new Map(state.openQuestions);
+					openQuestions.delete(event.questionId);
 					return {
 						...state,
+						openQuestions,
 						messages: updatedMessages,
 						counter: nextStateCounter(state, event.messageId),
 						pendingInbound: [...state.pendingInbound, pending],
@@ -641,6 +652,7 @@ export const userChatPlugin = definePlugin("user-chat")
 					return {
 						...state,
 						messages: [...state.messages, askMessage],
+						openQuestions: new Map(state.openQuestions).set(event.messageId, event.agentId),
 						counter: nextStateCounter(state, event.messageId),
 					};
 				}

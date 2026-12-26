@@ -290,6 +290,12 @@ export class SessionStore {
 		return this._state
 	}
 
+	/** Adjust an agent in the loaded state only, for what this runtime knows and the log must not hold. */
+	overlayAgentState(agentId: AgentId, overlay: (agent: AgentState) => AgentState): void {
+		const agent = this.getAgentState(agentId)
+		if (agent) this._state = { ...this._state, agents: new Map(this._state.agents).set(agentId, overlay(agent)) }
+	}
+
 	/**
 	 * Get a specific agent's state.
 	 */
