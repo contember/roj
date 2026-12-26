@@ -160,6 +160,9 @@ fingerprint too.
   `keepHold` or `schedule`; a matching retry of one accepted before the close
   still returns its `messageId`. `user-chat.answerQuestion` does the same for
   answers. After `sessions.reopen` both work again.
+- `user-chat.answerQuestion` needs no ID: the question identifies it. Repeating
+  the accepted answer succeeds; a different one returns `user_chat_answer_conflict`
+  and the agent keeps the first.
 - Receipts are retained for the session lifetime, including in the replayed
   projection. Memory usage grows with the number of distinct delivery IDs.
 
