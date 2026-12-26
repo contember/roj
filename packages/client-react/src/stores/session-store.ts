@@ -266,7 +266,7 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 	const shownKeys = new Set(shown.map(chatMessageKey))
 	const agentWrote = listed.some((m) => m.type !== 'user_message' && !shownKeys.has(chatMessageKey(m)))
 	if (agentWrote) conversationTurns++
-	unconfirmedSends = unconfirmedSends.filter((send) => send.sessionId !== read.sessionId || !(agentWrote || isShownIn(listed, send)))
+	const undecided = settleUnconfirmedSends(read, listed, agentWrote)
 	const submitStatus = new Map([...questionSubmitStatus].filter(([questionId, status]) => open.has(questionId) || status === 'conflict'))
 	for (const m of listed) {
 		// The user tried to send another answer than the one the agent has.
@@ -281,6 +281,7 @@ function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
 		draftAnswers: new Map([...draftAnswers].filter(([questionId]) => open.has(questionId))),
 		questionSubmitStatus: submitStatus,
 	})
+	if (undecided) refreshHistory(read.sessionId)
 }
 
 /** As JSON, the form in which an answer is sent and stored. The order in which choices were picked says nothing. */
@@ -304,10 +305,14 @@ interface UnconfirmedSend {
 	order: number
 	/** Messages with the same text that the chat showed before this one. */
 	earlierIds: ReadonlySet<string>
+	/** The conversation went on, so the same text is a new message. Kept until a read tells whether the server has this one. */
+	isOver: boolean
+	/** The latest read asked before the failure. Only a later one can tell that the server does not have the message. */
+	failedAfterRead: number
 }
 
 /**
- * Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. Forgotten when
+ * Newest first. The same text sent again goes out as the same delivery, so that the agent gets it once. No longer when
  * the conversation goes on or the chat shows the message: the same text is a new message then, and must not be dropped.
  */
 let unconfirmedSends: UnconfirmedSend[] = []
@@ -318,14 +323,51 @@ let conversationTurns = 0
 /** What the user writes from now on is not a repeat. Shows first whether the server had the messages it did not confirm. */
 function noteConversationTurn(sessionId: SessionId): void {
 	conversationTurns++
-	const others = unconfirmedSends.filter((send) => send.sessionId !== sessionId)
-	if (others.length === unconfirmedSends.length) return
-	unconfirmedSends = others
+	if (!unconfirmedSends.some((send) => send.sessionId === sessionId && !send.isOver)) return
+	unconfirmedSends = unconfirmedSends.map((send) => (send.sessionId === sessionId ? { ...send, isOver: true } : send))
 	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
 }
 
-function isShownIn(messages: ChatMessage[], send: UnconfirmedSend): boolean {
-	return messages.some((m) => m.type === 'user_message' && m.content === send.content && !send.earlierIds.has(m.messageId))
+function findSent(messages: ChatMessage[], send: UnconfirmedSend, taken?: ReadonlySet<string>): string | undefined {
+	return messages.flatMap((m) =>
+		m.type === 'user_message' && m.content === send.content && !send.earlierIds.has(m.messageId) && !taken?.has(m.messageId) ? [m.messageId] : []
+	)[0]
+}
+
+/** Forgets the sends the read decided. Tells whether it leaves one that is over and that only a later read can decide. */
+function settleUnconfirmedSends(read: HistoryRead, listed: ChatMessage[], agentWrote: boolean): boolean {
+	const landed: UnconfirmedSend[] = []
+	const kept: UnconfirmedSend[] = []
+	const taken = new Set<string>()
+	// Oldest first: of two with the same text, one listed message is the first.
+	for (const send of [...unconfirmedSends].reverse()) {
+		const messageId = send.sessionId === read.sessionId ? findSent(listed, send, taken) : undefined
+		if (messageId !== undefined) {
+			taken.add(messageId)
+			landed.push(send)
+		} else if (send.sessionId !== read.sessionId) kept.unshift(send)
+		else {
+			const isOver = send.isOver || agentWrote
+			if (!isOver || read.order <= send.failedAfterRead) kept.unshift({ ...send, isOver })
+		}
+	}
+	unconfirmedSends = kept
+	for (const send of landed) {
+		if (!kept.some((other) => other.sessionId === send.sessionId && other.content === send.content)) takeOutOfComposer(send)
+	}
+	return kept.some((send) => send.sessionId === read.sessionId && send.isOver)
+}
+
+/** The composer got the text and files back when the sending failed, but the server has them. */
+function takeOutOfComposer(send: UnconfirmedSend): void {
+	const { draftMessages, setDraftMessage, pendingAttachments } = useSessionStore.getState()
+	const draft = draftMessages.get(send.sessionId)?.trim() ?? ''
+	if (draft === send.content) setDraftMessage(send.sessionId, '')
+	// `MessageInput` puts what was typed during the sending on the next line.
+	else if (draft.startsWith(`${send.content}\n`)) setDraftMessage(send.sessionId, draft.slice(send.content.length + 1))
+	const attachmentIds = [...send.attachmentIds]
+	markGone(attachmentIds)
+	useSessionStore.setState({ pendingAttachments: withoutAttachments(pendingAttachments, attachmentIds) })
 }
 
 /** The server refused these before it took the message, or would refuse every repeat of the delivery. */
@@ -339,7 +381,7 @@ function isRefusedForGood(error: unknown): boolean {
  */
 function takeRepeatedSend(sessionId: SessionId, content: string, attachmentIds: readonly string[]): UnconfirmedSend | undefined {
 	const repeated = unconfirmedSends.find((send) =>
-		send.sessionId === sessionId && send.content === content && attachmentIds.every((id) => send.attachmentIds.has(id))
+		!send.isOver && send.sessionId === sessionId && send.content === content && attachmentIds.every((id) => send.attachmentIds.has(id))
 	)
 	unconfirmedSends = unconfirmedSends.filter((send) => send !== repeated)
 	return repeated
@@ -749,6 +791,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			deliveryId: messageId,
 			order: ++lastSendOrder,
 			earlierIds: new Set(get().messages.flatMap((m) => (m.type === 'user_message' && m.messageId !== messageId && m.content === messageContent ? [m.messageId] : []))),
+			isOver: false,
+			failedAfterRead: 0,
 		}
 
 		const turnsBefore = conversationTurns
@@ -787,17 +831,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
-			const isShown = get().sessionId === sessionId && isShownIn(get().messages.filter((m) => m.type !== 'user_message' || !get().pendingMessages.has(m.messageId)), send)
-			const turned = conversationTurns !== turnsBefore
-			if (!turned && !isRefusedForGood(error) && !isShown) unconfirmedSends = [send, ...unconfirmedSends]
-			if (get().sessionId !== sessionId) return false
-			if (turned) refreshHistory(sessionId)
+			const isOpen = get().sessionId === sessionId
+			const isRefused = isRefusedForGood(error)
 			// Remove from pending and messages on error
-			const newPendingMessages = new Map(get().pendingMessages)
+			const pendingIds = get().pendingMessages
+			const confirmed = get().messages.filter((m) => m.type !== 'user_message' || !pendingIds.has(m.messageId))
+			const messages = get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId)
+			const newPendingMessages = new Map(pendingIds)
 			newPendingMessages.delete(messageId)
+			if (isOpen && !isRefused && findSent(confirmed, send) !== undefined) {
+				markGone(sentAttachmentIds)
+				set({ messages, pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
+				return true
+			}
+			const isOver = conversationTurns !== turnsBefore
+			if (!isRefused) unconfirmedSends = [{ ...send, isOver, failedAfterRead: lastReadOrder }, ...unconfirmedSends]
+			if (!isOpen) return false
+			if (isOver) refreshHistory(sessionId)
 			set({
 				pendingMessages: newPendingMessages,
-				messages: get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId),
+				messages,
 				error: error instanceof Error ? error.message : 'Failed to send message',
 			})
 			return false

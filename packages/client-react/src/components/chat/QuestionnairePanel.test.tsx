@@ -87,7 +87,7 @@ async function click(label: string): Promise<void> {
 	await settle()
 }
 
-const sentAnswers = () => [...(requests.at(-1)?.body ?? '').matchAll(/"answer":(\[[^\]]*\]|"[^"]*")/g)].map((match) => JSON.parse(match[1]))
+const sentAnswers = () => requests.flatMap(({ body }) => [...body.matchAll(/"answer":(\[[^\]]*\]|"[^"]*")/g)]).map((match) => JSON.parse(match[1]))
 
 it('uploads all files to the session in which they were attached', async () => {
 	await show(ask('q1', { type: 'text', allowAttachments: true }))

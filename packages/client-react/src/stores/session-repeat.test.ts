@@ -14,6 +14,8 @@ let receipts: Map<string, string>
 let answers: Map<string, unknown>
 /** Loses the next answers of the server, after it did what it was asked. */
 let lostAnswers: number
+/** How long it takes until the loss shows. */
+let lossShows: Promise<void> | undefined
 /** A server from before `deliveryId` and the conflict of answers. */
 let oldServer: boolean
 /** What the server answers instead of taking a message. */
@@ -68,6 +70,7 @@ beforeEach(() => {
 	answers = new Map()
 	questions = []
 	lostAnswers = 0
+	lossShows = undefined
 	oldServer = false
 	refusal = undefined
 	const log = spyOn(console, 'error').mockImplementation(() => {})
@@ -76,8 +79,9 @@ beforeEach(() => {
 		const value = Array.isArray(request.batch)
 			? { results: request.batch.map((call: { method: string; input: Record<string, unknown> }) => receive(call.method, call.input)) }
 			: receive(request.method, request.input)
-		if (lostAnswers > 0 && !JSON.stringify(request).includes('getMessages')) {
+		if (lostAnswers > 0 && /user-chat\.(sendMessage|answerQuestion)/.test(JSON.stringify(request))) {
 			lostAnswers--
+			await lossShows
 			throw new Error('Network lost')
 		}
 		return Response.json(value)
@@ -92,6 +96,7 @@ beforeEach(() => {
 afterEach(() => {
 	store().clearSession()
 	store().setMessageContext(null)
+	useSessionStore.setState({ draftMessages: new Map() })
 	restore()
 })
 
@@ -270,6 +275,83 @@ describe('a message sent again after the answer of the server was lost', () => {
 		oldServer = true
 		await store().sendMessage('Make it blue')
 		expect(delivered).toEqual([{ content: 'Make it blue' }])
+	})
+})
+
+describe('a message whose sending failed although the server took it', () => {
+	const listed = (messageId: string, content: string): ChatMessage => ({ type: 'user_message', messageId: ChatMessageId(messageId), content, timestamp: 1 })
+	const readChat = async () => {
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		await flush()
+	}
+	const draft = () => store().draftMessages.get(store().sessionId)
+	const attachment: PendingAttachment = { uploadId: 'upload-1', filename: 'logo.png', status: 'ready' }
+	const attach = () => useSessionStore.setState({ pendingAttachments: new Map([[attachment.uploadId, attachment]]) })
+
+	it('counts as sent when the chat showed it before the failure', async () => {
+		const loss = Promise.withResolvers<void>()
+		lossShows = loss.promise
+		lostAnswers = 1
+		attach()
+		const sending = store().sendMessage('Yes')
+		questions = [listed('m1', 'Yes')]
+		await readChat()
+		loss.resolve()
+		expect(await sending).toBe(true)
+		expect(store()).toMatchObject({ messages: questions, error: null })
+		expect(store().pendingMessages.size).toBe(0)
+		expect(store().pendingAttachments.size).toBe(0)
+	})
+
+	it.each([
+		['its text', ' Make it blue ', undefined],
+		['its text and keeps what was typed since', 'Make it blue\nAnd bigger', 'And bigger'],
+		['nothing of a text changed since', 'Make it blue and bigger', 'Make it blue and bigger'],
+	])('takes out of the field %s once the chat shows it', async (_what, text, left) => {
+		lostAnswers = 1
+		attach()
+		expect(await store().sendMessage('Make it blue')).toBe(false)
+		store().setDraftMessage(SessionId('session-1'), text)
+		questions = [listed('m1', 'Make it blue')]
+		await readChat()
+		expect(draft()).toBe(left)
+		expect(store().pendingAttachments.size).toBe(0)
+	})
+
+	it('leaves the field also when the agent wrote first', async () => {
+		lostAnswers = 1
+		await store().sendMessage('Make it blue')
+		store().setDraftMessage(SessionId('session-1'), 'Make it blue')
+		const reply: ChatMessage = { type: 'agent_message', messageId: ChatMessageId('m2'), content: 'Done.', format: 'text', timestamp: 2 }
+		questions = [listed('m1', 'Make it blue'), reply]
+		store().handleServerMessage('agentMessage', { ...reply, sessionId: 'session-1' })
+		await flush()
+		expect(draft()).toBeUndefined()
+	})
+
+	it('stays in the field while the chat does not show it', async () => {
+		lostAnswers = 1
+		attach()
+		await store().sendMessage('Make it blue')
+		store().setDraftMessage(SessionId('session-1'), 'Make it blue')
+		questions = [listed('m0', 'Make it green')]
+		await readChat()
+		expect(draft()).toBe('Make it blue')
+		expect(store().pendingAttachments.size).toBe(1)
+	})
+
+	it('shows in the chat when a read asked before it was sent brought only what the agent wrote', async () => {
+		const reply: ChatMessage = { type: 'agent_message', messageId: ChatMessageId('m0'), content: 'Shall I?', format: 'text', timestamp: 0 }
+		questions = [reply]
+		lostAnswers = 1
+		store().handleServerMessage('initProgress', { step: 'ready' })
+		const sending = store().sendMessage('Yes')
+		questions = [reply, listed('m1', 'Yes')]
+		await sending
+		store().setDraftMessage(SessionId('session-1'), 'Yes')
+		await flush()
+		expect(store().messages).toEqual(questions)
+		expect(draft()).toBeUndefined()
 	})
 })
 
