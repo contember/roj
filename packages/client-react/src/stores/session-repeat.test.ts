@@ -318,6 +318,70 @@ describe('a message whose sending failed although the server took it', () => {
 		expect(store().pendingAttachments.size).toBe(0)
 	})
 
+	it.each([
+		['the first is confirmed before', true],
+		['the first is confirmed after', false],
+	])('does not count as sent for another one with the same text, when %s the other fails', async (_when, firstEndsFirst) => {
+		const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+		const answers = [first, second]
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (String(init?.body).includes('user-chat.sendMessage')) return answers.shift()?.promise ?? Response.error()
+			return Response.json({ ok: true, value: { messages: [listed('m1', 'Yes')] } })
+		})
+		const sends = [store().sendMessage('Yes'), store().sendMessage('Yes')]
+		const confirm = async () => {
+			first.resolve(Response.json({ ok: true, value: { messageId: 'm1' } }))
+			await sends[0]
+		}
+		if (firstEndsFirst) await confirm()
+		second.reject(new Error('Network lost'))
+		expect(await sends[1]).toBe(false)
+		store().setDraftMessage(SessionId('session-1'), 'Yes')
+		if (!firstEndsFirst) await confirm()
+		await readChat()
+		expect(draft()).toBe('Yes')
+		fetchSpy.mockRestore()
+	})
+
+	it.each([false, true])('leaves one with the same text and a file, which the server does not have, in the composer (agent wrote: %p)', async (agentWrote) => {
+		lostAnswers = 1
+		await store().sendMessage('Use this')
+		attach()
+		const loss = Promise.withResolvers<void>()
+		lossShows = loss.promise
+		lostAnswers = 1
+		const sending = store().sendMessage('Use this')
+		questions = [listed('m1', 'Use this')]
+		if (!agentWrote) await readChat()
+		loss.resolve()
+		expect(await sending).toBe(false)
+		store().setDraftMessage(SessionId('session-1'), 'Use this')
+		if (agentWrote) questions = [...questions, { type: 'agent_message', messageId: ChatMessageId('m2'), content: 'Done.', format: 'text', timestamp: 2 }]
+		await readChat()
+		expect(draft()).toBe('Use this')
+		expect(store().pendingAttachments.size).toBe(1)
+	})
+
+	it('leaves the field together with another one that failed', async () => {
+		lostAnswers = 2
+		await store().sendMessage('First')
+		await store().sendMessage('Second')
+		store().setDraftMessage(SessionId('session-1'), 'Second\nFirst\nAnd ')
+		questions = [listed('m1', 'First'), listed('m2', 'Second')]
+		await readChat()
+		expect(draft()).toBe('And ')
+	})
+
+	it('leaves the field also when one sent later was confirmed', async () => {
+		lostAnswers = 1
+		await store().sendMessage('First')
+		store().setDraftMessage(SessionId('session-1'), 'First')
+		questions = [listed('m1', 'First'), listed('m2', 'Second')]
+		await store().sendMessage('Second')
+		await flush()
+		expect(draft()).toBeUndefined()
+	})
+
 	it('leaves the field also when the agent wrote first', async () => {
 		lostAnswers = 1
 		await store().sendMessage('Make it blue')

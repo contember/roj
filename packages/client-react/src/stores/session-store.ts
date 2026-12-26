@@ -303,8 +303,8 @@ interface UnconfirmedSend {
 	deliveryId: string
 	/** The order in which messages were first sent. */
 	order: number
-	/** Messages with the same text that the chat showed before this one. */
-	earlierIds: ReadonlySet<string>
+	/** Messages that are not this one: those with the same text that the chat showed before, and those of the sends around it. */
+	earlierIds: Set<string>
 	/** The conversation went on, so the same text is a new message. Kept until a read tells whether the server has this one. */
 	isOver: boolean
 	/** The latest read asked before the failure. Only a later one can tell that the server does not have the message. */
@@ -328,46 +328,61 @@ function noteConversationTurn(sessionId: SessionId): void {
 	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
 }
 
-function findSent(messages: ChatMessage[], send: UnconfirmedSend, taken?: ReadonlySet<string>): string | undefined {
-	return messages.flatMap((m) =>
-		m.type === 'user_message' && m.content === send.content && !send.earlierIds.has(m.messageId) && !taken?.has(m.messageId) ? [m.messageId] : []
-	)[0]
+const sendsInFlight = new Set<UnconfirmedSend>()
+
+/** The message is this send, so another one with the same text must not be taken for it. */
+function claimMessage(send: UnconfirmedSend, messageId: string): void {
+	for (const other of [...sendsInFlight, ...unconfirmedSends]) {
+		if (other.deliveryId !== send.deliveryId && other.sessionId === send.sessionId) other.earlierIds.add(messageId)
+	}
+}
+
+/** Claims the message that the send became, if `messages` have it. */
+function claimLanded(messages: ChatMessage[], send: UnconfirmedSend): boolean {
+	for (const m of messages) {
+		if (m.type !== 'user_message' || m.content !== send.content || send.earlierIds.has(m.messageId)) continue
+		claimMessage(send, m.messageId)
+		return true
+	}
+	return false
 }
 
 /** Forgets the sends the read decided. Tells whether it leaves one that is over and that only a later read can decide. */
 function settleUnconfirmedSends(read: HistoryRead, listed: ChatMessage[], agentWrote: boolean): boolean {
 	const landed: UnconfirmedSend[] = []
-	const kept: UnconfirmedSend[] = []
-	const taken = new Set<string>()
+	const missing: UnconfirmedSend[] = []
 	// Oldest first: of two with the same text, one listed message is the first.
 	for (const send of [...unconfirmedSends].reverse()) {
-		const messageId = send.sessionId === read.sessionId ? findSent(listed, send, taken) : undefined
-		if (messageId !== undefined) {
-			taken.add(messageId)
-			landed.push(send)
-		} else if (send.sessionId !== read.sessionId) kept.unshift(send)
-		else {
-			const isOver = send.isOver || agentWrote
-			if (!isOver || read.order <= send.failedAfterRead) kept.unshift({ ...send, isOver })
-		}
+		if (send.sessionId !== read.sessionId) continue
+		if (claimLanded(listed, send)) landed.push(send)
+		else missing.push({ ...send, isOver: send.isOver || agentWrote })
 	}
-	unconfirmedSends = kept
-	for (const send of landed) {
-		if (!kept.some((other) => other.sessionId === send.sessionId && other.content === send.content)) takeOutOfComposer(send)
-	}
-	return kept.some((send) => send.sessionId === read.sessionId && send.isOver)
+	const kept = missing.filter((send) => !send.isOver || read.order <= send.failedAfterRead)
+	unconfirmedSends = [...unconfirmedSends.filter((send) => send.sessionId !== read.sessionId), ...kept.reverse()]
+	takeOutOfComposer(read.sessionId, landed.filter((send) => !missing.some(({ content }) => content === send.content)))
+	return kept.some((send) => send.isOver)
 }
 
 /** The composer got the text and files back when the sending failed, but the server has them. */
-function takeOutOfComposer(send: UnconfirmedSend): void {
+function takeOutOfComposer(sessionId: SessionId, landed: UnconfirmedSend[]): void {
 	const { draftMessages, setDraftMessage, pendingAttachments } = useSessionStore.getState()
-	const draft = draftMessages.get(send.sessionId)?.trim() ?? ''
-	if (draft === send.content) setDraftMessage(send.sessionId, '')
-	// `MessageInput` puts what was typed during the sending on the next line.
-	else if (draft.startsWith(`${send.content}\n`)) setDraftMessage(send.sessionId, draft.slice(send.content.length + 1))
-	const attachmentIds = [...send.attachmentIds]
+	const draft = draftMessages.get(sessionId) ?? ''
+	const texts = landed.map((send) => send.content)
+	// `MessageInput` puts each text that came back on lines of its own, before what was typed since.
+	let rest = draft
+	for (let text = texts.find((t) => startsWithLines(rest, t)); text !== undefined; text = texts.find((t) => startsWithLines(rest, t))) {
+		texts.splice(texts.indexOf(text), 1)
+		rest = rest.trimStart().slice(text.length).replace(/^[^\S\n]*\n?/, '')
+	}
+	if (rest !== draft) setDraftMessage(sessionId, rest)
+	const attachmentIds = landed.flatMap((send) => [...send.attachmentIds])
 	markGone(attachmentIds)
 	useSessionStore.setState({ pendingAttachments: withoutAttachments(pendingAttachments, attachmentIds) })
+}
+
+function startsWithLines(draft: string, text: string): boolean {
+	const start = draft.trimStart()
+	return start.startsWith(text) && /^[^\S\n]*(\n|$)/.test(start.slice(text.length))
 }
 
 /** The server refused these before it took the message, or would refuse every repeat of the delivery. */
@@ -796,6 +811,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		}
 
 		const turnsBefore = conversationTurns
+		sendsInFlight.add(send)
 
 		// Send via REST API
 		try {
@@ -806,8 +822,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				context: send.context,
 				deliveryId: send.deliveryId,
 			}))
+			claimMessage(send, accepted.messageId)
 			// After a message sent later, the same text is a new one.
-			unconfirmedSends = unconfirmedSends.filter((earlier) => earlier.sessionId !== sessionId || earlier.order > send.order)
+			const isPassed = (earlier: UnconfirmedSend) => earlier.sessionId === sessionId && earlier.order < send.order
+			const hasPassed = unconfirmedSends.some(isPassed)
+			unconfirmedSends = unconfirmedSends.map((earlier) => (isPassed(earlier) ? { ...earlier, isOver: true } : earlier))
 			// Remove from pending on success, and the attachments that went out with the message
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -828,6 +847,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
 			})
+			if (hasPassed) refreshHistory(sessionId)
 			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
@@ -839,7 +859,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const messages = get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId)
 			const newPendingMessages = new Map(pendingIds)
 			newPendingMessages.delete(messageId)
-			if (isOpen && !isRefused && findSent(confirmed, send) !== undefined) {
+			if (isOpen && !isRefused && claimLanded(confirmed, send)) {
 				markGone(sentAttachmentIds)
 				set({ messages, pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
 				return true
@@ -854,6 +874,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				error: error instanceof Error ? error.message : 'Failed to send message',
 			})
 			return false
+		} finally {
+			sendsInFlight.delete(send)
 		}
 	},
 
