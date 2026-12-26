@@ -134,6 +134,12 @@ interface SessionState {
 	 */
 	releasingUploads: Map<string, SessionId>
 
+	/**
+	 * Text in the message field, by session; under `null` while none is open. Kept across loads and clears, as a host
+	 * may take the field away meanwhile, for example while a question waits.
+	 */
+	draftMessages: Map<SessionId | null, string>
+
 	// Message context (invisible to user, visible to LLM)
 	messageContext: string | null
 
@@ -152,10 +158,16 @@ interface SessionState {
 	loadSession: (sessionId: SessionId, projectId: string, options?: { signal?: AbortSignal }) => Promise<void>
 	/** The last load ended because it got no answer in time, so another one may succeed. */
 	loadTimedOut: boolean
-	sendMessage: (content: string) => Promise<void>
+	/**
+	 * Tells whether the server confirmed the message. On `false` the chat does not show it, so the caller should keep
+	 * its text; when only the response got lost, the server has the message all the same.
+	 */
+	sendMessage: (content: string) => Promise<boolean>
+	setDraftMessage: (sessionId: SessionId | null, text: string) => void
 	uploadFile: (file: File, callbacks?: UploadFileCallbacks) => Promise<void>
 	removeAttachment: (uploadId: string) => void
 	answerQuestion: (questionId: string, answer: unknown) => Promise<void>
+	/** `undefined` removes the draft: the question counts as not answered. */
 	setDraftAnswer: (questionId: string, answer: unknown) => void
 	submitAllAnswers: () => Promise<void>
 	setMessageContext: (context: string | null) => void
@@ -479,6 +491,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 	pendingMessages: new Map(),
 	pendingAttachments: new Map(),
 	releasingUploads: new Map(),
+	draftMessages: new Map(),
 	messageContext: null,
 	services: new Map(),
 	sessionState: {},
@@ -505,6 +518,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		earlyUploadStatuses.clear()
 		goneSinceLoadStart.clear()
 		const attachmentsAtLoadStart = get().pendingAttachments
+		// What the user typed before any session was open goes to the one that opens.
+		const earlyDraft = get().sessionId === null ? get().draftMessages.get(null) : undefined
+		if (earlyDraft !== undefined) {
+			const known = get().draftMessages.get(sessionId)
+			get().setDraftMessage(sessionId, known ? `${known}\n${earlyDraft}` : earlyDraft)
+			get().setDraftMessage(null, '')
+		}
 		set({
 			status: 'loading',
 			error: null,
@@ -595,8 +615,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	sendMessage: async (content) => {
 		const { sessionId, entryAgentId, pendingQuestions, pendingAttachments, messageContext } = get()
-		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return
-		if (hasInFlightAttachments(get())) return
+		if (!sessionId || !entryAgentId || pendingQuestions.length > 0) return false
+		if (hasInFlightAttachments(get())) return false
 		const sentAttachmentIds = [...pendingAttachments.keys()]
 
 		// Collect ready attachments for display
@@ -605,7 +625,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		)
 
 		// Don't send if no content and no attachments
-		if (!content.trim() && readyAttachments.length === 0) return
+		if (!content.trim() && readyAttachments.length === 0) return false
 
 		const messageId = ChatMessageId(crypto.randomUUID())
 		const timestamp = Date.now()
@@ -638,7 +658,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			markGone(sentAttachmentIds)
 			const acceptedMessage = { ...message, messageId: accepted.messageId }
 			noteInReads(sessionId, (read) => read.arrived.add(chatMessageKey(acceptedMessage)))
-			if (get().sessionId !== sessionId) return
+			if (get().sessionId !== sessionId) return true
 			// A reload may have listed it before this answer came, and a visit to another session drops the optimistic one.
 			const shown = get().messages
 			const isShownAs = (id: string) => shown.some((m) => m.type === 'user_message' && m.messageId === id)
@@ -652,9 +672,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
 			})
+			return true
 		} catch (error) {
 			console.error('Failed to send message:', error)
-			if (get().sessionId !== sessionId) return
+			if (get().sessionId !== sessionId) return false
 			// Remove from pending and messages on error
 			const newPendingMessages = new Map(get().pendingMessages)
 			newPendingMessages.delete(messageId)
@@ -663,7 +684,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				messages: get().messages.filter((m) => m.type !== 'user_message' || m.messageId !== messageId),
 				error: error instanceof Error ? error.message : 'Failed to send message',
 			})
+			return false
 		}
+	},
+
+	setDraftMessage: (sessionId, text) => {
+		const drafts = new Map(get().draftMessages)
+		if (text) drafts.set(sessionId, text)
+		else drafts.delete(sessionId)
+		set({ draftMessages: drafts })
 	},
 
 	uploadFile: async (file, callbacks) => {
@@ -826,7 +855,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 	setDraftAnswer: (questionId, answer) => {
 		const newDrafts = new Map(get().draftAnswers)
-		newDrafts.set(questionId, answer)
+		if (answer === undefined) newDrafts.delete(questionId)
+		else newDrafts.set(questionId, answer)
 		set({ draftAnswers: newDrafts })
 	},
 

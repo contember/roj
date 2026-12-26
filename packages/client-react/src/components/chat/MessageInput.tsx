@@ -6,10 +6,13 @@ interface MessageInputProps {
 }
 
 export function MessageInput({ disabled }: MessageInputProps) {
-	const [content, setContent] = useState('')
 	const [isDragging, setIsDragging] = useState(false)
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const fileInputRef = useRef<HTMLInputElement>(null)
+	const sessionId = useSessionStore((s) => s.sessionId)
+	const content = useSessionStore((s) => s.draftMessages.get(s.sessionId) ?? '')
+	const setDraftMessage = useSessionStore((s) => s.setDraftMessage)
+	const chatTakesMessages = useSessionStore((s) => s.entryAgentId !== null && s.pendingQuestions.length === 0)
 	const sendMessage = useSessionStore((s) => s.sendMessage)
 	const uploadFile = useSessionStore((s) => s.uploadFile)
 	const removeAttachment = useSessionStore((s) => s.removeAttachment)
@@ -19,14 +22,16 @@ export function MessageInput({ disabled }: MessageInputProps) {
 	const hasReadyAttachments = attachments.some((a) => a.status === 'ready')
 	const attachmentsInFlight = useSessionStore(hasInFlightAttachments)
 
-	const canSubmit = !disabled && !attachmentsInFlight && (content.trim() || hasReadyAttachments)
+	const canSubmit = !disabled && chatTakesMessages && !attachmentsInFlight && (content.trim() || hasReadyAttachments)
 
-	const handleSubmit = (e: React.FormEvent) => {
+	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault()
 		if (!canSubmit) return
 
-		sendMessage(content.trim())
-		setContent('')
+		setDraftMessage(sessionId, '')
+		if (await sendMessage(content.trim()) || !content.trim()) return
+		const typedSince = useSessionStore.getState().draftMessages.get(sessionId)
+		setDraftMessage(sessionId, typedSince ? `${content}\n${typedSince}` : content)
 	}
 
 	const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -131,7 +136,7 @@ export function MessageInput({ disabled }: MessageInputProps) {
 				<textarea
 					ref={textareaRef}
 					value={content}
-					onChange={(e) => setContent(e.target.value)}
+					onChange={(e) => setDraftMessage(sessionId, e.target.value)}
 					onKeyDown={handleKeyDown}
 					placeholder={attachments.length > 0 ? 'Add a message (optional)...' : 'Type a message...'}
 					disabled={disabled}

@@ -5,7 +5,11 @@ interface MultiChoiceProps {
 	options: AskUserOption[]
 	minSelect?: number
 	maxSelect?: number
-	onSubmit: (values: string[]) => void
+	// Immediate submit mode, with a button of its own
+	onSubmit?: (values: string[]) => void
+	// Batched answers: `value` is what the first render shows, `onChange` gets every change, also one below `minSelect`
+	value?: string[]
+	onChange?: (values: string[]) => void
 }
 
 export function MultiChoice({
@@ -13,8 +17,10 @@ export function MultiChoice({
 	minSelect = 0,
 	maxSelect,
 	onSubmit,
+	value = [],
+	onChange,
 }: MultiChoiceProps) {
-	const [selected, setSelected] = useState<Set<string>>(new Set())
+	const [selected, setSelected] = useState<Set<string>>(() => new Set(value))
 
 	const toggle = (value: string) => {
 		const newSelected = new Set(selected)
@@ -25,6 +31,7 @@ export function MultiChoice({
 			newSelected.add(value)
 		}
 		setSelected(newSelected)
+		onChange?.(Array.from(newSelected))
 	}
 
 	const canSubmit = selected.size >= minSelect
@@ -72,13 +79,17 @@ export function MultiChoice({
 				})}
 			</div>
 
-			<button
-				onClick={() => onSubmit(Array.from(selected))}
-				disabled={!canSubmit}
-				className="px-4 py-2.5 bg-foreground text-background text-sm rounded-xl hover:bg-foreground/90 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed font-medium transition-colors"
-			>
-				Submit ({selected.size} selected)
-			</button>
+			{onSubmit
+				? (
+					<button
+						onClick={() => onSubmit(Array.from(selected))}
+						disabled={!canSubmit}
+						className="px-4 py-2.5 bg-foreground text-background text-sm rounded-xl hover:bg-foreground/90 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed font-medium transition-colors"
+					>
+						Submit ({selected.size} selected)
+					</button>
+				)
+				: !canSubmit && <p className="text-xs text-muted-foreground">Select at least {minSelect}</p>}
 		</div>
 	)
 }
