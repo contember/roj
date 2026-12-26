@@ -54,9 +54,10 @@ export const createEventsFactory = <TEvents extends EventsMap>(_args: { events: 
 	return {
 		create: (type, input) => ({
 			type,
+			// Before the input, so a timestamp the caller passes wins: it is also in the notification.
+			timestamp: Date.now(),
 			...input,
 			...({} as TheBrand<'Event'>),
-			timestamp: Date.now(),
 		}),
 		EventType: undefined!,
 		Events: undefined!,
