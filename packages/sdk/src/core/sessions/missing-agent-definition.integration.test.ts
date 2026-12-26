@@ -224,6 +224,11 @@ describe('a stored session whose agent is not in the preset any more', () => {
 		['a question the user has not answered', (workerId: AgentId) => [
 			userChatEvents.create('user_question_asked', { agentId: workerId, messageId: ChatMessageId('m90'), question: 'Which tone?', inputType: { type: 'text' } }),
 		]],
+		['a question the user has not answered, but wrote to the lead since', (workerId: AgentId, leadId: AgentId) => [
+			userChatEvents.create('user_question_asked', { agentId: workerId, messageId: ChatMessageId('m90'), question: 'Which tone?', inputType: { type: 'text' } }),
+			userChatEvents.create('user_chat_message_received', { agentId: leadId, messageId: ChatMessageId('m91'), content: 'How is it going?', timestamp: Date.now() }),
+			userChatEvents.create('user_chat_messages_consumed', { agentId: leadId, messageIds: [ChatMessageId('m91')] }),
+		]],
 		['a message from the user it has not read', (workerId: AgentId) => [
 			userChatEvents.create('user_chat_message_received', { agentId: workerId, messageId: ChatMessageId('m90'), content: 'Shorter, please', timestamp: Date.now() }),
 		]],
@@ -231,8 +236,8 @@ describe('a stored session whose agent is not in the preset any more', () => {
 			workerEvents.create('worker_started', { workerId: WorkerId('w1'), agentId: workerId, workerType: 'crawl', config: {} }),
 		]],
 	])('tells the parent when the agent ended its turn with %s', async (_what, eventsFor) => {
-		const { eventStore, sessionId, workerId } = await storedSession({ busy: false })
-		await append(eventStore, sessionId, ...eventsFor(workerId))
+		const { eventStore, sessionId, leadId, workerId } = await storedSession({ busy: false })
+		await append(eventStore, sessionId, ...eventsFor(workerId, leadId))
 		const { harness, callsOf } = start(eventStore, [HELPER])
 		await harness.openSession(sessionId)
 		await waitUntil(() => mentions(callsOf('lead'), REASON) === 1, 'the lead read the report')

@@ -577,11 +577,11 @@ export const userChatPlugin = definePlugin("user-chat")
 						})
 						: state.acceptedDeliveries;
 					return {
+						...state,
 						acceptedDeliveries,
 						messages: [...state.messages, userMessage],
 						counter: nextStateCounter(state, event.messageId),
 						pendingInbound: [...state.pendingInbound, pending],
-						pendingAnswers: state.pendingAnswers,
 						nextInboundOrdinal: ordinal,
 					};
 				}
