@@ -467,7 +467,7 @@ export class Session {
 			return Err(ValidationErrors.invalid('Agent is already paused'))
 		}
 
-		await this.store.emit(withSessionId(
+		const paused = await this.store.emitBatchIf([withSessionId(
 			this.id,
 			agentEvents.create('agent_paused', {
 				agentId,
@@ -475,7 +475,8 @@ export class Session {
 				message,
 				...(resumeOnInput && { resumeOnInput }),
 			}),
-		))
+		)], () => this.store.getAgentState(agentId)?.status !== 'paused')
+		if (!paused) return Err(ValidationErrors.invalid('Agent is already paused'))
 
 		await agent.notifyPaused(message, activity)
 
@@ -888,6 +889,7 @@ export class Session {
 			pluginState,
 			scheduleAgent: (targetAgentId: AgentId) => this.scheduleAgent(targetAgentId),
 			releaseHold: () => this.releaseHold(activity),
+			pauseAgent: (targetAgentId: AgentId, message?: string) => this.performPauseAgent(targetAgentId, message, activity),
 			notify: this.createNotify(pluginName, activity),
 			deps,
 		}
