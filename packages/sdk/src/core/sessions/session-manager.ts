@@ -9,6 +9,7 @@
 
 import { join } from 'node:path'
 import z4 from 'zod/v4'
+import { hasWork } from '~/core/agents/agent.js'
 import { COMMUNICATOR_ROLE, ORCHESTRATOR_ROLE } from '~/core/agents/agent-roles.js'
 import { parseAgentWakeKey, parsePluginWakeKey } from '~/core/wake-key.js'
 import { AgentId, generateAgentId } from '~/core/agents/schema.js'
@@ -1224,7 +1225,8 @@ export class SessionManager {
 			for (const [agentId, agentState] of session.state.agents) {
 				if (agentState.status === 'pending') {
 					const hasUnconsumed = getAgentUnconsumedMailbox(selectMailboxState(session.state), agentId).length > 0
-					if (hasUnconsumed) {
+					// Between two steps of a turn: the tools are done, the next inference waits for its debounce.
+					if (hasUnconsumed || hasWork(agentState)) {
 						pendingAgents++
 					}
 				}

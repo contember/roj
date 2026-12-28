@@ -2175,7 +2175,8 @@ function getUnconsumedMessages(sessionState: SessionState, agentId: AgentId) {
 	return getAgentUnconsumedMailbox(selectMailboxState(sessionState), agentId)
 }
 
-function hasWork(agent: AgentState): boolean {
+/** Whether a `pending` agent's own state gives it a turn to run, whatever its plugins have queued. */
+export function hasWork(agent: AgentState): boolean {
 	// Has pending tool results - needs LLM to process
 	if (agent.pendingToolResults.length > 0) return true
 
