@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `pendingAgents` of `SessionManager.getStats()` and `GET /status` also counts an agent whose tools have finished and whose next model call has not started. Before, a host that asked in that gap was told that nobody works. Paused, errored and closed agents are still not counted.
+
 ## 0.5.1
 
 - **Behaviour change: `user-chat.sendMessage` and `user-chat.answerQuestion` return `session_closed` (409) for a closed session**, instead of storing input no agent reads. A retry with the `deliveryId` of a message accepted before the close still returns its message ID, and a repeat of an answer that landed is confirmed. After `sessions.reopen` both work again.
