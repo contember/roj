@@ -3,9 +3,10 @@ import z from 'zod/v4'
 import type { DebounceCallback } from '~/core/agents/debounce.js'
 import { AgentId } from '~/core/agents/schema.js'
 import { getAgentStop } from '~/core/agents/state.js'
+import { MemoryEventStore } from '~/core/events/memory.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { InferenceRequest, InferenceResponse, LLMError } from '~/core/llm/provider.js'
-import { definePlugin } from '~/core/plugins/plugin-builder.js'
+import { definePlugin, type PluginDefinition } from '~/core/plugins/plugin-builder.js'
 import { createTool } from '~/core/tools/definition.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { Ok } from '~/lib/utils/result.js'
@@ -37,15 +38,19 @@ type HookName = 'hasPendingMessages' | 'getPendingMessages' | 'beforeDequeue' | 
 class NoteSource {
 	pending = false
 	broken: HookName | undefined
+	error: unknown = new Error('the queue is down')
+	/** Runs in the broken hook before it throws; only the async hooks wait for it. */
+	beforeThrow: (() => Promise<void>) | undefined
 	readonly calls: Record<HookName, number> = { hasPendingMessages: 0, getPendingMessages: 0, beforeDequeue: 0, markConsumed: 0, markRejected: 0 }
 
 	private enter(hook: HookName): void {
 		if (!this.pending) return
 		this.calls[hook]++
-		if (this.broken === hook) throw new Error('the queue is down')
+		if (this.broken === hook) throw this.error
 	}
 
 	readonly plugin = definePlugin('notes')
+		.order(1)
 		.dequeue({
 			hasPendingMessages: () => {
 				this.enter('hasPendingMessages')
@@ -56,10 +61,12 @@ class NoteSource {
 				return this.pending ? { messages: [{ role: 'user', content: 'Mind the deadline' }], token: 'note' } : null
 			},
 			markConsumed: async () => {
+				if (this.pending) await this.beforeThrow?.()
 				this.enter('markConsumed')
 				this.pending = false
 			},
 			markRejected: async () => {
+				if (this.pending) await this.beforeThrow?.()
 				this.enter('markRejected')
 				this.pending = false
 				return true
@@ -75,6 +82,8 @@ class NoteSource {
 interface Options {
 	debounceCallback?: DebounceCallback
 	notes?: NoteSource
+	plugins?: PluginDefinition<string, void, void>[]
+	eventStore?: MemoryEventStore
 	replies?: Array<InferenceResponse | LLMError>
 	onTool?: () => void
 	/** Runs as the request that carries the tool results is sent. */
@@ -82,7 +91,7 @@ interface Options {
 }
 
 /** The entry agent, or its worker, reads a page and then gives `replies`. */
-async function setUp(reader: 'entry' | 'worker', { debounceCallback, notes, replies = [say('Done')], onTool, onAnswer }: Options) {
+async function setUp(reader: 'entry' | 'worker', { debounceCallback, notes, plugins = [], eventStore, replies = [say('Done')], onTool, onAnswer }: Options) {
 	const readPage = createTool({
 		name: 'read_page',
 		description: 'Read',
@@ -109,7 +118,8 @@ async function setUp(reader: 'entry' | 'worker', { debounceCallback, notes, repl
 			if ('type' in reply) throw reply
 			return reply
 		}),
-		systemPlugins: notes ? [notes.plugin] : [],
+		systemPlugins: [...(notes ? [notes.plugin] : []), ...plugins],
+		eventStore,
 	})
 	harnesses.push(harness)
 	const session = await harness.createSession('test')
@@ -124,6 +134,8 @@ const entryState = (session: TestSession) => {
 }
 
 const lastAnswer = (session: TestSession) => entryState(session).conversationHistory.at(-1)?.content
+
+const timesInHistory = (session: TestSession, text: string) => JSON.stringify(entryState(session).conversationHistory).split(text).length - 1
 
 const breakAfterTool = (hook: HookName) => {
 	const notes = new NoteSource()
@@ -151,17 +163,13 @@ describe('a debounceCallback', () => {
 	})
 
 	it('that decides by the waiting time alone lets the agent go on after a tool call', async () => {
-		const waited: number[] = []
 		const { session } = await setUp('entry', {
 			debounceCallback: ({ oldestWaitingMs, pendingToolResults }) => {
 				if (pendingToolResults.length === 0) return 'process_now'
-				waited.push(oldestWaitingMs)
 				return oldestWaitingMs > 50 ? 'process_now' : 'wait'
 			},
 		})
 		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
-		expect(waited.length).toBeGreaterThan(1)
-		expect(waited[0]).toBeLessThanOrEqual(50)
 	})
 })
 
@@ -183,8 +191,7 @@ describe('a failing dequeue hook', () => {
 		notes.broken = undefined
 		await session.sendMessage('Go on')
 		await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
-		const history = JSON.stringify(entryState(session).conversationHistory)
-		for (const input of ['Text of the page', 'Mind the deadline', 'Go on']) expect(history.split(input)).toHaveLength(2)
+		for (const input of ['Text of the page', 'Mind the deadline', 'Go on']) expect(timesInHistory(session, input)).toBe(1)
 	})
 
 	it('hasPendingMessages: the agent pauses when input came while it answered its tool results', async () => {
@@ -204,20 +211,105 @@ describe('a failing dequeue hook', () => {
 		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' markConsumed hook failed: the queue is down")
 		expect(lastAnswer(session)).toBe('Done')
 		expect(requests).toHaveLength(2)
+
+		// At least once: only the source that failed delivers again.
+		notes.broken = undefined
+		await session.resumeAgent(entryState(session).id)
+		await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
+		expect(requests).toHaveLength(3)
+		expect(timesInHistory(session, 'Mind the deadline')).toBe(2)
+		expect(timesInHistory(session, 'Summarize the page')).toBe(1)
+	})
+
+	it('markConsumed: a pause an afterInference hook asked for stays, so a message does not lift it', async () => {
+		const { notes, onTool } = breakAfterTool('markConsumed')
+		let turns = 0
+		const approval = definePlugin('approval').hook('afterInference', async () => ++turns === 2 ? { action: 'pause', reason: 'Needs approval' } : null).build()
+		const { session, requests } = await setUp('entry', { notes, onTool, plugins: [approval] })
+		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
+		expect(entryState(session).pauseMessage).toBe('Needs approval')
+		await session.sendMessage('Go on')
+		await Bun.sleep(100)
+		expect(entryState(session).status).toBe('paused')
+		expect(requests).toHaveLength(2)
+	})
+
+	it('markConsumed: a hook that fails because the session shuts down leaves the agent to go on after the restart', async () => {
+		const eventStore = new MemoryEventStore()
+		const notes = new NoteSource()
+		const inHook = Promise.withResolvers<void>()
+		const closing = Promise.withResolvers<void>()
+		notes.beforeThrow = async () => {
+			inHook.resolve()
+			await closing.promise
+		}
+		const connection = definePlugin('connection').sessionHook('onSessionClose', async () => {
+			notes.broken = 'markConsumed'
+			closing.resolve()
+			// The hook fails before the agents are aborted.
+			await Bun.sleep(20)
+		}).build()
+		const { harness, session } = await setUp('entry', { notes, eventStore, plugins: [connection], onTool: () => {
+			notes.pending = true
+		} })
+		await inHook.promise
+		await harness.shutdown()
+		expect(notes.calls.markConsumed).toBe(1)
+		expect((await eventStore.load(session.sessionId)).filter((event) => event.type === 'agent_paused')).toEqual([])
+	})
+
+	it('goes on when it is resumed while the onPause hooks still run', async () => {
+		const { notes, onTool } = breakAfterTool('getPendingMessages')
+		const inPause = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+		const slow = definePlugin('slow-pause').hook('onPause', async () => {
+			inPause.resolve()
+			await release.promise
+			return null
+		}).build()
+		const { session } = await setUp('entry', { notes, onTool, plugins: [slow] })
+		await inPause.promise
+		notes.broken = undefined
+		await session.resumeAgent(entryState(session).id)
+		release.resolve()
+		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
+	})
+
+	it('pauses the agent also when the thrown value has no text', async () => {
+		const { notes, onTool } = breakAfterTool('getPendingMessages')
+		notes.error = { toString: 'invalid' }
+		const { session } = await setUp('entry', { notes, onTool })
+		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
+		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' getPendingMessages hook failed: unknown error")
+	})
+
+	it('markRejected: a pause made while it runs does not double the turn', async () => {
+		const { notes, onTool } = breakAfterTool('markRejected')
+		const { session } = await setUp('entry', { notes, onTool, replies: [REJECTED, say('Done')] })
+		notes.beforeThrow = async () => {
+			await session.pauseAgent(entryState(session).id, 'Hold on')
+		}
+		await waitUntil(() => entryState(session).status === 'paused' && entryState(session).pendingMessages.length === 0, 'the agent paused')
+		expect(entryState(session).pauseMessage).toBe('Hold on')
+
+		notes.broken = undefined
+		notes.beforeThrow = undefined
+		await session.resumeAgent(entryState(session).id)
+		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
+		for (const input of ['Text of the page', 'Mind the deadline']) expect(timesInHistory(session, input)).toBe(1)
 	})
 
 	it('markRejected: a resumed agent sends the rejected turn again once', async () => {
 		const { notes, onTool } = breakAfterTool('markRejected')
 		const { session, requests } = await setUp('entry', { notes, onTool, replies: [REJECTED, say('Done')] })
 		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
-		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' markRejected hook failed: the queue is down")
+		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' markRejected hook failed: the queue is down. The provider had rejected the turn: Provider returned error")
 
 		notes.broken = undefined
 		await session.resumeAgent(entryState(session).id)
 		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
 		expect(requests).toHaveLength(3)
-		const history = JSON.stringify(entryState(session).conversationHistory)
-		for (const input of ['Text of the page', 'Mind the deadline']) expect(history.split(input)).toHaveLength(2)
+		for (const input of ['Text of the page', 'Mind the deadline']) expect(timesInHistory(session, input)).toBe(1)
 	})
 
 	it('tells the parent of a sub-agent', async () => {

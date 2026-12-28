@@ -7,7 +7,7 @@ import { PendingToolResult } from '../tools/schema.js'
 export interface DebounceContext {
 	/** Unconsumed messages waiting in the mailbox */
 	messages: MailboxMessage[]
-	/** How long the oldest message has been waiting (ms); without messages, the oldest pending tool result */
+	/** How long the oldest message has been waiting (ms); without messages, the oldest pending tool result. 0 when only `hasPendingInput` is set. */
 	oldestWaitingMs: number
 	/** Total number of pending messages */
 	totalPending: number
