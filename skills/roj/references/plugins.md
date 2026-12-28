@@ -205,6 +205,8 @@ Inject synthetic user messages before each inference. `uploadsPlugin` uses this 
 
 `token` is opaque to the framework. After the inference consumes the messages, `markConsumed(ctx, token)` is called with whatever you returned, so you know exactly what was delivered.
 
+When a `dequeue` function or `beforeDequeue` throws in an agent's step, the agent is paused with the error as the reason. Its input stays queued until `agents.resume`, for the entry agent also until the user's next message; `schedule()` does not lift the pause. Delivery is at least once: input whose `markConsumed` threw comes again after the resume.
+
 ---
 
 ## Wiring into a preset
