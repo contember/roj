@@ -3,6 +3,9 @@
 ## Unreleased
 
 - `pendingAgents` of `SessionManager.getStats()` and `GET /status` also counts an agent whose tools have finished and whose next model call has not started. Before, a host that asked in that gap was told that nobody works. Paused, errored and closed agents are still not counted.
+- An agent goes on when its `debounceCallback` throws: the error is logged and the agent takes its next step at once. Before, it stopped without a sign until its next input.
+- An agent whose plugin throws in `beforeDequeue` or in a `dequeue` function is paused with the plugin and the error in the reason, so clients and its parent see the stop. Its input and tool results are kept: `agents.resume` tries again, for the entry agent also the user's next message. Before, it stopped without a sign.
+- `oldestWaitingMs` of a `debounceCallback` is the age of the oldest tool result when no message waits. Before, it stayed at about 0, so a callback that decides by it alone waited without end after a tool call.
 
 ## 0.5.1
 

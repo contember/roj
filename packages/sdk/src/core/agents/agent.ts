@@ -59,7 +59,7 @@ import { RuntimeFileStore } from '../sessions/context.js'
 import { isValidSessionId, SessionId } from '../sessions/schema.js'
 import type { SessionStore } from '../sessions/session-store.js'
 import type { SessionState } from '../sessions/state.js'
-import { isOmittedToolResult, omittedRejectedContent, rejectsContent, repeatsInferenceError, resolveAgentOverrides } from '../sessions/state.js'
+import { getEntryAgentId, isOmittedToolResult, omittedRejectedContent, rejectsContent, repeatsInferenceError, resolveAgentOverrides } from '../sessions/state.js'
 import type { SessionEnvironment, ToolExecutor } from '../tools/index.js'
 import type { AgentContext } from './context.js'
 import { sanitizeLLMResponse } from './response-sanitizer.js'
@@ -370,6 +370,11 @@ export class Agent {
 						await this.executeOnComplete(agentState)
 						return
 				}
+				} catch (err) {
+					if (!(err instanceof DequeueHookError) || this.abortController.signal.aborted || this.store.isClosed()) throw err
+					// Inside the step, so the runtime cannot be parked before the pause is stored.
+					await this.pauseOnDequeueFailure(err)
+					return
 				} finally {
 					operation.release()
 					this.stepOperation = undefined
@@ -469,7 +474,7 @@ export class Agent {
 		await this.waitForIdle()
 	}
 
-	/** One debounce-callback check. Never rejects: on error it cancels the schedule. */
+	/** One debounce-callback check. Never rejects: when it fails, the agent goes on as if there were no callback. */
 	private async runDebounceCheck(scheduleNext: () => void): Promise<void> {
 		const operation = this.getSessionContext().runtimeActivity.tryOperation(`agent:${this.id}:debounce-check`)
 		if (!operation) return
@@ -496,10 +501,11 @@ export class Agent {
 				return
 			}
 
-			const oldestTimestamp = unconsumed.length > 0
-				? Math.min(...unconsumed.map((m) => m.timestamp))
-				: Date.now()
-			const oldestWaitingMs = Date.now() - oldestTimestamp
+			const now = Date.now()
+			const waitingSince = unconsumed.length > 0
+				? unconsumed.map((m) => m.timestamp)
+				: pendingToolResults.map((r) => r.timestamp)
+			const oldestWaitingMs = now - Math.min(now, ...waitingSince)
 
 			const decision = await this.config.debounceCallback!({
 				messages: unconsumed,
@@ -513,20 +519,25 @@ export class Agent {
 			if (!this.scheduled) return
 
 			if (decision === 'process_now') {
-				this.cancelSchedule()
-				this.continue().catch((err) => {
-					this.logger.error('Unhandled error in continue()', err instanceof Error ? err : undefined, { agentId: this.id })
-				})
+				this.processNow()
 			} else {
 				// Callback said "wait" — schedule next check. Fresh state next iteration.
 				scheduleNext()
 			}
 		} catch (err) {
-			this.logger.error('Debounce check failed', err instanceof Error ? err : undefined, { agentId: this.id })
-			this.cancelSchedule()
+			this.logger.error('Debounce check failed, processing now', err instanceof Error ? err : undefined, { agentId: this.id })
+			// Cancelled or shut down while the callback ran
+			if (this.scheduled) this.processNow()
 		} finally {
 			operation.release()
 		}
+	}
+
+	private processNow(): void {
+		this.cancelSchedule()
+		this.continue().catch((err) => {
+			this.logger.error('Unhandled error in continue()', err instanceof Error ? err : undefined, { agentId: this.id })
+		})
 	}
 
 	/**
@@ -1367,7 +1378,7 @@ export class Agent {
 	 * Emit agent_paused, then run onPause plugin hooks. An agent paused meanwhile keeps its first pause:
 	 * a second one would replace the reason and tell the parent twice.
 	 */
-	private async emitPause(reason: 'handler' | 'limit', message?: string, inferenceFailure?: InferenceFailure): Promise<void> {
+	private async emitPause(reason: 'handler' | 'limit', message?: string, inferenceFailure?: InferenceFailure, resumeOnInput?: true): Promise<void> {
 		const paused = await this.store.emitBatchIf([withSessionId(
 			this.store.sessionId,
 			agentEvents.create('agent_paused', {
@@ -1375,10 +1386,25 @@ export class Agent {
 				reason,
 				message,
 				inferenceFailure,
+				resumeOnInput,
 			}),
 		)], () => !this.isPaused())
 		if (!paused) return
 		await this.executeOnPause(message)
+	}
+
+	/**
+	 * Unlike another hook, a failing dequeue cannot be skipped: its input would stay queued and the agent would ask for
+	 * it again without end. The pause keeps the input and the tool results; the user's next message tries again.
+	 */
+	private async pauseOnDequeueFailure(failure: DequeueHookError): Promise<void> {
+		this.logger.error(failure.message, failure, { agentId: this.id, plugin: failure.plugin })
+		if (this.state?.status === 'inferring') {
+			// A resume stages the turn again.
+			await this.store.emit(withSessionId(this.store.sessionId, llmEvents.create('inference_retried', { agentId: this.id })))
+		}
+		const isEntryAgent = getEntryAgentId(this.store.getState()) === this.id
+		await this.emitPause('handler', failure.message, undefined, isEntryAgent ? true : undefined)
 	}
 
 	/**
@@ -2044,9 +2070,10 @@ export class Agent {
 
 		const agentContext = this.buildAgentContext(agentState)
 		for (const plugin of this.plugins) {
-			if (!plugin.dequeue) continue
+			const { dequeue } = plugin
+			if (!dequeue) continue
 			const ctx = this.buildPluginHookContext(plugin, agentContext)
-			if (!plugin.dequeue.hasPendingMessages(ctx)) continue
+			if (!runDequeueHook(plugin, 'hasPendingMessages', () => dequeue.hasPendingMessages(ctx))) continue
 			// A beforeDequeue gate may hold this source's messages — held messages
 			// must not count as work, or the agent would wake with nothing to do.
 			if (this.isDequeueHeld(plugin.name, agentContext)) continue
@@ -2062,9 +2089,10 @@ export class Agent {
 	 */
 	private isDequeueHeld(sourcePlugin: string, agentContext: AgentContext): boolean {
 		for (const plugin of this.plugins) {
-			if (!plugin.beforeDequeue) continue
+			const { beforeDequeue } = plugin
+			if (!beforeDequeue) continue
 			const ctx = { ...this.buildPluginHookContext(plugin, agentContext), sourcePlugin }
-			if (plugin.beforeDequeue(ctx)?.action === 'hold') return true
+			if (runDequeueHook(plugin, 'beforeDequeue', () => beforeDequeue(ctx))?.action === 'hold') return true
 		}
 		return false
 	}
@@ -2089,12 +2117,13 @@ export class Agent {
 		}> = []
 
 		for (const plugin of this.plugins) {
-			if (!plugin.dequeue) continue
+			const { dequeue } = plugin
+			if (!dequeue) continue
 			// Skip sources held by a beforeDequeue gate — not collected means not
 			// consumed, so the messages stay queued for a later cycle.
 			if (this.isDequeueHeld(plugin.name, agentContext)) continue
 			const ctx = this.buildPluginHookContext(plugin, agentContext)
-			const result = plugin.dequeue.getPendingMessages(ctx)
+			const result = runDequeueHook(plugin, 'getPendingMessages', () => dequeue.getPendingMessages(ctx))
 			if (result) {
 				collected.push({
 					plugin,
@@ -2122,7 +2151,8 @@ export class Agent {
 		for (const dequeued of pluginDequeued) {
 			const markRejected = dequeued.plugin.dequeue?.markRejected
 			if (!markRejected) continue
-			if (await markRejected(this.buildPluginHookContext(dequeued.plugin, ctx), dequeued.token, errorType)) leftOut = true
+			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
+			if (await runAsyncDequeueHook(dequeued.plugin, 'markRejected', () => markRejected(pluginCtx, dequeued.token, errorType))) leftOut = true
 		}
 		return leftOut
 	}
@@ -2140,9 +2170,10 @@ export class Agent {
 		if (!currentAgentState) return
 		const ctx = this.buildAgentContext(currentAgentState)
 		for (const dequeued of pluginDequeued) {
-			if (!dequeued.plugin.dequeue) continue
+			const dequeue = dequeued.plugin.dequeue
+			if (!dequeue) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
-			await dequeued.plugin.dequeue.markConsumed(pluginCtx, dequeued.token)
+			await runAsyncDequeueHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token))
 		}
 		if (pluginDequeued.length > 0) {
 			await this.store.emit(withSessionId(
@@ -2159,6 +2190,30 @@ export class Agent {
 // ============================================================================
 // Local helpers (inlined from @roj-ai/core)
 // ============================================================================
+
+/** A plugin's code that hands queued input to the agent threw. */
+class DequeueHookError extends Error {
+	constructor(readonly plugin: string, hook: string, cause: unknown) {
+		super(`Plugin '${plugin}' ${hook} hook failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+		this.name = 'DequeueHookError'
+	}
+}
+
+function runDequeueHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => T): T {
+	try {
+		return run()
+	} catch (error) {
+		throw new DequeueHookError(plugin.name, hook, error)
+	}
+}
+
+async function runAsyncDequeueHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => Promise<T>): Promise<T> {
+	try {
+		return await run()
+	} catch (error) {
+		throw new DequeueHookError(plugin.name, hook, error)
+	}
+}
 
 /** What a turn answers: the tool results it carries and each plugin's dequeue token. */
 function inferenceInputKey(

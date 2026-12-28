@@ -205,6 +205,8 @@ Inject synthetic user messages before each inference. `uploadsPlugin` uses this 
 
 `token` is opaque to the framework. After the inference consumes the messages, `markConsumed(ctx, token)` is called with whatever you returned, so you know exactly what was delivered.
 
+A `dequeue` function or `beforeDequeue` that throws pauses the agent with the error as the reason. Its input stays queued until the agent is resumed.
+
 ---
 
 ## Wiring into a preset
