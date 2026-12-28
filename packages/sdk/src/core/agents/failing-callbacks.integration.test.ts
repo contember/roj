@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import z from 'zod/v4'
-import type { DebounceCallback } from '~/core/agents/debounce.js'
+import { aggressiveDebounceCallback, batchingDebounceCallback, type DebounceCallback, defaultDebounceCallback } from '~/core/agents/debounce.js'
 import { AgentId } from '~/core/agents/schema.js'
 import { getAgentStop } from '~/core/agents/state.js'
 import { MemoryEventStore } from '~/core/events/memory.js'
@@ -172,6 +172,29 @@ describe('a debounceCallback', () => {
 			},
 		})
 		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
+	})
+
+	const byWaitingTime: Array<[string, DebounceCallback, number]> = [
+		['defaultDebounceCallback', defaultDebounceCallback, 500],
+		['aggressiveDebounceCallback', aggressiveDebounceCallback, 100],
+		['batchingDebounceCallback', batchingDebounceCallback, 2_000],
+	]
+	it.each(byWaitingTime)('%s answers a plain chat message after its waiting time', async (_, debounceCallback, waitMs) => {
+		const base = createTestPreset()
+		let askedAt = 0
+		const harness = new TestHarness({
+			presets: [{ ...base, orchestrator: { ...base.orchestrator, debounceCallback, checkIntervalMs: 5 } }],
+			llmProvider: new MockLLMProvider(() => {
+				askedAt = Date.now()
+				return say('Hello')
+			}),
+		})
+		harnesses.push(harness)
+		const session = await harness.createSession('test')
+		const sentAt = Date.now()
+		await session.sendMessage('Hi')
+		await waitUntil(() => lastAnswer(session) === 'Hello', 'the agent answered')
+		expect(askedAt - sentAt).toBeGreaterThan(waitMs / 2)
 	})
 })
 

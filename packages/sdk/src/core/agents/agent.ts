@@ -183,6 +183,7 @@ export class Agent {
 	private scheduler?: Scheduler
 	private processing = false
 	private scheduled = false
+	private scheduledAt = 0
 	private pendingReschedule = false
 	/** In-flight continue() calls, so disposal can drain a turn instead of racing it. */
 	private readonly inFlightContinues = new Set<Promise<void>>()
@@ -422,6 +423,7 @@ export class Agent {
 			return
 		}
 		this.scheduled = true
+		this.scheduledAt = Date.now()
 
 		const agentState = this.state
 		if (!agentState) {
@@ -503,9 +505,9 @@ export class Agent {
 			}
 
 			const now = Date.now()
-			const waitingSince = unconsumed.length > 0
-				? unconsumed.map((m) => m.timestamp)
-				: pendingToolResults.map((r) => r.timestamp)
+			const datedInput = unconsumed.length > 0 ? unconsumed : pendingToolResults
+			// Plugin input has no time of its own; it schedules the agent as it comes.
+			const waitingSince = datedInput.length > 0 ? datedInput.map((input) => input.timestamp) : [this.scheduledAt]
 			const oldestWaitingMs = now - Math.min(now, ...waitingSince)
 
 			const decision = await this.config.debounceCallback!({

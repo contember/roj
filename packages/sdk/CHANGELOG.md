@@ -6,6 +6,7 @@
 - An agent goes on when its `debounceCallback` throws: the error is logged and the agent takes its next step at once. Before, it stopped without a sign until its next input.
 - **Behaviour change: an agent whose step fails in a plugin's `beforeDequeue` or `dequeue` function is paused**, with the plugin and the error in the reason, so clients and its parent see the stop. Its input and tool results are kept: `agents.resume` tries again, for the entry agent also the user's next message. Before, it stopped without a sign until any new input, such as a message of another agent or a `schedule()` call; these do not lift the pause. Input whose `markConsumed` failed is delivered again after the resume.
 - `oldestWaitingMs` of a `debounceCallback` is the age of the oldest tool result when no message waits. Before, it stayed at about 0, so a callback that decides by it alone waited without end after a tool call.
+- `oldestWaitingMs` is the time since the agent was scheduled when only plugin input waits, such as a user's chat message (`hasPendingInput`). Before, it stayed at 0, so an entry agent with a callback that decides by it alone never answered a plain chat message. Agents without a `debounceCallback` do not change.
 
 ## 0.5.1
 
