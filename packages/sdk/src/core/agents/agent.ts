@@ -372,9 +372,7 @@ export class Agent {
 						return
 				}
 				} catch (err) {
-					// A session that is shutting down may have closed what the hook needs: the next load tries again.
-					const leaving = operation.activity.getSnapshot().state !== 'ready' || this.abortController.signal.aborted || this.store.isClosed()
-					if (!(err instanceof DequeueHookError) || leaving) throw err
+					if (!(err instanceof DequeueHookError) || this.isLeaving()) throw err
 					await this.pauseOnDequeueFailure(err)
 					// The loop goes on, as a resume that came during the onPause hooks relies on it.
 				} finally {
@@ -928,12 +926,19 @@ export class Agent {
 			// A pause that landed during the call already stops the retry loop, so the turn keeps its whole input for the resume.
 			const pausedDuringCall = this.state?.status === 'paused'
 			const closesTurn = unusableAnswer && !pausedDuringCall
+			let unconsumed: DequeueHookError | undefined
 			if (!isRetryableLLMError(llmResponse.error) && !unusableAnswer && !pausedDuringCall) {
 				const leftOut = rejectsContent(inferenceFailure) && await this.markDequeuedRejected(pluginDequeued, llmResponse.error)
 				const otherSuspect = leftOut || agentState.pendingToolResults.some((result) => !isOmittedToolResult(result))
-				await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) =>
-					dequeued.plugin.dequeue?.markRejected === undefined && !(otherSuspect && dequeued.plugin.dequeue?.inputKind === 'userText')
-				))
+				const isUserText = ({ plugin }: { plugin: ConfiguredPlugin }) => plugin.dequeue?.inputKind === 'userText'
+				const doomed = pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined && !(otherSuspect && isUserText(dequeued)))
+				try {
+					// The user's text last, so it stays queued when another source fails: the pause below sends the turn again.
+					await this.consumeDequeuedTokens([...doomed.filter((dequeued) => !isUserText(dequeued)), ...doomed.filter(isUserText)], llmResponse.error)
+				} catch (error) {
+					if (!(error instanceof DequeueHookError) || this.isLeaving()) throw error
+					unconsumed = error
+				}
 			}
 
 			// 4a. Inference failed — emit inference_failed without marking plugin messages
@@ -964,7 +969,12 @@ export class Agent {
 			// A rejected tool-result turn is rebuilt unchanged after every restart and fails again; pausing stops
 			// the restart from resetting it and tells the parent once, through the onPause hooks.
 			if (errorState && errorState.status !== 'paused' && !isRetryableLLMError(llmResponse.error) && rejected >= Agent.MAX_CONSECUTIVE_REJECTED_TURNS) {
+				if (unconsumed !== undefined) this.logger.error(unconsumed.message, unconsumed, { agentId: this.id, plugin: unconsumed.plugin })
 				await this.emitPause('limit', `The provider rejected this turn ${rejected} times in a row and the agent will not retry it on its own. Last error: ${llmResponse.error.message}`, inferenceFailure)
+				return
+			}
+			if (unconsumed !== undefined) {
+				await this.pauseOnDequeueFailure(unconsumed)
 				return
 			}
 			// Notify plugins (e.g. mailbox sends error message to parent). For retryable
@@ -1377,6 +1387,11 @@ export class Agent {
 	// ============================================================================
 	// Handler execution methods
 	// ============================================================================
+
+	/** A session that is shutting down may have closed what a plugin's code needs: the next load tries again. */
+	private isLeaving(): boolean {
+		return this.stepOperation?.activity.getSnapshot().state !== 'ready' || this.abortController.signal.aborted || this.store.isClosed()
+	}
 
 	private isPaused(): boolean {
 		return this.state?.status === 'paused'
@@ -2160,7 +2175,7 @@ export class Agent {
 			const markRejected = dequeued.plugin.dequeue?.markRejected
 			if (!markRejected) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
-			if (await runAsyncDequeueHook(dequeued.plugin, 'markRejected', () => markRejected(pluginCtx, dequeued.token, error.type), `The provider had rejected the turn: ${error.message}`)) leftOut = true
+			if (await runAsyncDequeueHook(dequeued.plugin, 'markRejected', () => markRejected(pluginCtx, dequeued.token, error.type), rejectionNote(error))) leftOut = true
 		}
 		return leftOut
 	}
@@ -2169,10 +2184,12 @@ export class Agent {
 	 * Mark dequeued plugin tokens consumed. Called at turn commit (after
 	 * inference_completed, so a crash in the gap re-delivers instead of losing
 	 * the message) and to intentionally drop a doomed message on non-retryable
-	 * failures.
+	 * failures. With `rejection` the turn never committed, so the sources after
+	 * one that fails keep their input for the next attempt.
 	 */
 	private async consumeDequeuedTokens(
 		pluginDequeued: Array<{ plugin: ConfiguredPlugin; messages: LLMMessage[]; token: unknown }>,
+		rejection?: LLMError,
 	): Promise<void> {
 		const currentAgentState = this.state
 		if (!currentAgentState) return
@@ -2183,8 +2200,9 @@ export class Agent {
 			if (!dequeue) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
 			try {
-				await runAsyncDequeueHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token))
+				await runAsyncDequeueHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token), rejection && rejectionNote(rejection))
 			} catch (error) {
+				if (rejection !== undefined) throw error
 				// The other sources' input is in the turn too, so it must not be delivered again.
 				if (failure === undefined) failure = error
 				else this.logger.error('Another source failed too', error instanceof Error ? error : undefined, { agentId: this.id })
@@ -2215,6 +2233,8 @@ class DequeueHookError extends Error {
 		this.name = 'DequeueHookError'
 	}
 }
+
+const rejectionNote = (error: LLMError): string => `The provider had rejected the turn: ${error.message}`
 
 /** Plugins can throw any value, also one that cannot be turned into a string. */
 function describeThrown(cause: unknown): string {

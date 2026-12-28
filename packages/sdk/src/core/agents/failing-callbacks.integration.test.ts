@@ -6,6 +6,7 @@ import { getAgentStop } from '~/core/agents/state.js'
 import { MemoryEventStore } from '~/core/events/memory.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { InferenceRequest, InferenceResponse, LLMError } from '~/core/llm/provider.js'
+import { llmEvents } from '~/core/llm/state.js'
 import { definePlugin, type PluginDefinition } from '~/core/plugins/plugin-builder.js'
 import { selectPluginState } from '~/core/sessions/reducer.js'
 import { createTool } from '~/core/tools/definition.js'
@@ -33,6 +34,8 @@ const waitUntil = async (condition: () => boolean | Promise<boolean>, what: stri
 const say = (content: string | null): InferenceResponse => ({ content, toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() })
 const call = (name: string, input: unknown): InferenceResponse => ({ ...say(null), toolCalls: [{ id: ToolCallId(`call-${name}`), name, input }], finishReason: 'tool_calls' })
 const REJECTED: LLMError = { type: 'invalid_request', message: 'Provider returned error', providerError: { statusCode: 400, body: '{}' } }
+
+const UNAUTHORIZED: LLMError = { type: 'invalid_request', message: 'Invalid API key', providerError: { statusCode: 401, body: '{}' } }
 
 type HookName = 'hasPendingMessages' | 'getPendingMessages' | 'beforeDequeue' | 'markConsumed' | 'markRejected'
 
@@ -346,6 +349,67 @@ describe('a failing dequeue hook', () => {
 		const { session } = await setUp('entry', { notes, onTool })
 		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
 		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' getPendingMessages hook failed: unknown error")
+	})
+
+	describe('markConsumed in a turn the provider rejects', () => {
+		/** A source whose input cannot be left out, so a rejected turn consumes it; its hook throws while `broken`. */
+		const rejectTurn = async (failure: LLMError) => {
+			const reminder = { pending: false, broken: true, consumeCalls: 0 }
+			const reminders = definePlugin('reminders').order(100).dequeue({
+				hasPendingMessages: () => reminder.pending,
+				getPendingMessages: () => reminder.pending ? { messages: [{ role: 'user', content: 'Mind the deadline' }], token: 'reminder' } : null,
+				markConsumed: async () => {
+					reminder.consumeCalls++
+					if (reminder.broken) throw new Error('the queue is down')
+					reminder.pending = false
+				},
+			}).build()
+			const replies: Array<InferenceResponse | LLMError> = [failure]
+			const requests: InferenceRequest[] = []
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				systemPlugins: [reminders],
+				llmProvider: new MockLLMProvider((request) => {
+					requests.push({ ...request, messages: [...request.messages] })
+					const reply = replies[Math.min(requests.length, replies.length) - 1]
+					if ('type' in reply) throw reply
+					return reply
+				}),
+			})
+			harnesses.push(harness)
+			const session = await harness.createSession('test')
+			reminder.pending = true
+			await session.sendMessage('Summarize the page')
+			await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
+			// Longer than the debounce, so a retry would show.
+			await Bun.sleep(100)
+			return { reminder, replies, requests, session }
+		}
+
+		it('keeps the message of the user for the resume, and reports both failures', async () => {
+			const { reminder, replies, requests, session } = await rejectTurn(UNAUTHORIZED)
+			expect(requests).toHaveLength(1)
+			expect(reminder.consumeCalls).toBe(1)
+			expect(entryState(session).pauseMessage).toBe("Plugin 'reminders' markConsumed hook failed: the queue is down. The provider had rejected the turn: Invalid API key")
+			expect(await session.getEventsByType(llmEvents, 'inference_failed')).toMatchObject([{ error: 'Invalid API key', providerError: { statusCode: 401 } }])
+
+			reminder.broken = false
+			replies.push(say('Done'))
+			await session.resumeAgent(entryState(session).id)
+			await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
+			expect(lastAnswer(session)).toBe('Done')
+			for (const input of ['Summarize the page', 'Mind the deadline']) expect(timesInHistory(session, input)).toBe(1)
+		})
+
+		it('answers the user also when the hook still fails after the resume', async () => {
+			const { replies, requests, session } = await rejectTurn(UNAUTHORIZED)
+			replies.push(say('Done'))
+			await session.resumeAgent(entryState(session).id)
+			await waitUntil(() => entryState(session).status === 'paused' && lastAnswer(session) === 'Done', 'the agent answered and paused')
+			await Bun.sleep(100)
+			expect(timesInHistory(session, 'Summarize the page')).toBe(1)
+			expect(requests).toHaveLength(2)
+		})
 	})
 
 	it('markRejected: a pause made while it runs does not double the turn', async () => {
