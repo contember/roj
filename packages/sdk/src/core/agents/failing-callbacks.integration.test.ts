@@ -351,24 +351,29 @@ describe('a failing dequeue hook', () => {
 		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' getPendingMessages hook failed: unknown error")
 	})
 
+	/** Input that cannot be left out, so a rejected turn consumes it; its hook throws while `broken`, after the mailbox and user-chat had their turn. */
+	const lateSource = () => {
+		const source = { pending: false, broken: true, consumeCalls: 0 }
+		const plugin = definePlugin('reminders').order(100).dequeue({
+			hasPendingMessages: () => source.pending,
+			getPendingMessages: () => source.pending ? { messages: [{ role: 'user', content: 'Mind the deadline' }], token: 'reminder' } : null,
+			markConsumed: async () => {
+				source.consumeCalls++
+				if (source.broken) throw new Error('the queue is down')
+				source.pending = false
+			},
+		}).build()
+		return { source, plugin }
+	}
+
 	describe('markConsumed in a turn the provider rejects', () => {
-		/** A source whose input cannot be left out, so a rejected turn consumes it; its hook throws while `broken`. */
 		const rejectTurn = async (failure: LLMError) => {
-			const reminder = { pending: false, broken: true, consumeCalls: 0 }
-			const reminders = definePlugin('reminders').order(100).dequeue({
-				hasPendingMessages: () => reminder.pending,
-				getPendingMessages: () => reminder.pending ? { messages: [{ role: 'user', content: 'Mind the deadline' }], token: 'reminder' } : null,
-				markConsumed: async () => {
-					reminder.consumeCalls++
-					if (reminder.broken) throw new Error('the queue is down')
-					reminder.pending = false
-				},
-			}).build()
+			const { source, plugin } = lateSource()
 			const replies: Array<InferenceResponse | LLMError> = [failure]
 			const requests: InferenceRequest[] = []
 			const harness = new TestHarness({
 				presets: [createTestPreset()],
-				systemPlugins: [reminders],
+				systemPlugins: [plugin],
 				llmProvider: new MockLLMProvider((request) => {
 					requests.push({ ...request, messages: [...request.messages] })
 					const reply = replies[Math.min(requests.length, replies.length) - 1]
@@ -378,22 +383,22 @@ describe('a failing dequeue hook', () => {
 			})
 			harnesses.push(harness)
 			const session = await harness.createSession('test')
-			reminder.pending = true
+			source.pending = true
 			await session.sendMessage('Summarize the page')
 			await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
 			// Longer than the debounce, so a retry would show.
 			await Bun.sleep(100)
-			return { reminder, replies, requests, session }
+			return { source, replies, requests, session }
 		}
 
 		it('keeps the message of the user for the resume, and reports both failures', async () => {
-			const { reminder, replies, requests, session } = await rejectTurn(UNAUTHORIZED)
+			const { source, replies, requests, session } = await rejectTurn(UNAUTHORIZED)
 			expect(requests).toHaveLength(1)
-			expect(reminder.consumeCalls).toBe(1)
+			expect(source.consumeCalls).toBe(1)
 			expect(entryState(session).pauseMessage).toBe("Plugin 'reminders' markConsumed hook failed: the queue is down. The provider had rejected the turn: Invalid API key")
 			expect(await session.getEventsByType(llmEvents, 'inference_failed')).toMatchObject([{ error: 'Invalid API key', providerError: { statusCode: 401 } }])
 
-			reminder.broken = false
+			source.broken = false
 			replies.push(say('Done'))
 			await session.resumeAgent(entryState(session).id)
 			await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
@@ -410,6 +415,53 @@ describe('a failing dequeue hook', () => {
 			expect(timesInHistory(session, 'Summarize the page')).toBe(1)
 			expect(requests).toHaveLength(2)
 		})
+	})
+
+	it('markConsumed in a turn the provider rejects: a sub-agent keeps its task for the resume', async () => {
+		const { source, plugin } = lateSource()
+		const workerRequests: InferenceRequest[] = []
+		let parentAsked = false
+		const harness = new TestHarness({
+			presets: [createTestPreset({ agents: [{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] }] })],
+			systemPlugins: [plugin],
+			llmProvider: new MockLLMProvider((request) => {
+				if (!request.systemPrompt.includes('Worker agent.')) {
+					if (parentAsked) return say('WAITING')
+					parentAsked = true
+					source.pending = true
+					return call('start_worker', { message: 'Paint the fence' })
+				}
+				workerRequests.push({ ...request, messages: [...request.messages] })
+				if (workerRequests.length === 1) throw UNAUTHORIZED
+				return say('Done')
+			}),
+		})
+		harnesses.push(harness)
+		const session = await harness.createSession('test')
+		await session.sendMessage('Start')
+		await waitUntil(() => session.state.agents.get(WORKER)?.status === 'paused', 'the worker paused')
+
+		source.broken = false
+		await session.resumeAgent(WORKER)
+		await waitUntil(() => workerRequests.length === 2, 'the worker went on')
+		expect(JSON.stringify(workerRequests[1].messages)).toContain('Paint the fence')
+	})
+
+	it('markConsumed after a refusal: the pause names the refusal too', async () => {
+		const { source, plugin } = lateSource()
+		const harness = new TestHarness({
+			presets: [createTestPreset()],
+			systemPlugins: [plugin],
+			llmProvider: new MockLLMProvider(() => {
+				throw { type: 'refusal', message: 'The model refused to answer' } satisfies LLMError
+			}),
+		})
+		harnesses.push(harness)
+		const session = await harness.createSession('test')
+		source.pending = true
+		await session.sendMessage('Summarize the page')
+		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
+		expect(entryState(session).pauseMessage).toBe("Plugin 'reminders' markConsumed hook failed: the queue is down. The turn had no answer: The model refused to answer")
 	})
 
 	it('markRejected: a pause made while it runs does not double the turn', async () => {

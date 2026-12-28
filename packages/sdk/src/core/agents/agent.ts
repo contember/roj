@@ -50,6 +50,7 @@ import { toolEvents } from '~/core/tools/state.js'
 import type { Scheduler } from '~/platform/scheduler.js'
 import { type RuntimeOperation, type SessionRuntimeActivity, SessionRuntimeUnavailableError } from '~/core/sessions/runtime-activity.js'
 import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
+import { mailboxPlugin } from '~/plugins/mailbox/plugin.js'
 import { AGENT_BASE_BRIEFING } from '~/prompts/base.js'
 import { buildEnvironmentSection } from '~/prompts/builder.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
@@ -935,11 +936,11 @@ export class Agent {
 			if (!isRetryableLLMError(llmResponse.error) && !unusableAnswer && !pausedDuringCall) {
 				const leftOut = rejectsContent(inferenceFailure) && await this.markDequeuedRejected(pluginDequeued, llmResponse.error)
 				const otherSuspect = leftOut || agentState.pendingToolResults.some((result) => !isOmittedToolResult(result))
-				const isUserText = ({ plugin }: { plugin: ConfiguredPlugin }) => plugin.dequeue?.inputKind === 'userText'
-				const doomed = pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined && !(otherSuspect && isUserText(dequeued)))
+				const doomed = pluginDequeued.filter(({ plugin }) => plugin.dequeue?.markRejected === undefined && !(otherSuspect && plugin.dequeue?.inputKind === 'userText'))
 				try {
-					// The user's text last, so it stays queued when another source fails: the pause below sends the turn again.
-					await this.consumeDequeuedTokens([...doomed.filter((dequeued) => !isUserText(dequeued)), ...doomed.filter(isUserText)], llmResponse.error)
+					// What the agent was asked goes last, so it stays queued when another source fails and a resume sends it again.
+					const inOrder = [...doomed].sort((a, b) => dropOrder(a.plugin) - dropOrder(b.plugin))
+					await this.consumeDequeuedTokens(inOrder, { note: rejectionNote(llmResponse.error), stopAtFailure: true })
 				} catch (error) {
 					if (!(error instanceof PluginHookError) || this.isLeaving()) throw error
 					unconsumed = error
@@ -1129,13 +1130,14 @@ export class Agent {
 		pluginDequeued: Array<{ plugin: ConfiguredPlugin; messages: LLMMessage[]; token: unknown }>,
 		error: LLMError,
 	): Promise<void> {
+		const note = `The turn had no answer: ${error.message}`
 		if (error.type === 'empty_response') {
-			await this.consumeDequeuedTokens(pluginDequeued)
+			await this.consumeDequeuedTokens(pluginDequeued, { note })
 			return
 		}
 		// What was refused may be an attachment: it is left out, and the next message carries a note about it.
 		await this.markDequeuedRejected(pluginDequeued, error)
-		await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined))
+		await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined), { note })
 	}
 
 	/**
@@ -1434,7 +1436,7 @@ export class Agent {
 	/**
 	 * Unlike a lifecycle hook, these cannot be skipped: a failing dequeue leaves its input queued and the agent would ask
 	 * for it again without end, and without a plugin's tools, status or prompt the model would act on half of its setup.
-	 * The pause keeps the input and the tool results; the user's next message tries again.
+	 * The pause keeps the tool results and the input not consumed before; the user's next message tries again.
 	 */
 	private async pauseOnPluginFailure(failure: PluginHookError): Promise<void> {
 		this.logger.error(failure.message, failure, { agentId: this.id, plugin: failure.plugin })
@@ -2203,12 +2205,12 @@ export class Agent {
 	 * Mark dequeued plugin tokens consumed. Called at turn commit (after
 	 * inference_completed, so a crash in the gap re-delivers instead of losing
 	 * the message) and to intentionally drop a doomed message on non-retryable
-	 * failures. With `rejection` the turn never committed, so the sources after
-	 * one that fails keep their input for the next attempt.
+	 * failures. `stopAtFailure` is for a turn that will be sent again: the sources
+	 * after one that fails keep their input for it. `note` joins the hook's error.
 	 */
 	private async consumeDequeuedTokens(
 		pluginDequeued: Array<{ plugin: ConfiguredPlugin; messages: LLMMessage[]; token: unknown }>,
-		rejection?: LLMError,
+		{ note, stopAtFailure = false }: { note?: string; stopAtFailure?: boolean } = {},
 	): Promise<void> {
 		const currentAgentState = this.state
 		if (!currentAgentState) return
@@ -2219,9 +2221,9 @@ export class Agent {
 			if (!dequeue) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
 			try {
-				await runAsyncPluginHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token), rejection && rejectionNote(rejection))
+				await runAsyncPluginHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token), note)
 			} catch (error) {
-				if (rejection !== undefined) throw error
+				if (stopAtFailure) throw error
 				// The other sources' input is in the turn too, so it must not be delivered again.
 				if (failure === undefined) failure = error
 				else this.logger.error('Another source failed too', error instanceof Error ? error : undefined, { agentId: this.id })
@@ -2252,6 +2254,9 @@ class PluginHookError extends Error {
 		this.name = 'PluginHookError'
 	}
 }
+
+/** Later is dropped later: other plugins' input, then the mailbox with tasks and reports, then the user's text. */
+const dropOrder = (plugin: ConfiguredPlugin): number => plugin.dequeue?.inputKind === 'userText' ? 2 : plugin.name === mailboxPlugin.name ? 1 : 0
 
 const rejectionNote = (error: LLMError): string => `The provider had rejected the turn: ${error.message}`
 
