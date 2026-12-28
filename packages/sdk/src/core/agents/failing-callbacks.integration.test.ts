@@ -451,3 +451,88 @@ describe('a failing dequeue hook', () => {
 		}, 'the parent was told')
 	})
 })
+
+describe('a failing plugin function', () => {
+	type FunctionName = 'status' | 'tools' | 'systemPrompt'
+	const names: FunctionName[] = ['status', 'tools', 'systemPrompt']
+
+	const setUpBroken = async (name: FunctionName, broken: boolean, agent: 'entry' | 'worker' = 'entry') => {
+		const plugin = { broken, calls: 0 }
+		const run = <T>(fn: FunctionName, ctx: { agentId: AgentId }, value: T): T => {
+			if (fn !== name || (ctx.agentId === WORKER) !== (agent === 'worker')) return value
+			plugin.calls++
+			if (plugin.broken) throw new Error('no connection')
+			return value
+		}
+		const extension = definePlugin('extension')
+			.status((ctx) => run('status', ctx, 'All well'))
+			.tools((ctx) => run('tools', ctx, []))
+			.systemPrompt((ctx) => run('systemPrompt', ctx, 'Be brief'))
+			.build()
+		return { plugin, ...await setUp(agent, { plugins: [extension] }) }
+	}
+
+	it.each(names)('%s: the entry agent pauses with the error, and the next message makes it answer', async (name) => {
+		const { plugin, harness, session, requests } = await setUpBroken(name, true)
+		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
+		// Longer than the debounce, so a retry would show.
+		await Bun.sleep(100)
+		expect(getAgentStop(entryState(session))).toMatchObject({ kind: 'paused', reason: 'handler', message: `Plugin 'extension' ${name} hook failed: no connection` })
+		expect(requests).toHaveLength(0)
+		const calls = plugin.calls
+		await Bun.sleep(100)
+		expect(plugin.calls).toBe(calls)
+		expect(await harness.sessionManager.getStats()).toMatchObject({ pendingAgents: 0, processingAgents: 0 })
+
+		plugin.broken = false
+		await session.sendMessage('Go on')
+		await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
+		expect(lastAnswer(session)).toBe('Done')
+		for (const input of ['Summarize the page', 'Text of the page', 'Go on']) expect(timesInHistory(session, input)).toBe(1)
+	})
+
+	it.each(names)('%s: a sub-agent pauses, its parent is told, and a resume makes it go on', async (name) => {
+		const { plugin, session, requests } = await setUpBroken(name, true, 'worker')
+		await waitUntil(() => session.state.agents.get(WORKER)?.status === 'paused', 'the worker paused')
+		await waitUntil(async () => {
+			const reports = await session.getEventsByType(mailboxEvents, 'mailbox_message')
+			return reports.some(({ message }) => message.from === WORKER && message.content.includes(`Plugin 'extension' ${name} hook failed`))
+		}, 'the parent was told')
+
+		plugin.broken = false
+		await session.resumeAgent(WORKER)
+		await waitUntil(() => session.state.agents.get(WORKER)?.completionHandled === true, 'the worker finished')
+		expect(requests).toHaveLength(2)
+	})
+
+	it('tools: an agent that is already paused stays so when it is woken', async () => {
+		const { plugin, session } = await setUpBroken('tools', false)
+		await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
+		await session.pauseAgent(entryState(session).id, 'Hold on')
+		plugin.broken = true
+		await session.sendMessage('Go on')
+		await Bun.sleep(100)
+		expect(entryState(session)).toMatchObject({ status: 'paused', pauseMessage: 'Hold on' })
+	})
+})
+
+it('hasPendingMessages that throws does not fail a load that holds interrupted work', async () => {
+	const eventStore = new MemoryEventStore()
+	const notes = new NoteSource()
+	const { harness, session } = await setUp('entry', { notes, eventStore })
+	await waitUntil(() => entryState(session).completionHandled === true, 'the agent finished')
+	await harness.shutdown()
+
+	notes.pending = true
+	notes.broken = 'hasPendingMessages'
+	const restored = new TestHarness({ eventStore, presets: [createTestPreset()], systemPlugins: [notes.plugin], llmProvider: new MockLLMProvider(() => say('Noted')) })
+	harnesses.push(restored)
+	await restored.sessionManager.loadAllSessions({ resume: false })
+	const reopened = await restored.openSession(session.sessionId)
+	expect(entryState(reopened)).toMatchObject({ status: 'paused', pauseResumesOnInput: true })
+
+	notes.broken = undefined
+	await reopened.sendMessage('Go on')
+	await waitUntil(() => lastAnswer(reopened) === 'Noted', 'the agent answered')
+	for (const input of ['Mind the deadline', 'Go on']) expect(timesInHistory(reopened, input)).toBe(1)
+})

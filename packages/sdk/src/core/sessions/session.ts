@@ -390,8 +390,8 @@ export class Session {
 
 	/**
 	 * Release the hold a load left (`loadAllSessions({ resume: false })` or `InterruptedWorkHold`): resume
-	 * every agent it paused, and an entry agent paused on the rejected-turn limit or a failing dequeue
-	 * hook, then let plugins relaunch what they parked for it. Anything paused any other way stays paused, and a session with
+	 * every agent it paused, and an entry agent paused on the rejected-turn limit or a failing plugin
+	 * function, then let plugins relaunch what they parked for it. Anything paused any other way stays paused, and a session with
 	 * nothing held is left as it is.
 	 */
 	async releaseHold(activity: SessionRuntimeActivity = this.runtimeActivity): Promise<Result<void, DomainError>> {
