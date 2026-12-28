@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.3
+
+- `oldestWaitingMs` is the time since the agent was scheduled when only plugin input waits, such as a user's chat message (`hasPendingInput`). Before, it stayed at 0, so an entry agent with a callback that decides by it alone never answered a plain chat message. Agents without a `debounceCallback` do not change.
+- When the provider rejects a request for good, for example with a 401, and a plugin's `markConsumed` throws in the same turn, the agent is paused with both errors in the reason. The user's message, or the task of a sub-agent, stays queued: `agents.resume`, for the entry agent also the user's next message, sends it again. Before, it was lost. Input of other plugins that was consumed before the failure is not sent again. After a refused, filtered or empty answer the pause names that failure too, but the input is still not repeated.
+- **Behaviour change: an agent is paused when a plugin's `status`, `tools` or `systemPrompt` function throws in its step**, as 0.5.2 does for `beforeDequeue` and `dequeue`: the error is logged and stands in the reason. `agents.resume` tries again, for the entry agent also the user's next message. Before, the agent hung as if it were working, or stopped without a sign.
+- A session opens, and an agent is created, although a plugin's `tools` function throws: the agent is paused at its next step. An agent whose `hasPendingMessages` throws while its session loads with interrupted work held is held too. Before, both failed the load.
+
+## 0.5.2
 
 - `pendingAgents` of `SessionManager.getStats()` and `GET /status` also counts an agent whose tools have finished and whose next model call has not started. Before, a host that asked in that gap was told that nobody works. Paused, errored and closed agents are still not counted.
 - An agent goes on when its `debounceCallback` throws: the error is logged and the agent takes its next step at once. Before, it stopped without a sign until its next input.

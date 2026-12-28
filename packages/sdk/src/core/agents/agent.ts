@@ -50,6 +50,7 @@ import { toolEvents } from '~/core/tools/state.js'
 import type { Scheduler } from '~/platform/scheduler.js'
 import { type RuntimeOperation, type SessionRuntimeActivity, SessionRuntimeUnavailableError } from '~/core/sessions/runtime-activity.js'
 import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
+import { mailboxPlugin } from '~/plugins/mailbox/plugin.js'
 import { AGENT_BASE_BRIEFING } from '~/prompts/base.js'
 import { buildEnvironmentSection } from '~/prompts/builder.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
@@ -171,7 +172,7 @@ export class Agent {
 	private readonly scheduleCallback?: () => void
 
 	/** Merged tools map: config tools + plugin tools (plugins override). Rebuilt each processing cycle. */
-	private tools: Map<string, ToolDefinition>
+	private builtTools?: Map<string, ToolDefinition>
 
 	// Scheduler state (embedded)
 	/** Poll timer for the debounceCallback path only — see scheduleProcessing(). */
@@ -183,6 +184,7 @@ export class Agent {
 	private scheduler?: Scheduler
 	private processing = false
 	private scheduled = false
+	private scheduledAt = 0
 	private pendingReschedule = false
 	/** In-flight continue() calls, so disposal can drain a turn instead of racing it. */
 	private readonly inFlightContinues = new Set<Promise<void>>()
@@ -205,7 +207,11 @@ export class Agent {
 		this.sendNotification = deps.sendNotification
 		this.pluginMethodCaller = deps.pluginMethodCaller
 		this.scheduleCallback = deps.schedule
-		this.tools = this.buildToolsMap()
+	}
+
+	/** Built on first use: a plugin that fails in the constructor would leave the session without the agent. */
+	private get tools(): Map<string, ToolDefinition> {
+		return this.builtTools ??= this.buildToolsMap()
 	}
 
 	/**
@@ -293,10 +299,11 @@ export class Agent {
 				const agentState = this.state
 				if (!agentState) break
 
-				// Rebuild tools map each cycle so plugin-dynamic tools reflect current state
-				this.tools = this.buildToolsMap()
-
 				const decision = this.decide(agentState)
+
+				// Rebuild tools map each cycle so plugin-dynamic tools reflect current state. Not for an agent that
+				// runs nothing: a failure would send a paused one round this loop without end.
+				if (decision !== 'idle' && decision !== 'paused') this.builtTools = this.buildToolsMap()
 
 				switch (decision) {
 					case 'idle':
@@ -371,10 +378,8 @@ export class Agent {
 						return
 				}
 				} catch (err) {
-					// A session that is shutting down may have closed what the hook needs: the next load tries again.
-					const leaving = operation.activity.getSnapshot().state !== 'ready' || this.abortController.signal.aborted || this.store.isClosed()
-					if (!(err instanceof DequeueHookError) || leaving) throw err
-					await this.pauseOnDequeueFailure(err)
+					if (!(err instanceof PluginHookError) || this.isLeaving()) throw err
+					await this.pauseOnPluginFailure(err)
 					// The loop goes on, as a resume that came during the onPause hooks relies on it.
 				} finally {
 					operation.release()
@@ -422,6 +427,7 @@ export class Agent {
 			return
 		}
 		this.scheduled = true
+		this.scheduledAt = Date.now()
 
 		const agentState = this.state
 		if (!agentState) {
@@ -503,9 +509,9 @@ export class Agent {
 			}
 
 			const now = Date.now()
-			const waitingSince = unconsumed.length > 0
-				? unconsumed.map((m) => m.timestamp)
-				: pendingToolResults.map((r) => r.timestamp)
+			const datedInput = unconsumed.length > 0 ? unconsumed : pendingToolResults
+			// Plugin input has no time of its own; it schedules the agent as it comes.
+			const waitingSince = datedInput.length > 0 ? datedInput.map((input) => input.timestamp) : [this.scheduledAt]
 			const oldestWaitingMs = now - Math.min(now, ...waitingSince)
 
 			const decision = await this.config.debounceCallback!({
@@ -926,12 +932,19 @@ export class Agent {
 			// A pause that landed during the call already stops the retry loop, so the turn keeps its whole input for the resume.
 			const pausedDuringCall = this.state?.status === 'paused'
 			const closesTurn = unusableAnswer && !pausedDuringCall
+			let unconsumed: PluginHookError | undefined
 			if (!isRetryableLLMError(llmResponse.error) && !unusableAnswer && !pausedDuringCall) {
 				const leftOut = rejectsContent(inferenceFailure) && await this.markDequeuedRejected(pluginDequeued, llmResponse.error)
 				const otherSuspect = leftOut || agentState.pendingToolResults.some((result) => !isOmittedToolResult(result))
-				await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) =>
-					dequeued.plugin.dequeue?.markRejected === undefined && !(otherSuspect && dequeued.plugin.dequeue?.inputKind === 'userText')
-				))
+				const doomed = pluginDequeued.filter(({ plugin }) => plugin.dequeue?.markRejected === undefined && !(otherSuspect && plugin.dequeue?.inputKind === 'userText'))
+				try {
+					// What the agent was asked goes last, so it stays queued when another source fails and a resume sends it again.
+					const inOrder = [...doomed].sort((a, b) => dropOrder(a.plugin) - dropOrder(b.plugin))
+					await this.consumeDequeuedTokens(inOrder, { note: rejectionNote(llmResponse.error), stopAtFailure: true })
+				} catch (error) {
+					if (!(error instanceof PluginHookError) || this.isLeaving()) throw error
+					unconsumed = error
+				}
 			}
 
 			// 4a. Inference failed — emit inference_failed without marking plugin messages
@@ -962,7 +975,12 @@ export class Agent {
 			// A rejected tool-result turn is rebuilt unchanged after every restart and fails again; pausing stops
 			// the restart from resetting it and tells the parent once, through the onPause hooks.
 			if (errorState && errorState.status !== 'paused' && !isRetryableLLMError(llmResponse.error) && rejected >= Agent.MAX_CONSECUTIVE_REJECTED_TURNS) {
+				if (unconsumed !== undefined) this.logger.error(unconsumed.message, unconsumed, { agentId: this.id, plugin: unconsumed.plugin })
 				await this.emitPause('limit', `The provider rejected this turn ${rejected} times in a row and the agent will not retry it on its own. Last error: ${llmResponse.error.message}`, inferenceFailure)
+				return
+			}
+			if (unconsumed !== undefined) {
+				await this.pauseOnPluginFailure(unconsumed)
 				return
 			}
 			// Notify plugins (e.g. mailbox sends error message to parent). For retryable
@@ -1112,13 +1130,14 @@ export class Agent {
 		pluginDequeued: Array<{ plugin: ConfiguredPlugin; messages: LLMMessage[]; token: unknown }>,
 		error: LLMError,
 	): Promise<void> {
+		const note = `The turn had no answer: ${error.message}`
 		if (error.type === 'empty_response') {
-			await this.consumeDequeuedTokens(pluginDequeued)
+			await this.consumeDequeuedTokens(pluginDequeued, { note })
 			return
 		}
 		// What was refused may be an attachment: it is left out, and the next message carries a note about it.
 		await this.markDequeuedRejected(pluginDequeued, error)
-		await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined))
+		await this.consumeDequeuedTokens(pluginDequeued.filter((dequeued) => dequeued.plugin.dequeue?.markRejected === undefined), { note })
 	}
 
 	/**
@@ -1198,11 +1217,21 @@ export class Agent {
 		}
 	}
 
-	/** Whether `continue()` would act on its own: run its start, pending tools, an inference or an error retry. */
+	/**
+	 * Whether `continue()` would act on its own: run its start, pending tools, an inference or an error retry.
+	 * Also when a plugin fails to tell: the caller then holds the agent, and its next step meets the failure.
+	 */
 	hasWorkToResume(): boolean {
 		const state = this.state
 		if (!state) return false
-		const decision = this.decide(state)
+		let decision: ReturnType<Agent['decide']>
+		try {
+			decision = this.decide(state)
+		} catch (error) {
+			if (!(error instanceof PluginHookError)) throw error
+			this.logger.error(error.message, error, { agentId: this.id, plugin: error.plugin })
+			return true
+		}
 		return decision === 'on_start' || decision === 'tool_exec' || decision === 'infer' || decision === 'resume_from_error'
 	}
 
@@ -1376,6 +1405,11 @@ export class Agent {
 	// Handler execution methods
 	// ============================================================================
 
+	/** A session that is shutting down may have closed what a plugin's code needs: the next load tries again. */
+	private isLeaving(): boolean {
+		return this.stepOperation?.activity.getSnapshot().state !== 'ready' || this.abortController.signal.aborted || this.store.isClosed()
+	}
+
 	private isPaused(): boolean {
 		return this.state?.status === 'paused'
 	}
@@ -1400,10 +1434,11 @@ export class Agent {
 	}
 
 	/**
-	 * Unlike another hook, a failing dequeue cannot be skipped: its input would stay queued and the agent would ask for
-	 * it again without end. The pause keeps the input and the tool results; the user's next message tries again.
+	 * Unlike a lifecycle hook, these cannot be skipped: a failing dequeue leaves its input queued and the agent would ask
+	 * for it again without end, and without a plugin's tools, status or prompt the model would act on half of its setup.
+	 * The pause keeps the tool results and the input not consumed before; the user's next message tries again.
 	 */
-	private async pauseOnDequeueFailure(failure: DequeueHookError): Promise<void> {
+	private async pauseOnPluginFailure(failure: PluginHookError): Promise<void> {
 		this.logger.error(failure.message, failure, { agentId: this.id, plugin: failure.plugin })
 		if (this.state?.pendingMessages.length) {
 			// The turn never committed and a resume stages it again. By the messages, as a pause may have replaced the status.
@@ -1983,9 +2018,10 @@ export class Agent {
 		if (agentState) {
 			const agentContext = this.buildAgentContext(agentState)
 			for (const plugin of this.plugins) {
-				if (!plugin.getTools) continue
+				const { getTools } = plugin
+				if (!getTools) continue
 				const ctx = this.buildPluginHookContext(plugin, agentContext)
-				for (const tool of plugin.getTools(ctx)) {
+				for (const tool of runPluginHook(plugin, 'tools', () => getTools(ctx))) {
 					const existing = toolSources.get(tool.name)
 					if (existing) {
 						this.logger.warn(`Tool name collision: '${tool.name}' from plugin '${plugin.name}' overrides '${existing}'`, {
@@ -2016,9 +2052,10 @@ export class Agent {
 		if (agentState) {
 			const agentContext = this.buildAgentContext(agentState)
 			for (const plugin of this.plugins) {
-				if (!plugin.getSystemPrompt) continue
+				const { getSystemPrompt } = plugin
+				if (!getSystemPrompt) continue
 				const ctx = this.buildPluginHookContext(plugin, agentContext)
-				const section = plugin.getSystemPrompt(ctx)
+				const section = runPluginHook(plugin, 'systemPrompt', () => getSystemPrompt(ctx))
 				if (section) sections.push(section)
 			}
 		}
@@ -2054,9 +2091,10 @@ export class Agent {
 		const parts: string[] = []
 
 		for (const plugin of this.plugins) {
-			if (!plugin.getStatus) continue
+			const { getStatus } = plugin
+			if (!getStatus) continue
 			const ctx = this.buildPluginHookContext(plugin, agentContext)
-			const status = plugin.getStatus(ctx)
+			const status = runPluginHook(plugin, 'status', () => getStatus(ctx))
 			if (status) parts.push(status)
 		}
 
@@ -2079,7 +2117,7 @@ export class Agent {
 			const { dequeue } = plugin
 			if (!dequeue) continue
 			const ctx = this.buildPluginHookContext(plugin, agentContext)
-			if (!runDequeueHook(plugin, 'hasPendingMessages', () => dequeue.hasPendingMessages(ctx))) continue
+			if (!runPluginHook(plugin, 'hasPendingMessages', () => dequeue.hasPendingMessages(ctx))) continue
 			// A beforeDequeue gate may hold this source's messages — held messages
 			// must not count as work, or the agent would wake with nothing to do.
 			if (this.isDequeueHeld(plugin.name, agentContext)) continue
@@ -2098,7 +2136,7 @@ export class Agent {
 			const { beforeDequeue } = plugin
 			if (!beforeDequeue) continue
 			const ctx = { ...this.buildPluginHookContext(plugin, agentContext), sourcePlugin }
-			if (runDequeueHook(plugin, 'beforeDequeue', () => beforeDequeue(ctx))?.action === 'hold') return true
+			if (runPluginHook(plugin, 'beforeDequeue', () => beforeDequeue(ctx))?.action === 'hold') return true
 		}
 		return false
 	}
@@ -2129,7 +2167,7 @@ export class Agent {
 			// consumed, so the messages stay queued for a later cycle.
 			if (this.isDequeueHeld(plugin.name, agentContext)) continue
 			const ctx = this.buildPluginHookContext(plugin, agentContext)
-			const result = runDequeueHook(plugin, 'getPendingMessages', () => dequeue.getPendingMessages(ctx))
+			const result = runPluginHook(plugin, 'getPendingMessages', () => dequeue.getPendingMessages(ctx))
 			if (result) {
 				collected.push({
 					plugin,
@@ -2158,7 +2196,7 @@ export class Agent {
 			const markRejected = dequeued.plugin.dequeue?.markRejected
 			if (!markRejected) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
-			if (await runAsyncDequeueHook(dequeued.plugin, 'markRejected', () => markRejected(pluginCtx, dequeued.token, error.type), `The provider had rejected the turn: ${error.message}`)) leftOut = true
+			if (await runAsyncPluginHook(dequeued.plugin, 'markRejected', () => markRejected(pluginCtx, dequeued.token, error.type), rejectionNote(error))) leftOut = true
 		}
 		return leftOut
 	}
@@ -2167,10 +2205,12 @@ export class Agent {
 	 * Mark dequeued plugin tokens consumed. Called at turn commit (after
 	 * inference_completed, so a crash in the gap re-delivers instead of losing
 	 * the message) and to intentionally drop a doomed message on non-retryable
-	 * failures.
+	 * failures. `stopAtFailure` is for a turn that will be sent again: the sources
+	 * after one that fails keep their input for it. `note` joins the hook's error.
 	 */
 	private async consumeDequeuedTokens(
 		pluginDequeued: Array<{ plugin: ConfiguredPlugin; messages: LLMMessage[]; token: unknown }>,
+		{ note, stopAtFailure = false }: { note?: string; stopAtFailure?: boolean } = {},
 	): Promise<void> {
 		const currentAgentState = this.state
 		if (!currentAgentState) return
@@ -2181,8 +2221,9 @@ export class Agent {
 			if (!dequeue) continue
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
 			try {
-				await runAsyncDequeueHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token))
+				await runAsyncPluginHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token), note)
 			} catch (error) {
+				if (stopAtFailure) throw error
 				// The other sources' input is in the turn too, so it must not be delivered again.
 				if (failure === undefined) failure = error
 				else this.logger.error('Another source failed too', error instanceof Error ? error : undefined, { agentId: this.id })
@@ -2206,13 +2247,18 @@ export class Agent {
 // Local helpers (inlined from @roj-ai/core)
 // ============================================================================
 
-/** A plugin's code that hands queued input to the agent threw. */
-class DequeueHookError extends Error {
+/** A plugin's code that a step cannot go on without threw. */
+class PluginHookError extends Error {
 	constructor(readonly plugin: string, hook: string, cause: unknown, note?: string) {
 		super(`Plugin '${plugin}' ${hook} hook failed: ${describeThrown(cause)}${note === undefined ? '' : `. ${note}`}`, { cause })
-		this.name = 'DequeueHookError'
+		this.name = 'PluginHookError'
 	}
 }
+
+/** Later is dropped later: other plugins' input, then the mailbox with tasks and reports, then the user's text. */
+const dropOrder = (plugin: ConfiguredPlugin): number => plugin.dequeue?.inputKind === 'userText' ? 2 : plugin.name === mailboxPlugin.name ? 1 : 0
+
+const rejectionNote = (error: LLMError): string => `The provider had rejected the turn: ${error.message}`
 
 /** Plugins can throw any value, also one that cannot be turned into a string. */
 function describeThrown(cause: unknown): string {
@@ -2223,19 +2269,19 @@ function describeThrown(cause: unknown): string {
 	}
 }
 
-function runDequeueHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => T): T {
+function runPluginHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => T): T {
 	try {
 		return run()
 	} catch (error) {
-		throw new DequeueHookError(plugin.name, hook, error)
+		throw new PluginHookError(plugin.name, hook, error)
 	}
 }
 
-async function runAsyncDequeueHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => Promise<T>, note?: string): Promise<T> {
+async function runAsyncPluginHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => Promise<T>, note?: string): Promise<T> {
 	try {
 		return await run()
 	} catch (error) {
-		throw new DequeueHookError(plugin.name, hook, error, note)
+		throw new PluginHookError(plugin.name, hook, error, note)
 	}
 }
 
