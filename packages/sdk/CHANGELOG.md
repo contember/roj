@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3
 
 - `oldestWaitingMs` is the time since the agent was scheduled when only plugin input waits, such as a user's chat message (`hasPendingInput`). Before, it stayed at 0, so an entry agent with a callback that decides by it alone never answered a plain chat message. Agents without a `debounceCallback` do not change.
 - When the provider rejects a request for good, for example with a 401, and a plugin's `markConsumed` throws in the same turn, the agent is paused with both errors in the reason. The user's message, or the task of a sub-agent, stays queued: `agents.resume`, for the entry agent also the user's next message, sends it again. Before, it was lost. Input of other plugins that was consumed before the failure is not sent again. After a refused, filtered or empty answer the pause names that failure too, but the input is still not repeated.
