@@ -7,10 +7,12 @@ import { MemoryEventStore } from '~/core/events/memory.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { InferenceRequest, InferenceResponse, LLMError } from '~/core/llm/provider.js'
 import { definePlugin, type PluginDefinition } from '~/core/plugins/plugin-builder.js'
+import { selectPluginState } from '~/core/sessions/reducer.js'
 import { createTool } from '~/core/tools/definition.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { Ok } from '~/lib/utils/result.js'
 import { mailboxEvents } from '~/plugins/mailbox/state.js'
+import type { UploadsState } from '~/plugins/uploads/state.js'
 import { createTestPreset, TestHarness, type TestSession } from '~/testing/index.js'
 
 const WORKER = AgentId('worker_1')
@@ -258,6 +260,42 @@ describe('a failing dequeue hook', () => {
 		expect((await eventStore.load(session.sessionId)).filter((event) => event.type === 'agent_paused')).toEqual([])
 	})
 
+	it('markConsumed: a file sent in a turn that a shutdown catches is not offered as unsent', async () => {
+		const eventStore = new MemoryEventStore()
+		const inCall = Promise.withResolvers<void>()
+		const closing = Promise.withResolvers<void>()
+		// Closed after uploads, whose markConsumed then refuses, and slow enough for the turn to commit.
+		const slowClose = definePlugin('slow-close').order(10).sessionHook('onSessionClose', async () => {
+			closing.resolve()
+			await Bun.sleep(50)
+		}).build()
+		const harness = new TestHarness({
+			eventStore,
+			presets: [createTestPreset()],
+			systemPlugins: [slowClose],
+			llmProvider: new MockLLMProvider(async () => {
+				inCall.resolve()
+				await closing.promise
+				return say('Read it')
+			}),
+		})
+		harnesses.push(harness)
+		const session = await harness.createSession('test')
+		const fileBuffer = Buffer.from('A page')
+		const upload = await session.callPluginMethod('uploads.upload', { sessionId: session.sessionId, filename: 'page.txt', mimeType: 'text/plain', size: fileBuffer.length, fileBuffer })
+		expect(upload.ok).toBe(true)
+		await session.sendMessage('Summarize the file')
+		await inCall.promise
+		await harness.shutdown()
+
+		const restarted = new TestHarness({ eventStore, presets: [createTestPreset()], llmProvider: new MockLLMProvider(() => say('Done')) })
+		harnesses.push(restarted)
+		const reopened = await restarted.openSession(session.sessionId)
+		expect(timesInHistory(reopened, 'page.txt')).toBeGreaterThan(0)
+		// `queued` keeps it out of uploads.listPending and refuses uploads.delete.
+		expect(selectPluginState<UploadsState>(reopened.state, 'uploads')?.pending).toMatchObject([{ filename: 'page.txt', queued: true }])
+	})
+
 	it('goes on when it is resumed while the onPause hooks still run', async () => {
 		const { notes, onTool } = breakAfterTool('getPendingMessages')
 		const inPause = Promise.withResolvers<void>()
@@ -275,9 +313,13 @@ describe('a failing dequeue hook', () => {
 		await waitUntil(() => lastAnswer(session) === 'Done', 'the agent finished')
 	})
 
-	it('pauses the agent also when the thrown value has no text', async () => {
+	const withoutText: Array<[string, unknown]> = [
+		['value', { toString: 'invalid' }],
+		['message', Object.assign(new Error('x'), { message: { toString: 'invalid' } })],
+	]
+	it.each(withoutText)('pauses the agent also when the thrown %s has no text', async (_, error) => {
 		const { notes, onTool } = breakAfterTool('getPendingMessages')
-		notes.error = { toString: 'invalid' }
+		notes.error = error
 		const { session } = await setUp('entry', { notes, onTool })
 		await waitUntil(() => entryState(session).status === 'paused', 'the agent paused')
 		expect(entryState(session).pauseMessage).toBe("Plugin 'notes' getPendingMessages hook failed: unknown error")

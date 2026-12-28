@@ -1013,10 +1013,11 @@ export class Agent {
 				await this.emitInferenceCompleted(response, llmCallId, llmResponse.value.metrics, llmResponse.value.reasoningDetails, llmResponse.value.thinkingBlocks)
 				try {
 					await this.consumeDequeuedTokens(pluginDequeued)
-				} finally {
-					// Also when a source fails: the pause the hook asked for must not become one that input lifts.
-					await this.emitPause('handler', afterResult.reason)
+				} catch (error) {
+					// The agent stops visibly anyway, and the pause the hook asked for must not become one that input lifts.
+					this.logger.error('Input of a turn that ends in a pause was not consumed', error instanceof Error ? error : undefined, { agentId: this.id })
 				}
+				await this.emitPause('handler', afterResult.reason)
 				return
 			}
 			if (afterResult.action === 'retry') {
@@ -2174,7 +2175,6 @@ export class Agent {
 		const currentAgentState = this.state
 		if (!currentAgentState) return
 		const ctx = this.buildAgentContext(currentAgentState)
-		const consumed: string[] = []
 		let failure: unknown
 		for (const dequeued of pluginDequeued) {
 			const dequeue = dequeued.plugin.dequeue
@@ -2182,22 +2182,23 @@ export class Agent {
 			const pluginCtx = this.buildPluginHookContext(dequeued.plugin, ctx)
 			try {
 				await runAsyncDequeueHook(dequeued.plugin, 'markConsumed', () => dequeue.markConsumed(pluginCtx, dequeued.token))
-				consumed.push(dequeued.plugin.name)
 			} catch (error) {
 				// The other sources' input is in the turn too, so it must not be delivered again.
-				failure ??= error
+				if (failure === undefined) failure = error
+				else this.logger.error('Another source failed too', error instanceof Error ? error : undefined, { agentId: this.id })
 			}
 		}
-		if (consumed.length > 0) {
+		// Before the event: plugins take it as a sign that every source consumed its input.
+		if (failure !== undefined) throw failure
+		if (pluginDequeued.length > 0) {
 			await this.store.emit(withSessionId(
 				this.store.sessionId,
 				agentEvents.create('agent_input_consumed', {
 					agentId: this.id,
-					sourcePlugins: consumed,
+					sourcePlugins: pluginDequeued.map((dequeued) => dequeued.plugin.name),
 				}),
 			))
 		}
-		if (failure !== undefined) throw failure
 	}
 }
 
@@ -2216,7 +2217,7 @@ class DequeueHookError extends Error {
 /** Plugins can throw any value, also one that cannot be turned into a string. */
 function describeThrown(cause: unknown): string {
 	try {
-		return cause instanceof Error ? cause.message : String(cause)
+		return String(cause instanceof Error ? cause.message : cause)
 	} catch {
 		return 'unknown error'
 	}
