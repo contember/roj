@@ -11,10 +11,10 @@
 `@roj-ai/kompjutr-platform` and `@roj-ai/isolate-runtime` use `@kompjutr/do` 0.1.12 (before: 0.1.4). Hosts without a Kompjutr workspace are not affected.
 
 - **The upgrade cannot be rolled back for a workspace with Git.** The first open migrates the Git tables of the database. After that `@kompjutr/do` 0.1.4 to 0.1.6 refuses to open the workspace. Files, repositories and sessions are kept.
-- **Behaviour change: the agent's shell follows Bash around links, redirections, `rm`, `mv` and `cp`.** A path such as `link/../f` reaches the file Bash reaches; before, a command could read, overwrite or delete another one. `rm`, `mv` and `cp` go on after an operand they cannot take, `cp f link` writes into the file behind the link, `cp -r a/. b` merges into `b`, and `sort f > f` empties `f`, as in Bash.
-- `rm` refuses `.` and `..`, and a command whose output cannot be opened does not run.
+- **Behaviour change: the agent's shell follows Bash around links, redirections, `rm`, `mv` and `cp`.** A path such as `link/../f` reaches the file Bash reaches; before, a command could read, overwrite or delete another one. `rm`, `mv` and `cp` go on after an operand they cannot take, `cp f link` writes into the file behind the link, `rm -rf link/` empties the directory behind the link and keeps the link, `cp -r a/. b` merges into `b`, and `sort f > f` empties `f`, as in Bash.
+- `rm` refuses `.` and `..` and removes its other operands. A command whose output cannot be opened does not run.
 - The shell knows `while`, `until`, `case`, functions, `$((…))` and more commands. A run still has 10,000 operations, but redirections and `git` cost more of them: a loop of `cat f >> log` ends after about 2,500 rounds.
-- Hosts that implement Kompjutr's `Filesystem` themselves need its new method `directory` and the new options of `copyFiles`, `globPage` and `writeFileStream`.
+- Hosts that implement Kompjutr's `Filesystem` themselves need its new method `directory` and the new options `inPlace` of `copyFiles`, `linksOnly` of `globPage` and `inode` of `writeFileStream`, which now returns the inode it wrote.
 
 ## 0.5.4
 
