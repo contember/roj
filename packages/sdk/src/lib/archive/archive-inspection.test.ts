@@ -201,6 +201,15 @@ describe('parseZipInfoVerbose', () => {
 		expect(result.error.code).toBe('unsupported_entry_type')
 	})
 
+	// Info-ZIP takes the type of such an entry from an extra field the listing does not show, so it can be a symlink.
+	test('rejects a Unix entry whose mode is all zero', () => {
+		const result = parseZipInfoVerbose(UNTYPED_INFO_ZIP_6_FIXTURE.replaceAll('000600', '000000'))
+
+		expect(result.ok).toBe(false)
+		if (result.ok) return
+		expect(result.error.code).toBe('unsupported_entry_type')
+	})
+
 	test('rejects a captured empty ZIP', () => {
 		const result = parseZipInfoVerbose(EMPTY_INFO_ZIP_6_FIXTURE)
 

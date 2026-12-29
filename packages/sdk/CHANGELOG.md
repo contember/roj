@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A ZIP whose entries carry Unix permissions but no file type, as Python's `zipfile.writestr` writes them, is accepted; a trailing slash in the name marks a directory. Before, it was refused as if it held a symlink. Symlinks and other special entries are still refused.
+- A ZIP whose entries carry Unix permissions but no file type, as Python's `zipfile.writestr` writes them, is accepted; a trailing slash in the name marks a directory. Before, it was refused as if it held a symlink. An entry whose mode is all zero is still refused.
 - At most 20 pictures of one PDF are described, also when many are extracted at once. Before, every picture found in the same scan was described.
 
 ## 0.5.3
