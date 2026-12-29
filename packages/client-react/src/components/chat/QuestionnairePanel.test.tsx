@@ -157,6 +157,29 @@ it('shows a custom answer again when the panel comes back', async () => {
 	expect(document.querySelector<HTMLInputElement>('input')?.value).toBe('Purple')
 })
 
+it('shows a picked rating and a custom answer to a single choice again when the panel comes back', async () => {
+	await show(ask('q1', { type: 'rating', min: 1, max: 5 }), ask('q2', { type: 'single_choice', options: [{ value: 'red', label: 'Red' }] }))
+	await click('4')
+	// The first of the two belongs to the rating.
+	await act(async () => buttons('Write custom answer').at(1)?.click())
+	await act(async () => useSessionStore.getState().setDraftAnswer('q2', 'Purple'))
+	const questions = useSessionStore.getState().pendingQuestions
+	await act(async () => useSessionStore.setState({ pendingQuestions: [] }))
+	expect(buttons('4')).toHaveLength(0)
+	await act(async () => useSessionStore.setState({ pendingQuestions: questions }))
+	expect(['3', '4'].map((label) => buttons(label).at(0)?.classList.contains('bg-foreground'))).toEqual([false, true])
+	expect(document.querySelector<HTMLInputElement>('input')?.value).toBe('Purple')
+})
+
+it('shows the options again when the answer to a single choice is one of them', async () => {
+	await show(ask('q1', { type: 'single_choice', options: [{ value: 'red', label: 'Red' }] }))
+	await click('Red')
+	const questions = useSessionStore.getState().pendingQuestions
+	await act(async () => useSessionStore.setState({ pendingQuestions: [] }))
+	await act(async () => useSessionStore.setState({ pendingQuestions: questions }))
+	expect(buttons('Red').at(0)?.classList.contains('bg-foreground')).toBe(true)
+})
+
 it('starts a custom answer empty, without the choices', async () => {
 	await show(ask('q1', colours()))
 	await click('Red')
