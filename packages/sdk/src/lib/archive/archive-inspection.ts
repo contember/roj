@@ -281,7 +281,7 @@ function parseEntryType(
 		if (kind === 0o100000) type = 'file'
 		else if (kind === 0o040000) type = 'directory'
 		// Some writers, such as Python's zipfile, store permissions without a type. An all-zero mode stays refused:
-		// unzip then takes the mode from an extra field the listing does not show, and that can make a symlink.
+		// unzip then takes the mode from an extra field, which this line does not reflect, and can make a symlink.
 		else if (kind === 0 && mode !== 0) type = name.endsWith('/') ? 'directory' : 'file'
 		else return unsupportedEntryType(name)
 	} else if (origin.value === 'MS-DOS, OS/2 or NT FAT') {

@@ -193,17 +193,10 @@ describe('parseZipInfoVerbose', () => {
 		['character device', '020666'],
 		['block device', '060660'],
 		['socket', '140777'],
+		// unzip takes the type of this one from an extra field, so it can be a symlink.
+		['all-zero mode', '000000'],
 	])('rejects a Unix %s entry', (_label, mode) => {
 		const result = parseZipInfoVerbose(SYMLINK_INFO_ZIP_6_FIXTURE.replace('120777', mode))
-
-		expect(result.ok).toBe(false)
-		if (result.ok) return
-		expect(result.error.code).toBe('unsupported_entry_type')
-	})
-
-	// Info-ZIP takes the type of such an entry from an extra field the listing does not show, so it can be a symlink.
-	test('rejects a Unix entry whose mode is all zero', () => {
-		const result = parseZipInfoVerbose(UNTYPED_INFO_ZIP_6_FIXTURE.replaceAll('000600', '000000'))
 
 		expect(result.ok).toBe(false)
 		if (result.ok) return
