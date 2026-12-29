@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.4
 
+- **Security: ZIP archives that contain links are refused.** All earlier versions can let a crafted archive place a link in the workspace when it is injected as a resource. Everybody on an older version should upgrade.
 - A ZIP whose entries carry Unix permissions but no file type, as Python's `zipfile.writestr` writes them, is accepted; a trailing slash in the name marks a directory. Before, it was refused as if it held a symlink. An entry whose mode is all zero is still refused.
 - At most 20 pictures of one PDF are described, also when many are extracted at once. Before, every picture found in the same scan was described.
+- The chat store clears the error of a failed send once a later message is accepted. Before, it stayed until the session was loaded again.
+- A chosen rating and a custom answer to a single choice question are shown again when the questionnaire is mounted again. Before, they counted as answered but were not shown. `Rating` takes the current value through an optional prop.
 
 ## 0.5.3
 
