@@ -954,6 +954,8 @@ export class Agent {
 			// An outage repeats the same retryable error every error-resume cycle; its body is kept once per episode.
 			const stateBeforeFailure = this.state
 			const repeatsRetryableFailure = stateBeforeFailure !== null && repeatsInferenceError(stateBeforeFailure, llmResponse.error.type)
+			// The input of a closed turn is released only below; input that came meanwhile starts a new turn, not a retry.
+			const willRetry = !closesTurn && unconsumed === undefined && this.hasInputAfterFailure()
 			const failed = withSessionId(
 				this.store.sessionId,
 				llmEvents.create('inference_failed', {
@@ -963,6 +965,7 @@ export class Agent {
 					providerError: repeatsRetryableFailure ? undefined : llmResponse.error.providerError,
 					errorType: llmResponse.error.type,
 					model: request.model,
+					willRetry,
 				}),
 			)
 			await this.store.emitBatch([
@@ -989,6 +992,8 @@ export class Agent {
 			// notification per cycle would flood the parent during a provider outage.
 			if (errorState && !repeatsRetryableFailure) {
 				await this.executeOnError(errorState, llmResponse.error.message, inferenceFailure)
+			} else if (errorState?.status === 'errored') {
+				await this.executeOnRetryFailed(errorState)
 			}
 			return
 		}
@@ -1915,6 +1920,22 @@ export class Agent {
 		await this.emitHandlerCompleted('onError', null)
 	}
 
+	/** Execute onRetryFailed handler. Live only: the event log has the failure, and a hook event per retry would flood it. */
+	private async executeOnRetryFailed(agentState: AgentState): Promise<void> {
+		const agentContext = this.buildAgentContext(agentState)
+		for (const plugin of this.plugins) {
+			if (!plugin.agentHooks?.onRetryFailed) continue
+			try {
+				await plugin.agentHooks.onRetryFailed(this.buildPluginHookContext(plugin, agentContext))
+			} catch (error) {
+				this.logger.error(`Plugin '${plugin.name}' onRetryFailed hook failed`, error instanceof Error ? error : undefined, {
+					agentId: this.id,
+					plugin: plugin.name,
+				})
+			}
+		}
+	}
+
 	/**
 	 * Execute onPause handler — fires after agent_paused is emitted (handler-triggered
 	 * or manual via Session.pauseAgent). Plugins can react to pause; return value is
@@ -2124,6 +2145,16 @@ export class Agent {
 			return true
 		}
 		return false
+	}
+
+	/** As `hasPluginPendingMessages`, but a failing plugin does not keep the failure out of the log: the next step meets it and pauses. */
+	private hasInputAfterFailure(): boolean {
+		try {
+			return this.hasPluginPendingMessages()
+		} catch (error) {
+			if (!(error instanceof PluginHookError)) throw error
+			return false
+		}
 	}
 
 	/**

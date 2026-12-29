@@ -34,6 +34,7 @@ import type {
 	OnCompleteResult,
 	OnErrorResult,
 	OnPauseResult,
+	OnRetryFailedResult,
 	OnStartResult,
 } from './hook-types.js'
 import type { PluginDequeueHook, PluginPendingMessages } from './index.js'
@@ -246,6 +247,8 @@ type HookMap<TCtx> = {
 	afterToolCall: (ctx: TCtx & { toolCall: ToolCall; result: { isError: boolean; content: ToolResultContent } }) => Promise<AfterToolCallResult>
 	onComplete: (ctx: TCtx) => Promise<OnCompleteResult>
 	onError: (ctx: TCtx & { error: string; inferenceFailure: InferenceFailure }) => Promise<OnErrorResult>
+	/** The agent's own retry failed again in the outage whose first failure `onError` reported. */
+	onRetryFailed: (ctx: TCtx) => Promise<OnRetryFailedResult>
 	onPause: (ctx: TCtx & { reason?: string }) => Promise<OnPauseResult>
 }
 
@@ -346,6 +349,7 @@ type ErasedAgentHookMap = {
 	) => Promise<AfterToolCallResult>
 	onComplete: (ctx: BasePluginHookContext) => Promise<OnCompleteResult>
 	onError: (ctx: BasePluginHookContext & { error: string; inferenceFailure: InferenceFailure }) => Promise<OnErrorResult>
+	onRetryFailed: (ctx: BasePluginHookContext) => Promise<OnRetryFailedResult>
 	onPause: (ctx: BasePluginHookContext & { reason?: string }) => Promise<OnPauseResult>
 }
 

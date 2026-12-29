@@ -317,12 +317,15 @@ export const coreReducer = createTypedReducer(
 					inferenceCall: undefined,
 					consecutiveInferenceFailures: (agent.consecutiveInferenceFailures ?? 0) + 1,
 					lastInferenceFailureAt: event.timestamp,
-					inferenceError: event.errorType !== undefined && repeatsInferenceError(agent, event.errorType) ? agent.inferenceError : {
+					inferenceError: event.errorType !== undefined && repeatsInferenceError(agent, event.errorType) && agent.inferenceError !== undefined
+						? { ...agent.inferenceError, willRetry: event.willRetry, superseded: undefined }
+						: {
 						message: event.error,
 						failure: event.errorType !== undefined && event.model !== undefined
 							? { errorType: event.errorType, model: event.model, providerError: event.providerError }
 							: undefined,
 						at: event.timestamp,
+						willRetry: event.willRetry,
 					},
 					// A rejected message is consumed, so only a rejected tool-result turn comes back unchanged.
 					consecutiveRejectedTurns: event.errorType !== undefined && !isRetryableLLMErrorType(event.errorType) && agent.pendingToolResults.length > 0
@@ -588,6 +591,10 @@ export const coreReducer = createTypedReducer(
 					// 'pending' would run inference with unresolved tool calls (unpaired tool_use).
 					status: agent.pendingToolCalls.length > 0 ? 'tool_exec' : 'pending',
 					pendingToolResults: withoutRejectedToolResults(agent),
+					// Kept, as nothing answered the input that failed yet; only the agent's own retry goes on with the stop.
+					inferenceError: agent.inferenceError !== undefined && (agent.status === 'paused' || agent.inferenceError.willRetry === false)
+						? { ...agent.inferenceError, superseded: true }
+						: agent.inferenceError,
 					// Leaving a pause starts a new episode, so a failure after it is reported even when it repeats the one before.
 					...(agent.status === 'paused' && { consecutiveInferenceFailures: 0, lastInferenceFailureAt: undefined }),
 					// A user's message is a new attempt; an operator's resume keeps the streak, so a turn still rejected pauses at once.

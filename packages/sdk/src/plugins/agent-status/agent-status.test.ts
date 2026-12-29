@@ -5,6 +5,7 @@ import { agentStopSchema } from '~/core/agents/state.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { LLMError } from '~/core/llm/provider.js'
 import { llmEvents } from '~/core/llm/state.js'
+import { definePlugin } from '~/core/plugins/index.js'
 import type { PluginNotification } from '~/core/plugins/plugin-builder.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { limitsGuardPlugin } from '~/plugins/limits-guard/plugin.js'
@@ -171,6 +172,201 @@ describe('agent-status plugin', () => {
 			})
 			expect(stopped[0].definitionName).toBeDefined()
 
+			await harness.shutdown()
+		})
+	})
+
+	describe('failures, retries and recovery', () => {
+		type Status = StatusPayload & { stop?: { kind: string; willRetry?: boolean; message?: string } | null }
+		const statuses = (session: TestSession, agentId: string) =>
+			agentStatusNotifications(session).filter((status) => status.agentId === agentId).map((status) => {
+				const { stop } = status as Status
+				return [status.status, stop === undefined ? 'missing' : stop === null ? null : { willRetry: stop.willRetry, message: stop.message }] as const
+			})
+
+		const sessionInfoSchema = z.object({
+			stoppedAgents: z.array(agentStopSchema),
+			workingAgents: z.array(z.object({ agentId: z.string(), definitionName: z.string() })),
+		})
+		async function sessionInfo(session: TestSession) {
+			const result = await session.callPluginMethod('sessions.get', {})
+			if (!result.ok) throw new Error(result.error.message)
+			return sessionInfoSchema.parse(result.value)
+		}
+
+		async function until(reached: () => boolean): Promise<void> {
+			const deadline = Date.now() + 5_000
+			while (!reached()) {
+				if (Date.now() > deadline) throw new Error('Not reached in time')
+				await Bun.sleep(2)
+			}
+		}
+
+		const quickRetries = () => {
+			const preset = createTestPreset()
+			return { ...preset, orchestrator: { ...preset.orchestrator, errorResumeBackoff: { baseDelayMs: 20, maxDelayMs: 40 } } }
+		}
+		const outage = { type: 'server_error', message: 'Bad gateway', retryAfterMs: 1 } satisfies LLMError
+		const tellUser = (id: string) => ({
+			content: null,
+			toolCalls: [{ id: ToolCallId(id), name: 'tell_user', input: { message: 'I start' } }],
+			finishReason: 'stop' as const,
+			metrics: MockLLMProvider.defaultMetrics(),
+		})
+		const done = { content: 'Done', toolCalls: [], finishReason: 'stop' as const, metrics: MockLLMProvider.defaultMetrics() }
+
+		it('reports every failed attempt of an outage and the recovery, but agentStopped and idle only once', async () => {
+			let step = 0
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				// Two failed attempts of five requests, then a silent tool step and the end.
+				mockHandler: () => {
+					step++
+					if (step <= 10) throw outage
+					return step === 11 ? tellUser('tc1') : done
+				},
+			})
+			const session = await harness.createSession('test')
+			const agentId = String(session.getEntryAgentId())
+			await session.sendAndWaitForIdle('Hello', { timeoutMs: 10_000 })
+
+			const failing = { willRetry: true, message: 'Bad gateway' }
+			expect(statuses(session, agentId)).toEqual([
+				['thinking', null], // onStart
+				['thinking', null],
+				['idle', failing],
+				['thinking', failing],
+				['error', failing],
+				['thinking', failing],
+				['thinking', null], // recovered
+				['thinking', null], // tool call
+				['thinking', null], // last step
+				['idle', null],
+			])
+			expect(agentStoppedNotifications(session)).toMatchObject([{ kind: 'errored', willRetry: true }])
+			await harness.shutdown()
+		})
+
+		it('a failure behind a tool call says that the agent does not retry, and its restart by a message is work, not a stop', async () => {
+			let step = 0
+			let asked: Awaited<ReturnType<typeof sessionInfo>> | undefined
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async () => {
+					step++
+					if (step === 1) return tellUser('tc1')
+					if (step <= 6) throw outage
+					asked ??= await sessionInfo(session)
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			const agentId = String(session.getEntryAgentId())
+			await session.sendMessage('Hello')
+			await until(() => session.state.agents.get(AgentId(agentId))?.status === 'errored' && session.state.agents.get(AgentId(agentId))?.completionHandled === true)
+
+			const stopped = { willRetry: false, message: 'Bad gateway' }
+			expect(statuses(session, agentId).slice(-2)).toEqual([['idle', stopped], ['idle', stopped]])
+			expect(await sessionInfo(session)).toMatchObject({ workingAgents: [], stoppedAgents: [{ kind: 'errored', willRetry: false }] })
+
+			const before = agentStatusNotifications(session).length
+			await session.sendAndWaitForIdle('Go on')
+			expect(statuses(session, agentId).slice(before)).toEqual([['thinking', null], ['idle', null]])
+			expect(asked).toMatchObject({ workingAgents: [{ agentId }], stoppedAgents: [] })
+			expect(await sessionInfo(session)).toEqual({ workingAgents: [], stoppedAgents: [] })
+			await harness.shutdown()
+		})
+
+		it('a message that waits when the request behind a tool call fails makes the agent go on by itself', async () => {
+			let step = 0
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async () => {
+					step++
+					if (step === 1) return tellUser('tc1')
+					if (step === 2) await session.sendMessage('One more thing')
+					if (step <= 6) throw outage
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Hello', { timeoutMs: 10_000 })
+			expect(agentStoppedNotifications(session)).toMatchObject([{ willRetry: true }])
+			await harness.shutdown()
+		})
+
+		it('sessions.get lists an agent whose own retry runs both as working and as stopped', async () => {
+			let step = 0
+			let asked: Awaited<ReturnType<typeof sessionInfo>> | undefined
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async () => {
+					step++
+					if (step <= 5) throw outage
+					asked ??= await sessionInfo(session)
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Hello', { timeoutMs: 10_000 })
+			expect(asked).toMatchObject({
+				workingAgents: [{ agentId: session.getEntryAgentId() }],
+				stoppedAgents: [{ agentId: session.getEntryAgentId(), kind: 'errored', willRetry: true }],
+			})
+			await harness.shutdown()
+		})
+
+		it('a stop is not listed while plugins prepare the request of a new message', async () => {
+			let step = 0
+			const asked: Awaited<ReturnType<typeof sessionInfo>>[] = []
+			const slowStart = definePlugin('slow-start').hook('beforeInference', async () => {
+				asked.push(await sessionInfo(session))
+				return null
+			}).build()
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin, slowStart],
+				mockHandler: () => {
+					step++
+					if (step === 1) throw { type: 'invalid_request', message: 'Bad request' } satisfies LLMError
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendMessage('Hello')
+			await until(() => agentStoppedNotifications(session).length === 1)
+			expect(agentStoppedNotifications(session)[0].willRetry).toBe(false)
+			await session.sendAndWaitForIdle('Again')
+			expect(asked).toHaveLength(2)
+			expect(asked[1].stoppedAgents).toEqual([])
+			await harness.shutdown()
+		})
+
+		it('sessions.get lists a working sub-agent whose orchestrator is at rest', async () => {
+			let asked: Awaited<ReturnType<typeof sessionInfo>> | undefined
+			let orchestratorSteps = 0
+			const harness = new TestHarness({
+				presets: [createMultiAgentPreset([{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] }], { orchestratorSystem: 'Orchestrator agent.' })],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async (request) => {
+					if (request.systemPrompt.includes('Orchestrator')) {
+						orchestratorSteps++
+						return orchestratorSteps === 1
+							? { content: null, toolCalls: [{ id: ToolCallId('tc1'), name: 'start_worker', input: { message: 'Work' } }], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
+							: done
+					}
+					await until(() => orchestratorSteps === 2 && session.state.agents.get(session.getEntryAgentId()!)?.completionHandled === true)
+					asked = await sessionInfo(session)
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Start')
+			expect(asked).toEqual({ stoppedAgents: [], workingAgents: [{ agentId: 'worker_1', definitionName: 'worker' }] })
 			await harness.shutdown()
 		})
 	})

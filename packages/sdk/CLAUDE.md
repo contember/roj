@@ -65,7 +65,7 @@ definePlugin('name')
   .build()
 ```
 
-Lifecycle hooks: `onStart`, `beforeInference`, `afterInference`, `beforeToolCall`, `afterToolCall`, `onComplete`, `onError`, `dequeue`.
+Lifecycle hooks: `onStart`, `beforeInference`, `afterInference`, `beforeToolCall`, `afterToolCall`, `onComplete`, `onError` (the first failure of an outage), `onRetryFailed` (each later one), `onPause`, `dequeue`.
 
 ## Transport
 

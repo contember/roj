@@ -125,6 +125,8 @@ export const llmEvents = createEventsFactory({
 			errorType: llmErrorTypeSchema.optional(),
 			/** The model the failed request was sent to. Absent in events written before it was recorded. */
 			model: z4.string().optional(),
+			/** Whether input still waits after this failure, so the agent goes on by itself after a backoff. Absent in older events. */
+			willRetry: z4.boolean().optional(),
 		}),
 		/**
 		 * A plugin's afterInference hook requested a retry of the turn. Rolls back

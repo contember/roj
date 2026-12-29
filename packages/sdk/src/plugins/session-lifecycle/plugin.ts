@@ -8,7 +8,7 @@
 
 import z4 from 'zod/v4'
 import { agentIdSchema } from '~/core/agents'
-import { agentStopSchema, getAgentStop } from '~/core/agents/state.js'
+import { agentStopSchema, getAgentStop, isAgentWorking } from '~/core/agents/state.js'
 import { COMMUNICATOR_ROLE, ORCHESTRATOR_ROLE } from '~/core/agents/agent-roles.js'
 import { type DomainError, PresetErrors, SessionErrors, ValidationErrors } from '~/core/errors.js'
 import { definePlugin } from '~/core/plugins/index.js'
@@ -199,8 +199,10 @@ export const sessionLifecyclePlugin = definePlugin('sessions')
 			closedAt: z4.number().optional(),
 			agentCount: z4.number(),
 			entryAgentId: agentIdSchema.nullable(),
-			/** Agents paused or errored right now, as their `agentStopped` notification reported them. */
+			/** Agents paused or errored right now, as their `agentStopped` notification reported them. One whose own retry runs is in both lists. */
 			stoppedAgents: z4.array(agentStopSchema),
+			/** Agents in the middle of a turn, so a client that connects knows who works before their next `agentStatus`. */
+			workingAgents: z4.array(z4.object({ agentId: agentIdSchema, definitionName: z4.string() })),
 			// Reported back so a caller can tell "the override did not apply" from
 			// "this build predates overrides and dropped the field on input".
 			overrides: z4.object({
@@ -219,6 +221,7 @@ export const sessionLifecyclePlugin = definePlugin('sessions')
 				agentCount: state.agents.size,
 				entryAgentId: getEntryAgentId(state),
 				stoppedAgents: [...state.agents.values()].flatMap((agent) => getAgentStop(agent) ?? []),
+				workingAgents: [...state.agents.values()].filter(isAgentWorking).map(({ id, definitionName }) => ({ agentId: id, definitionName })),
 				overrides: {
 					defaults: state.overrides.defaults,
 					agents: Object.fromEntries(state.overrides.agents),
