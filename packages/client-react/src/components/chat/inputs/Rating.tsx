@@ -5,14 +5,17 @@ interface RatingProps {
 	max: number
 	labels?: { min?: string; max?: string }
 	onSelect: (value: number) => void
+	/** The picked value, `null` for none. Without it the component remembers the choice itself. */
+	value?: number | null
 }
 
-export function Rating({ min, max, labels, onSelect }: RatingProps) {
-	const [selected, setSelected] = useState<number | null>(null)
+export function Rating({ min, max, labels, onSelect, value: currentValue }: RatingProps) {
+	const [picked, setPicked] = useState<number | null>(null)
+	const selected = currentValue === undefined ? picked : currentValue
 	const range = Array.from({ length: max - min + 1 }, (_, i) => min + i)
 
 	const handleSelect = (value: number) => {
-		setSelected(value)
+		setPicked(value)
 		onSelect(value)
 	}
 

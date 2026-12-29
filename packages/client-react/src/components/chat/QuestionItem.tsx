@@ -29,7 +29,7 @@ export function QuestionItem({
 	totalQuestions,
 }: QuestionItemProps) {
 	const isSkipped = draftAnswer === '[skipped]'
-	const [showCustomText, setShowCustomText] = useState(inputType?.type === 'multi_choice' && typeof draftAnswer === 'string' && !isSkipped)
+	const [showCustomText, setShowCustomText] = useState(() => !isSkipped && isCustomAnswer(inputType, draftAnswer))
 	const isAnswered = draftAnswer !== undefined
 	const isSubmitting = submitStatus === 'submitting'
 	const hasError = submitStatus === 'error'
@@ -151,6 +151,13 @@ export function QuestionItem({
 	)
 }
 
+/** Whether the answer is a text of the user's own instead of the offered options. */
+function isCustomAnswer(inputType: AskUserInputType | undefined, answer: unknown): boolean {
+	if (typeof answer !== 'string') return false
+	if (inputType?.type === 'single_choice') return !inputType.options.some((option) => option.value === answer)
+	return inputType?.type === 'multi_choice'
+}
+
 function renderInput(
 	inputType: AskUserInputType | undefined,
 	currentValue: unknown,
@@ -202,6 +209,7 @@ function renderInput(
 					max={inputType?.type === 'rating' ? inputType.max : 5}
 					labels={inputType?.type === 'rating' ? inputType.labels : undefined}
 					onSelect={onChange}
+					value={typeof currentValue === 'number' ? currentValue : null}
 				/>
 			)
 
