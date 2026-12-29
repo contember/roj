@@ -364,7 +364,7 @@ export class Agent {
 						}
 						await this.store.emitBatchIf([withSessionId(
 							this.store.sessionId,
-							agentEvents.create('agent_resumed', { agentId: this.id }),
+							agentEvents.create('agent_resumed', { agentId: this.id, afterBackoff: true }),
 						)], () => !this.isPaused())
 						continue
 					}
@@ -954,6 +954,7 @@ export class Agent {
 			// An outage repeats the same retryable error every error-resume cycle; its body is kept once per episode.
 			const stateBeforeFailure = this.state
 			const repeatsRetryableFailure = stateBeforeFailure !== null && repeatsInferenceError(stateBeforeFailure, llmResponse.error.type)
+			const willRetry = unconsumed === undefined && this.hasInputAfterFailure(closesTurn ? pluginDequeued : [])
 			const failed = withSessionId(
 				this.store.sessionId,
 				llmEvents.create('inference_failed', {
@@ -963,6 +964,7 @@ export class Agent {
 					providerError: repeatsRetryableFailure ? undefined : llmResponse.error.providerError,
 					errorType: llmResponse.error.type,
 					model: request.model,
+					willRetry,
 				}),
 			)
 			await this.store.emitBatch([
@@ -989,6 +991,8 @@ export class Agent {
 			// notification per cycle would flood the parent during a provider outage.
 			if (errorState && !repeatsRetryableFailure) {
 				await this.executeOnError(errorState, llmResponse.error.message, inferenceFailure)
+			} else if (errorState?.status === 'errored') {
+				await this.executeOnRetryFailed(errorState)
 			}
 			return
 		}
@@ -1915,6 +1919,22 @@ export class Agent {
 		await this.emitHandlerCompleted('onError', null)
 	}
 
+	/** Execute onRetryFailed handler. Live only: the event log has the failure, and a hook event per retry would flood it. */
+	private async executeOnRetryFailed(agentState: AgentState): Promise<void> {
+		const agentContext = this.buildAgentContext(agentState)
+		for (const plugin of this.plugins) {
+			if (!plugin.agentHooks?.onRetryFailed) continue
+			try {
+				await plugin.agentHooks.onRetryFailed(this.buildPluginHookContext(plugin, agentContext))
+			} catch (error) {
+				this.logger.error(`Plugin '${plugin.name}' onRetryFailed hook failed`, error instanceof Error ? error : undefined, {
+					agentId: this.id,
+					plugin: plugin.name,
+				})
+			}
+		}
+	}
+
 	/**
 	 * Execute onPause handler — fires after agent_paused is emitted (handler-triggered
 	 * or manual via Session.pauseAgent). Plugins can react to pause; return value is
@@ -2124,6 +2144,21 @@ export class Agent {
 			return true
 		}
 		return false
+	}
+
+	/**
+	 * Whether input waits besides `released`, which a closed turn takes out of the queues only after the failure is stored.
+	 * A failing plugin does not keep the failure out of the log: the next step meets it and pauses.
+	 */
+	private hasInputAfterFailure(released: ReadonlyArray<{ plugin: ConfiguredPlugin; token: unknown }>): boolean {
+		try {
+			if (released.length === 0) return this.hasPluginPendingMessages()
+			const releasedTokens = new Map(released.map(({ plugin, token }) => [plugin.name, JSON.stringify(token)]))
+			return this.collectPluginMessages().some(({ plugin, token }) => releasedTokens.get(plugin.name) !== JSON.stringify(token))
+		} catch (error) {
+			if (!(error instanceof PluginHookError)) throw error
+			return false
+		}
 	}
 
 	/**

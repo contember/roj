@@ -71,6 +71,8 @@ export const agentEvents = createEventsFactory({
 			agentId: agentIdSchema,
 			/** Resumed by a user message (`Session.releaseHold`); a rejected-turn pause then starts a new streak. */
 			onInput: z4.boolean().optional(),
+			/** The errored agent went on by itself after its backoff. Absent for a resume by hand and in older events. */
+			afterBackoff: z4.boolean().optional(),
 		}),
 		agent_input_consumed: z4.object({
 			agentId: agentIdSchema,
@@ -114,6 +116,11 @@ export const agentStopSchema = z4.object({
 	message: z4.string().optional(),
 	/** The failed inference behind the stop: on `errored`, and on `paused` when the provider rejected the same turn repeatedly. */
 	inferenceFailure: inferenceFailureSchema.optional(),
+	/**
+	 * On `errored`: whether the agent goes on by itself after a backoff. When false it waits for new input. Absent when the
+	 * failure was stored by a version that did not record it.
+	 */
+	willRetry: z4.boolean().optional(),
 	/** When the agent stopped: the event's time, so it can differ slightly from the live notification's. */
 	timestamp: z4.number(),
 })
@@ -300,8 +307,10 @@ export interface AgentState {
 	/**
 	 * The failure that opened the current inference-failure episode (a repeat keeps the first, as `onError` reports only
 	 * that one), until a turn commits. A restart keeps it: resetting the agent does not answer the input that failed.
+	 * `willRetry` is the newest failure's, and false once the agent rests. `superseded`: something else than the agent's own
+	 * retry started it again; until it rests or fails again it is not stopped.
 	 */
-	inferenceError?: { message: string; failure?: InferenceFailure; at: number }
+	inferenceError?: { message: string; failure?: InferenceFailure; at: number; willRetry?: boolean; superseded?: true }
 	/** Metrics from the most recent completed inference — used by plugins (e.g. context-compact) to size context against the provider-reported truth. */
 	lastInferenceMetrics?: LLMMetrics
 	/** Consecutive inference_failed count since the last committed turn — drives the outer error-resume backoff. */
@@ -352,7 +361,8 @@ export interface ToolResult {
 
 /**
  * The agent's stop while it lasts. A pause lasts until a resume; an error until a turn commits, also across the
- * restart that resets the agent to pending, but not while the agent runs again.
+ * restart that resets the agent to pending and while the agent's own retry runs, but not once new input or a resume
+ * started the agent again.
  */
 export const getAgentStop = (agent: AgentState): AgentStop | null => {
 	if (agent.status === 'paused' && agent.pausedAt !== undefined) {
@@ -366,18 +376,25 @@ export const getAgentStop = (agent: AgentState): AgentStop | null => {
 			timestamp: agent.pausedAt,
 		}
 	}
-	if ((agent.status === 'errored' || agent.status === 'pending') && agent.inferenceError !== undefined) {
+	const error = agent.inferenceError
+	if (error === undefined || error.superseded) return null
+	if (agent.status === 'errored' || agent.status === 'pending' || (agent.status === 'inferring' && error.willRetry === true)) {
 		return {
 			agentId: agent.id,
 			definitionName: agent.definitionName,
 			kind: 'errored',
-			message: agent.inferenceError.message,
-			inferenceFailure: agent.inferenceError.failure,
-			timestamp: agent.inferenceError.at,
+			message: error.message,
+			inferenceFailure: error.failure,
+			willRetry: error.willRetry,
+			timestamp: error.at,
 		}
 	}
 	return null
 }
+
+/** Whether the agent is in the middle of a turn. Between two steps the tools are done and the next inference waits for its debounce. */
+export const isAgentWorking = (agent: AgentState): boolean =>
+	agent.status === 'inferring' || agent.status === 'tool_exec' || (agent.status === 'pending' && agent.pendingToolResults.length > 0)
 
 /**
  * How to go on with an agent whose turn ended in an answer that cannot be used: that turn is closed, so a resume would

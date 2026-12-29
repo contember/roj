@@ -41,6 +41,8 @@ export type OnErrorResult =
 
 export type OnPauseResult = null
 
+export type OnRetryFailedResult = null
+
 /**
  * Result of a `beforeMethod` session hook — lets a plugin veto a plugin-method
  * call before its handler runs (e.g. a budget guard blocking new user messages

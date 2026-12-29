@@ -317,12 +317,15 @@ export const coreReducer = createTypedReducer(
 					inferenceCall: undefined,
 					consecutiveInferenceFailures: (agent.consecutiveInferenceFailures ?? 0) + 1,
 					lastInferenceFailureAt: event.timestamp,
-					inferenceError: event.errorType !== undefined && repeatsInferenceError(agent, event.errorType) ? agent.inferenceError : {
+					inferenceError: event.errorType !== undefined && repeatsInferenceError(agent, event.errorType) && agent.inferenceError !== undefined
+						? { ...agent.inferenceError, willRetry: event.willRetry, superseded: undefined }
+						: {
 						message: event.error,
 						failure: event.errorType !== undefined && event.model !== undefined
 							? { errorType: event.errorType, model: event.model, providerError: event.providerError }
 							: undefined,
 						at: event.timestamp,
+						willRetry: event.willRetry,
 					},
 					// A rejected message is consumed, so only a rejected tool-result turn comes back unchanged.
 					consecutiveRejectedTurns: event.errorType !== undefined && !isRetryableLLMErrorType(event.errorType) && agent.pendingToolResults.length > 0
@@ -536,6 +539,7 @@ export const coreReducer = createTypedReducer(
 					return updateAgent(state, event.agentId, (agent) => ({
 						...agent,
 						completionHandled: true,
+						inferenceError: errorAtRest(agent),
 					}))
 				}
 				return state
@@ -588,6 +592,10 @@ export const coreReducer = createTypedReducer(
 					// 'pending' would run inference with unresolved tool calls (unpaired tool_use).
 					status: agent.pendingToolCalls.length > 0 ? 'tool_exec' : 'pending',
 					pendingToolResults: withoutRejectedToolResults(agent),
+					// Kept, as nothing answered the input that failed yet; only the agent's own retry goes on with the stop.
+					inferenceError: agent.inferenceError !== undefined && (event.afterBackoff !== true || agent.inferenceError.willRetry === false)
+						? { ...agent.inferenceError, superseded: true }
+						: agent.inferenceError,
 					// Leaving a pause starts a new episode, so a failure after it is reported even when it repeats the one before.
 					...(agent.status === 'paused' && { consecutiveInferenceFailures: 0, lastInferenceFailureAt: undefined }),
 					// A user's message is a new attempt; an operator's resume keeps the streak, so a turn still rejected pauses at once.
@@ -673,6 +681,10 @@ export const repeatsInferenceError = (agent: AgentState, errorType: LLMErrorType
 	const reported = agent.inferenceError.failure
 	return reported === undefined || isRetryableLLMErrorType(reported.errorType)
 }
+
+/** The failure of an agent that found nothing to run: it was not answered, and only new input makes the agent go on. */
+export const errorAtRest = (agent: AgentState): AgentState['inferenceError'] =>
+	agent.inferenceError && { ...agent.inferenceError, willRetry: false, superseded: undefined }
 
 /** A 4xx the provider answered to the request's content; a 401/403 rejects the credentials, a 429 is retried. */
 export const rejectsContent = (failure: InferenceFailure): boolean => {

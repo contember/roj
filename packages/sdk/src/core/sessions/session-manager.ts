@@ -766,16 +766,7 @@ export class SessionManager {
 			if (!state) throw new SessionLoadError(ValidationErrors.invalid('Failed to reconstruct forked session'))
 			const store = new SessionStore(newSessionId, this.eventStore, state, composedReducer, this.storeOptions)
 			entry.store = store
-			const recoveryData = checkRecoveryNeeded(state)
-			if (recoveryData) {
-				await store.emit(withSessionId(
-					newSessionId,
-					sessionEvents.create('session_restarted', {
-						resetAgentIds: recoveryData.resetAgentIds,
-						clearedToolAgentIds: recoveryData.clearedToolAgentIds,
-					}),
-				))
-			}
+			await this.recoverInterruptedAgents(store)
 			return this.createSessionInstance(store, preset, plugins, entry)
 		})
 		entry = {
@@ -942,17 +933,8 @@ export class SessionManager {
 		// Until the load holds the work durably: a retry under this activation holds it too, though the recovery below makes the log look fresh.
 		if (holdsInterruptedWork) entry.tenure.holdOnRetry = true
 
-		// Check if recovery is needed after restart
-		const recoveryData = checkRecoveryNeeded(state)
+		const recoveryData = await this.recoverInterruptedAgents(store)
 		if (recoveryData) {
-			await store.emit(withSessionId(
-				sessionId,
-				sessionEvents.create('session_restarted', {
-					resetAgentIds: recoveryData.resetAgentIds,
-					clearedToolAgentIds: recoveryData.clearedToolAgentIds,
-				}),
-			))
-
 			this.logger.info('Session recovered after restart', {
 				sessionId,
 				resetAgents: recoveryData.resetAgentIds.length,
@@ -970,6 +952,13 @@ export class SessionManager {
 		session.checkPendingAgents()
 
 		return session
+	}
+
+	/** Agents whose call or tool no longer runs go back to pending; returns which, or null when there are none. */
+	private async recoverInterruptedAgents(store: SessionStore): Promise<ReturnType<typeof checkRecoveryNeeded>> {
+		const recoveryData = checkRecoveryNeeded(store.getState())
+		if (recoveryData) await store.emit(withSessionId(store.sessionId, sessionEvents.create('session_restarted', recoveryData)))
+		return recoveryData
 	}
 
 	/** Whether this load holds the session's interrupted work: marked by `loadAllSessions`, or by `InterruptedWorkHold`. */
@@ -1676,6 +1665,8 @@ export class SessionManager {
 				}
 				this.registerSessionEventListener(session.id, session.store, session, entry)
 				try {
+					// A closed session loads without recovery, so an agent the close cut off still counts as running.
+					await this.recoverInterruptedAgents(session.store)
 					await session.callSessionReadyHooks()
 					if (activity.getSnapshot().state === 'parking') {
 						entry.state = 'ready'
