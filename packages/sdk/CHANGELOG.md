@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The `askUser` and `agentMessage` notifications carry the time of the stored event. Before, it could differ by a few milliseconds from the one in the chat history.
+
 ## 0.5.6
 
 `@roj-ai/kompjutr-platform` and `@roj-ai/isolate-runtime` use `@kompjutr/do` 0.1.12 (before: 0.1.4). Hosts without a Kompjutr workspace are not affected.
