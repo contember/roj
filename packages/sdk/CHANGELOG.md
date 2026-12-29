@@ -4,7 +4,7 @@
 
 - `agentStatus` tells where the agent stands without the notifications before it. Its new field `stop` holds the failure or pause behind the status, or null. `thinking` with a stop means that the agent's own retry runs; `thinking` with null, that the agent works or has just recovered. A client can tell an older server by the missing field.
 - A retry that fails again sends `agentStatus` with the status `error`. Before, nothing was sent, so a client that had missed the first failure showed the agent as working. `idle` and `agentStopped` are still sent once per outage. Plugins get the new hook `onRetryFailed`.
-- A stop has `willRetry`: true when the agent goes on by itself, false when it waits for input, as after a request that fails behind a tool call. `inference_failed` events store it.
+- A stop has `willRetry`: true when the agent goes on by itself, false when it waits for input, as after a request that fails behind a tool call. `inference_failed` events store it, and `agent_resumed` events mark the agent's own retry with `afterBackoff`.
 - `sessions.get` returns `workingAgents`, the agents in the middle of a turn. `stoppedAgents` lists an agent also while its own retry runs, and no longer lists one that new input or a resume has started again.
 
 ## 0.5.4

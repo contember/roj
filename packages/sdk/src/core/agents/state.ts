@@ -71,6 +71,8 @@ export const agentEvents = createEventsFactory({
 			agentId: agentIdSchema,
 			/** Resumed by a user message (`Session.releaseHold`); a rejected-turn pause then starts a new streak. */
 			onInput: z4.boolean().optional(),
+			/** The errored agent went on by itself after its backoff. Absent for a resume by hand and in older events. */
+			afterBackoff: z4.boolean().optional(),
 		}),
 		agent_input_consumed: z4.object({
 			agentId: agentIdSchema,
@@ -305,7 +307,8 @@ export interface AgentState {
 	/**
 	 * The failure that opened the current inference-failure episode (a repeat keeps the first, as `onError` reports only
 	 * that one), until a turn commits. A restart keeps it: resetting the agent does not answer the input that failed.
-	 * `willRetry` is the newest failure's. `superseded`: something else than the agent's own retry started it again since.
+	 * `willRetry` is the newest failure's, and false once the agent rests. `superseded`: something else than the agent's own
+	 * retry started it again; until it rests or fails again it is not stopped.
 	 */
 	inferenceError?: { message: string; failure?: InferenceFailure; at: number; willRetry?: boolean; superseded?: true }
 	/** Metrics from the most recent completed inference — used by plugins (e.g. context-compact) to size context against the provider-reported truth. */

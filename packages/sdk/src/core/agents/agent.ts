@@ -364,7 +364,7 @@ export class Agent {
 						}
 						await this.store.emitBatchIf([withSessionId(
 							this.store.sessionId,
-							agentEvents.create('agent_resumed', { agentId: this.id }),
+							agentEvents.create('agent_resumed', { agentId: this.id, afterBackoff: true }),
 						)], () => !this.isPaused())
 						continue
 					}
@@ -954,8 +954,7 @@ export class Agent {
 			// An outage repeats the same retryable error every error-resume cycle; its body is kept once per episode.
 			const stateBeforeFailure = this.state
 			const repeatsRetryableFailure = stateBeforeFailure !== null && repeatsInferenceError(stateBeforeFailure, llmResponse.error.type)
-			// The input of a closed turn is released only below; input that came meanwhile starts a new turn, not a retry.
-			const willRetry = !closesTurn && unconsumed === undefined && this.hasInputAfterFailure()
+			const willRetry = unconsumed === undefined && this.hasInputAfterFailure(closesTurn ? pluginDequeued : [])
 			const failed = withSessionId(
 				this.store.sessionId,
 				llmEvents.create('inference_failed', {
@@ -2147,10 +2146,15 @@ export class Agent {
 		return false
 	}
 
-	/** As `hasPluginPendingMessages`, but a failing plugin does not keep the failure out of the log: the next step meets it and pauses. */
-	private hasInputAfterFailure(): boolean {
+	/**
+	 * Whether input waits besides `released`, which a closed turn takes out of the queues only after the failure is stored.
+	 * A failing plugin does not keep the failure out of the log: the next step meets it and pauses.
+	 */
+	private hasInputAfterFailure(released: ReadonlyArray<{ plugin: ConfiguredPlugin; token: unknown }>): boolean {
 		try {
-			return this.hasPluginPendingMessages()
+			if (released.length === 0) return this.hasPluginPendingMessages()
+			const releasedTokens = new Map(released.map(({ plugin, token }) => [plugin.name, JSON.stringify(token)]))
+			return this.collectPluginMessages().some(({ plugin, token }) => releasedTokens.get(plugin.name) !== JSON.stringify(token))
 		} catch (error) {
 			if (!(error instanceof PluginHookError)) throw error
 			return false

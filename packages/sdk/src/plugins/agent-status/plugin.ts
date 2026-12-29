@@ -34,6 +34,7 @@ import { type AgentId, agentIdSchema, protocolAgentStatusSchema } from '~/core/a
 import { type AgentState, type AgentStop, agentStopSchema, getAgentStop } from '~/core/agents/state.js'
 import { definePlugin } from '~/core/plugins/index.js'
 import { type SessionId, sessionIdSchema } from '~/core/sessions/schema.js'
+import { errorAtRest } from '~/core/sessions/state.js'
 
 /**
  * Payload for the `agentStopped` notification — emitted when an agent reaches an
@@ -47,7 +48,7 @@ export type AgentStoppedNotification = z.infer<typeof agentStoppedNotificationSc
 
 /** The outage the agent's own retry has not ended yet. Any other stop is over once the agent works. */
 const stopBehindWork = (agent: AgentState) =>
-	agent.inferenceError?.willRetry === true ? getAgentStop(agent) : null
+	agent.status !== 'paused' && agent.inferenceError?.willRetry === true ? getAgentStop(agent) : null
 
 const statusOf = (ctx: { sessionId: SessionId; agentId: AgentId; agentState: AgentState }, status: 'thinking' | 'idle' | 'error', stop: AgentStop | null) => ({
 	sessionId: ctx.sessionId,
@@ -96,7 +97,7 @@ export const agentStatusPlugin = definePlugin('agent-status')
 		return null
 	})
 	.hook('onComplete', async (ctx) => {
-		ctx.notify('agentStatus', statusOf(ctx, 'idle', getAgentStop(ctx.agentState)))
+		ctx.notify('agentStatus', statusOf(ctx, 'idle', getAgentStop({ ...ctx.agentState, inferenceError: errorAtRest(ctx.agentState) })))
 		return null
 	})
 	.hook('onError', async (ctx) => {

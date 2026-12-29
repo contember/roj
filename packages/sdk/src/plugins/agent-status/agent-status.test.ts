@@ -188,7 +188,7 @@ describe('agent-status plugin', () => {
 			stoppedAgents: z.array(agentStopSchema),
 			workingAgents: z.array(z.object({ agentId: z.string(), definitionName: z.string() })),
 		})
-		async function sessionInfo(session: TestSession) {
+		async function sessionInfo(session: { callPluginMethod: (method: string, input: unknown) => Promise<{ ok: true; value: unknown } | { ok: false; error: { message: string } }> }) {
 			const result = await session.callPluginMethod('sessions.get', {})
 			if (!result.ok) throw new Error(result.error.message)
 			return sessionInfoSchema.parse(result.value)
@@ -346,6 +346,120 @@ describe('agent-status plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('a pause during a retry that gets through stays the last thing reported', async () => {
+			let step = 0
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async () => {
+					step++
+					if (step <= 5) throw outage
+					await session.pauseAgent(session.getEntryAgentId()!, 'Hold on')
+					return done
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendMessage('Hello')
+			await until(() => session.state.agents.get(session.getEntryAgentId()!)?.turnNumber === 1)
+			await Bun.sleep(20)
+			expect(agentStatusNotifications(session).at(-1)).toMatchObject({ status: 'idle', stop: { kind: 'paused' } })
+			await harness.shutdown()
+		})
+
+		it('a message that comes during a call the model refuses makes the agent go on by itself', async () => {
+			let step = 0
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: async () => {
+					step++
+					if (step > 1) return done
+					await session.sendMessage('Something else')
+					throw { type: 'refusal', message: 'The model refused to answer' } satisfies LLMError
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Hello')
+			expect(agentStoppedNotifications(session)).toMatchObject([{ willRetry: true }])
+			expect(step).toBe(2)
+			await harness.shutdown()
+		})
+
+		it('input a plugin holds back does not count as a retry once the agent rests', async () => {
+			let failed = false
+			const gate = definePlugin('gate').hook('onError', async () => {
+				failed = true
+				return null
+			}).beforeDequeue(() => failed ? { action: 'hold' } : null).build()
+			const harness = new TestHarness({
+				presets: [quickRetries()],
+				systemPlugins: [agentStatusPlugin, gate],
+				mockHandler: () => { throw outage },
+			})
+			const session = await harness.createSession('test')
+			const agentId = session.getEntryAgentId()!
+			await session.sendMessage('Hello')
+			await until(() => failed && session.state.agents.get(agentId)?.completionHandled === true)
+			expect(agentStatusNotifications(session).at(-1)).toMatchObject({ status: 'idle', stop: { willRetry: false } })
+			expect(await sessionInfo(session)).toMatchObject({ workingAgents: [], stoppedAgents: [{ willRetry: false }] })
+			await harness.shutdown()
+		})
+
+		it('a resume by hand during the backoff is work, and one that finds nothing to run keeps the stop', async () => {
+			let step = 0
+			const slowRetries = quickRetries()
+			slowRetries.orchestrator.errorResumeBackoff = { baseDelayMs: 60_000, maxDelayMs: 60_000 }
+			const harness = new TestHarness({
+				presets: [slowRetries],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: () => {
+					step++
+					if (step <= 5) throw outage
+					if (step === 6) return done
+					throw { type: 'invalid_request', message: 'Bad request' } satisfies LLMError
+				},
+			})
+			const session = await harness.createSession('test')
+			const agentId = session.getEntryAgentId()!
+			const agent = () => session.state.agents.get(agentId)
+			await session.sendMessage('Hello')
+			await until(() => agent()?.status === 'errored')
+			const before = agentStatusNotifications(session).length
+			await session.resumeAgent(agentId)
+			await until(() => agent()?.completionHandled === true)
+			expect(statuses(session, String(agentId)).slice(before)).toEqual([['thinking', null], ['idle', null]])
+
+			await session.sendMessage('Again')
+			await until(() => agent()?.status === 'errored' && agent()?.completionHandled === true)
+			await session.resumeAgent(agentId)
+			await until(() => agent()?.status === 'pending' && agent()?.completionHandled === true)
+			expect(agentStatusNotifications(session).at(-1)).toMatchObject({ status: 'idle', stop: { willRetry: false } })
+			expect(await sessionInfo(session)).toMatchObject({ workingAgents: [], stoppedAgents: [{ willRetry: false }] })
+			await harness.shutdown()
+		})
+
+		it('no agent of a closed session works', async () => {
+			const answer = Promise.withResolvers<never>()
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				systemPlugins: [agentStatusPlugin],
+				mockHandler: () => answer.promise,
+			})
+			const session = await harness.createSession('test')
+			await session.sendMessage('Hello')
+			await until(() => session.state.agents.get(session.getEntryAgentId()!)?.status === 'inferring')
+			expect((await sessionInfo(session)).workingAgents).toHaveLength(1)
+			const closed = await session.callPluginMethod('sessions.close', {})
+			expect(closed.ok).toBe(true)
+			answer.reject({ type: 'aborted', message: 'The session closed' } satisfies LLMError)
+			const stored = await harness.sessionManager.getSession(session.sessionId)
+			if (!stored.ok) throw new Error(stored.error.message)
+			// The call ended without an event, so the stored agent still infers.
+			expect(stored.value.state.agents.get(AgentId('orchestrator_1'))?.status).toBe('inferring')
+			expect((await sessionInfo(stored.value)).workingAgents).toEqual([])
+			await harness.shutdown()
+		})
+
 		it('sessions.get lists a working sub-agent whose orchestrator is at rest', async () => {
 			let asked: Awaited<ReturnType<typeof sessionInfo>> | undefined
 			let orchestratorSteps = 0
@@ -440,7 +554,7 @@ describe('agent-status plugin', () => {
 			const entryAgentId = session.getEntryAgentId()!
 			await session.sendMessage('Hello')
 			await waitForAgentStatus(session, entryAgentId, 'errored')
-			// While a retry runs the agent is not stopped; read it in a backoff after its second failure (400 ms or more).
+			// Read in a backoff after its second failure (400 ms or more).
 			const failedTwice = () => {
 				const agent = session.state.agents.get(entryAgentId)
 				return agent?.status === 'errored' && (agent.consecutiveInferenceFailures ?? 0) >= 2

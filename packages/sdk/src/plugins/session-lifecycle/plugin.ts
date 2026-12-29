@@ -221,7 +221,8 @@ export const sessionLifecyclePlugin = definePlugin('sessions')
 				agentCount: state.agents.size,
 				entryAgentId: getEntryAgentId(state),
 				stoppedAgents: [...state.agents.values()].flatMap((agent) => getAgentStop(agent) ?? []),
-				workingAgents: [...state.agents.values()].filter(isAgentWorking).map(({ id, definitionName }) => ({ agentId: id, definitionName })),
+				// A call the close cut off stores no event, so its agent stays `inferring`.
+				workingAgents: state.status === 'closed' ? [] : [...state.agents.values()].filter(isAgentWorking).map(({ id, definitionName }) => ({ agentId: id, definitionName })),
 				overrides: {
 					defaults: state.overrides.defaults,
 					agents: Object.fromEntries(state.overrides.agents),
