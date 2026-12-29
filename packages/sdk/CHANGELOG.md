@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The `askUser` and `agentMessage` notifications carry the time of the stored event. Before, it could differ by a few milliseconds from the one in the chat history.
+- Of two equal messages sent at once, the second no longer counts as sent when the server has only the first. Before, `sendMessage` returned `true` for it and its text was lost.
+- When the answers to two failed messages were lost and the text of one begins with that of the other, the message field is cleared of the whole text once the chat shows both. Before, the rest of the longer one could stay.
 
 ## 0.5.6
 

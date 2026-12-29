@@ -343,6 +343,61 @@ describe('a message whose sending failed although the server took it', () => {
 		fetchSpy.mockRestore()
 	})
 
+	it.each([
+		['the chat is read before the other fails', true],
+		['the chat is read after the other failed', false],
+	])('does not count as sent for a second one with the same text while the first is in flight, when %s', async (when, readFirst) => {
+		// A send no answer confirmed outlives its test, so the text is new.
+		const text = `Go on when ${when}`
+		const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+		const answers = [first, second]
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (String(init?.body).includes('user-chat.sendMessage')) return answers.shift()?.promise ?? Response.error()
+			return Response.json({ ok: true, value: { messages: [listed('m1', text)] } })
+		})
+		const sends = [store().sendMessage(text), store().sendMessage(text)]
+		if (readFirst) await readChat()
+		second.reject(new Error('Network lost'))
+		expect(await sends[1]).toBe(false)
+		store().setDraftMessage(SessionId('session-1'), text)
+		await readChat()
+		expect(draft()).toBe(text)
+
+		first.resolve(Response.json({ ok: true, value: { messageId: 'm1' } }))
+		expect(await sends[0]).toBe(true)
+		await readChat()
+		expect(draft()).toBe(text)
+		expect(store().messages).toEqual([listed('m1', text)])
+		fetchSpy.mockRestore()
+	})
+
+	it.each([
+		['at once', false],
+		['once the chat shows the first', true],
+	])('counts as sent while an equal one is in flight, when the chat shows both and it was sent %s', async (when, firstIsShown) => {
+		// A send no answer confirmed outlives its test, so the text is new.
+		const text = `Sent ${when}`
+		const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+		let shown = [listed('m1', text)]
+		const answers = [first, second]
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			if (String(init?.body).includes('user-chat.sendMessage')) return answers.shift()?.promise ?? Response.error()
+			return Response.json({ ok: true, value: { messages: shown } })
+		})
+		const sends = [store().sendMessage(text)]
+		if (firstIsShown) await readChat()
+		// The mock answers `sessions.get` without it.
+		useSessionStore.setState({ entryAgentId: 'agent-1' })
+		sends.push(store().sendMessage(text))
+		shown = [listed('m1', text), listed('m2', text)]
+		await readChat()
+		second.reject(new Error('Network lost'))
+		expect(await sends[1]).toBe(true)
+		first.reject(new Error('Network lost'))
+		expect(await sends[0]).toBe(true)
+		fetchSpy.mockRestore()
+	})
+
 	it.each([false, true])('leaves one with the same text and a file, which the server does not have, in the composer (agent wrote: %p)', async (agentWrote) => {
 		lostAnswers = 1
 		await store().sendMessage('Use this')
@@ -368,6 +423,16 @@ describe('a message whose sending failed although the server took it', () => {
 		await store().sendMessage('Second')
 		store().setDraftMessage(SessionId('session-1'), 'Second\nFirst\nAnd ')
 		questions = [listed('m1', 'First'), listed('m2', 'Second')]
+		await readChat()
+		expect(draft()).toBe('And ')
+	})
+
+	it('leaves the field whole when its text starts with that of another one', async () => {
+		lostAnswers = 2
+		await store().sendMessage('First')
+		await store().sendMessage('First\nSecond')
+		store().setDraftMessage(SessionId('session-1'), 'First\nSecond\nAnd ')
+		questions = [listed('m1', 'First'), listed('m2', 'First\nSecond')]
 		await readChat()
 		expect(draft()).toBe('And ')
 	})
