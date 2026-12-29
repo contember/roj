@@ -16,6 +16,7 @@ import {
 	SAFE_INFO_ZIP_6_FIXTURE,
 	SYMLINK_INFO_ZIP_6_FIXTURE,
 	TRUNCATED_INFO_ZIP_6_FIXTURE,
+	UNTYPED_INFO_ZIP_6_FIXTURE,
 } from './archive-inspection.fixtures.js'
 
 const MEBIBYTE = 1024 * 1024
@@ -152,6 +153,13 @@ describe('parseZipInfoVerbose', () => {
 		})
 	})
 
+	test('tells a file from a directory by name when the captured mode has no file type', () => {
+		expect(parseZipInfoVerbose(UNTYPED_INFO_ZIP_6_FIXTURE)).toEqual({
+			ok: true,
+			value: [directory('sub/'), file('sub/x.txt', 1)],
+		})
+	})
+
 	test('reports captured truncated CLI output explicitly', () => {
 		const result = parseZipInfoVerbose(TRUNCATED_INFO_ZIP_6_FIXTURE)
 
@@ -185,6 +193,8 @@ describe('parseZipInfoVerbose', () => {
 		['character device', '020666'],
 		['block device', '060660'],
 		['socket', '140777'],
+		// unzip takes the type of this one from an extra field, so it can be a symlink.
+		['all-zero mode', '000000'],
 	])('rejects a Unix %s entry', (_label, mode) => {
 		const result = parseZipInfoVerbose(SYMLINK_INFO_ZIP_6_FIXTURE.replace('120777', mode))
 

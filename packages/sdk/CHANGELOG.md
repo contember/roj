@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A ZIP whose entries carry Unix permissions but no file type, as Python's `zipfile.writestr` writes them, is accepted; a trailing slash in the name marks a directory. Before, it was refused as if it held a symlink. An entry whose mode is all zero is still refused.
+- At most 20 pictures of one PDF are described, also when many are extracted at once. Before, every picture found in the same scan was described.
+
 ## 0.5.3
 
 - `oldestWaitingMs` is the time since the agent was scheduled when only plugin input waits, such as a user's chat message (`hasPendingInput`). Before, it stayed at 0, so an entry agent with a callback that decides by it alone never answered a plain chat message. Agents without a `debounceCallback` do not change.

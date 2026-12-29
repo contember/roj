@@ -287,6 +287,9 @@ export class PdfPreprocessor implements Preprocessor {
 				return
 			}
 
+			// Pictures of one scan are inspected in parallel, so others may have filled the limit meanwhile.
+			if (stopAccepting) return
+
 			acceptedQueue.push({
 				name,
 				sizeBytes,

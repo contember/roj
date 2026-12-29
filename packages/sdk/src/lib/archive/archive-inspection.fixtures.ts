@@ -78,6 +78,36 @@ Central directory entry #1:
   MS-DOS file attributes (00 hex):                none
 `
 
+// Written by Python's zipfile: permissions without a file type.
+export const UNTYPED_INFO_ZIP_6_FIXTURE = `Archive:  untyped.zip
+There is no zipfile comment.
+
+  This zipfile constitutes the sole disk of a single-part archive; its
+  central directory contains 2 entries.
+
+Central directory entry #1:
+---------------------------
+
+  sub/
+
+  file system or operating system of origin:      Unix
+  uncompressed size:                              0 bytes
+  length of filename:                             4 characters
+  Unix file attributes (000600 octal):            ?rw-------
+  MS-DOS file attributes (00 hex):                none
+
+Central directory entry #2:
+---------------------------
+
+  sub/x.txt
+
+  file system or operating system of origin:      Unix
+  uncompressed size:                              1 bytes
+  length of filename:                             9 characters
+  Unix file attributes (000600 octal):            ?rw-------
+  MS-DOS file attributes (00 hex):                none
+`
+
 export const DOS_INFO_ZIP_6_FIXTURE = `Archive:  windows.zip
 There is no zipfile comment.
 
