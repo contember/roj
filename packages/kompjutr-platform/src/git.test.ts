@@ -27,6 +27,19 @@ test('Git-only add and commit change status without advancing the upstream files
 	expect(workspace.filesystem.rev()).toBe(revision)
 })
 
+test('a file replaced by a link is reported as modified', async () => {
+	const git = createKompjutrGitClient(workspace.git)
+	workspace.fs.writeFileSync('/repo/note', 'content')
+	await workspace.git.add({ dir: '/repo', paths: ['note'] })
+	await workspace.git.commit({ dir: '/repo', message: 'initial' })
+	workspace.fs.unlinkSync('/repo/note')
+	workspace.filesystem.symlink('elsewhere', '/repo/note')
+
+	expect(await git.status({ dir: '/repo' })).toEqual([{ path: 'note', index: ' ', worktree: 'M' }])
+	await workspace.git.add({ dir: '/repo', paths: ['note'] })
+	expect(await git.status({ dir: '/repo' })).toEqual([{ path: 'note', index: 'M', worktree: ' ' }])
+})
+
 test('defaultBranch preserves the full origin branch name, including slashes', async () => {
 	const git = createKompjutrGitClient(workspace.git)
 	expect(await git.defaultBranch({ dir: '/repo' })).toBeUndefined()

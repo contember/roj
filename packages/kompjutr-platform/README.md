@@ -1,10 +1,10 @@
 # @roj-ai/kompjutr-platform
 
 Run the Roj SDK against a [Kompjutr](https://www.npmjs.com/package/@kompjutr/do)
-workspace. This adapter uses `@kompjutr/do` **0.1.3** from npm.
+workspace. This adapter uses `@kompjutr/do` **0.1.12** from npm.
 
 ```bash
-bun add @roj-ai/sdk @roj-ai/kompjutr-platform @kompjutr/do@0.1.3
+bun add @roj-ai/sdk @roj-ai/kompjutr-platform @kompjutr/do@0.1.12
 ```
 
 ## Connect a workspace

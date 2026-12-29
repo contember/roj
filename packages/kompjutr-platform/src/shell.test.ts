@@ -196,3 +196,38 @@ test('rejects path grants it cannot enforce', async () => {
 		}),
 	).rejects.toThrow('does not support path grants')
 })
+
+/** A link to `d/s`, whose `..` is `d`, beside a file of the same name in both places. */
+function linkedWorkspace(): Workspace {
+	const ws = workspace()
+	ws.filesystem.mkdir('/w/d/s', { recursive: true })
+	ws.filesystem.symlink('d/s', '/w/sub')
+	ws.filesystem.writeFile('/w/f', new TextEncoder().encode('near\n'))
+	ws.filesystem.writeFile('/w/d/f', new TextEncoder().encode('far\n'))
+	return ws
+}
+
+test.each([
+	{ command: 'cat sub/../f', stdout: 'far\n', far: 'far\n' },
+	{ command: 'echo new > sub/../f', stdout: '', far: 'new\n' },
+	{ command: 'rm sub/../f', stdout: '', far: undefined },
+])('a path that steps out of a link reaches the file Bash reaches: $command', async ({ command, stdout, far }) => {
+	const ws = linkedWorkspace()
+	const read = (path: string) => (ws.filesystem.exists(path) ? new TextDecoder().decode(ws.filesystem.readFile(path)) : undefined)
+
+	const result = await createKompjutrShellRunner({ filesystem: ws.filesystem }).run({ command, cwd: '/w', timeoutMs: 1 })
+
+	expect(result).toMatchObject({ exitCode: 0, stdout, stderr: '' })
+	expect(read('/w/f')).toBe('near\n')
+	expect(read('/w/d/f')).toBe(far)
+})
+
+test.each(['rm f > missing/out', 'rm -r .', 'rm -rf d*/.'])('a refused command removes nothing: %s', async (command) => {
+	const ws = linkedWorkspace()
+
+	const result = await createKompjutrShellRunner({ filesystem: ws.filesystem }).run({ command, cwd: '/w', timeoutMs: 1 })
+
+	expect(result.exitCode).not.toBe(0)
+	expect(ws.filesystem.exists('/w/f')).toBe(true)
+	expect(ws.filesystem.exists('/w/d/f')).toBe(true)
+})
