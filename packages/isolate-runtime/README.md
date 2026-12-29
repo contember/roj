@@ -47,7 +47,7 @@ env.LOADER.get(`${bundleRevision}:${runtimeVersion}`, () => ({ mainModule, modul
 
 - The SDK is built once and shared by every bundle. The app bundle must be built in `externalSdk` mode (`runtime: { external: true }`). Its `@roj-ai/sdk/*` imports resolve to shim modules that re-export the shared build. Any other `@roj-ai/*` import fails at load.
 - `unresolvedImports(modules)` lists imports that would not resolve under the loader's rules: a specifier resolves relative to the importing module's directory, even a bare one.
-- About 3 MB raw: the SDK chunks plus a `main.js` of about 1.9 MB, which bundles kompjutr.
+- About 4.3 MB raw: the SDK chunks plus a `main.js` of about 2.4 MB, which bundles kompjutr.
 
 ## Evictions
 

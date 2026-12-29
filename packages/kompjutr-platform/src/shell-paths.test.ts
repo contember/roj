@@ -123,6 +123,47 @@ test('symlinks that leave their mount fail closed', async () => {
 	expect(read('/sessions/b/marker.txt')).toBe('session b\n')
 })
 
+// Every run shares one stored shell session, and every session's cwd has the same virtual path.
+test('runs of two sessions at one virtual cwd each stay in their own directory', async () => {
+	const { fs, run, read } = await fixture()
+	for (const name of ['a', 'b']) fs.mkdir(`/checkouts/${name}/sub`, { recursive: true })
+	const script = (name: string) => `cd sub; cat ../note.txt; echo ${name} > made.txt; cd ..; rm note.txt; pwd`
+
+	expect(await run('a', 'cat note.txt')).toMatchObject({ exitCode: 0, stdout: 'a\n' })
+	const results = await Promise.all(['b', 'a'].map((name) => run(name, script(name))))
+
+	expect(results).toMatchObject([
+		{ exitCode: 0, stdout: `b\n${WORKSPACE}\n`, stderr: '' },
+		{ exitCode: 0, stdout: `a\n${WORKSPACE}\n`, stderr: '' },
+	])
+	for (const name of ['a', 'b']) {
+		expect(read(`/checkouts/${name}/sub/made.txt`)).toBe(`${name}\n`)
+		expect(fs.exists(`/checkouts/${name}/note.txt`)).toBe(false)
+	}
+	expect(read('/repo/note.txt')).toBe('base\n')
+})
+
+test.each([
+	'rm -rf link/*',
+	'rm -rf link/',
+	'rm -rf link/../b',
+	'rm -rf ../b',
+	'rm -rf */marker.txt',
+	'cp note.txt link/marker.txt',
+	'cp note.txt file-link',
+	'echo changed > file-link',
+	'cd link && rm marker.txt',
+])('a link to another session does not lead a command out of its mount: %s', async (command) => {
+	const { fs, run, read } = await fixture()
+	fs.symlink('/sessions/b', '/checkouts/a/link')
+	fs.symlink('/sessions/b/marker.txt', '/checkouts/a/file-link')
+
+	await run('a', command)
+
+	expect(read('/sessions/b/marker.txt')).toBe('session b\n')
+	expect(read('/checkouts/b/note.txt')).toBe('b\n')
+})
+
 test('git works in a virtual cwd and prints virtual paths', async () => {
 	const { ws, run } = await fixture()
 

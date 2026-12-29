@@ -11,14 +11,14 @@ import type { GitClient, GitCommit, GitCountAheadOptions, GitLogOptions, GitRepo
 import type { Git, StatusEntry } from '@kompjutr/do'
 
 /**
- * kompjutr's ordinary codes are already the port's alphabet. Three are not:
- * a rename is an add at the new path, an unmerged path is a modification, and
- * an ignored one is not a change anybody asked about.
+ * kompjutr's ordinary codes are already the port's alphabet. Four are not:
+ * a rename is an add at the new path, an unmerged path and a type change are
+ * modifications, and an ignored one is not a change anybody asked about.
  */
 function toStatusEntry(entry: StatusEntry): GitStatusEntry | undefined {
 	if (entry.index === '!' || entry.worktree === '!') return undefined
-	const index = entry.index === 'R' ? 'A' : entry.index === 'U' ? 'M' : entry.index
-	const worktree = entry.worktree === 'U' ? 'M' : entry.worktree
+	const index = entry.index === 'R' ? 'A' : entry.index === 'U' || entry.index === 'T' ? 'M' : entry.index
+	const worktree = entry.worktree === 'U' || entry.worktree === 'T' ? 'M' : entry.worktree
 	return { path: entry.path, index, worktree }
 }
 

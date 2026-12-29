@@ -42,7 +42,7 @@
 		"type-check": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@kompjutr/do": "0.1.4",
+		"@kompjutr/do": "0.1.12",
 		"@roj-ai/sdk": "workspace:*"
 	},
 	"devDependencies": {

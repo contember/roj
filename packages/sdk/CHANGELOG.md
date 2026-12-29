@@ -8,6 +8,14 @@
 - `sessions.get` returns `workingAgents`, the agents in the middle of a turn. `stoppedAgents` lists an agent also while its own retry runs, and no longer lists one that new input or a resume has started again.
 - **Behaviour change: `sessions.reopen` runs a turn that the close cut off again**, as loading an open session does. Before, the agent hung as if it were working and answered no new message until the session was loaded again. An agent that failed before the close also tries again at once: one that waited for its next retry, and one whose request behind a tool call was refused, which can send another `agentStopped`. `holdInterruptedWork` does not apply to a reopen.
 
+`@roj-ai/kompjutr-platform` and `@roj-ai/isolate-runtime` use `@kompjutr/do` 0.1.12 (before: 0.1.4). Hosts without a Kompjutr workspace are not affected.
+
+- **The upgrade cannot be rolled back for a workspace with Git.** The first open migrates the Git tables of the database. After that `@kompjutr/do` 0.1.4 to 0.1.6 refuses to open the workspace. Files, repositories and sessions are kept.
+- **Behaviour change: the agent's shell follows Bash around links, redirections, `rm`, `mv` and `cp`.** A path such as `link/../f` reaches the file Bash reaches; before, a command could read, overwrite or delete another one. `rm`, `mv` and `cp` go on after an operand they cannot take, `cp f link` writes into the file behind the link, `cp -r a/. b` merges into `b`, and `sort f > f` empties `f`, as in Bash.
+- `rm` refuses `.` and `..`, and a command whose output cannot be opened does not run.
+- The shell knows `while`, `until`, `case`, functions, `$((…))` and more commands. A run still has 10,000 operations, but redirections and `git` cost more of them: a loop of `cat f >> log` ends after about 2,500 rounds.
+- Hosts that implement Kompjutr's `Filesystem` themselves need its new method `directory` and the new options of `copyFiles`, `globPage` and `writeFileStream`.
+
 ## 0.5.4
 
 - **Security: ZIP archives that contain links are refused.** All earlier versions can let a crafted archive place a link in the workspace when it is injected as a resource. Everybody on an older version should upgrade.
