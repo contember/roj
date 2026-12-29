@@ -292,6 +292,16 @@ function parseEntryType(
 		}
 		const attributes = Number.parseInt(attributesText, 16)
 		if ((attributes & 0x08) !== 0) return unsupportedEntryType(name)
+
+		const externalMatches = [...body.matchAll(/^ {2}non-MSDOS external file attributes:\s+([0-9A-Fa-f]{6}) hex$/gm)]
+		const externalText = externalMatches[0]?.[1]
+		if (externalMatches.length !== 1 || externalText === undefined) {
+			return invalidListing('ZIP listing entry has invalid non-MSDOS file attributes')
+		}
+		// The upper 16 of these 24 bits can hold a Unix mode, whose type has to be allowed too.
+		const unixKind = (Number.parseInt(externalText, 16) >> 8) & 0o170000
+		if (unixKind !== 0 && unixKind !== 0o100000 && unixKind !== 0o040000) return unsupportedEntryType(name)
+
 		type = (attributes & 0x10) !== 0 ? 'directory' : 'file'
 	} else {
 		return unsupportedEntryType(name)

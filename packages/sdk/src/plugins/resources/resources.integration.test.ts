@@ -367,6 +367,41 @@ describe('resources plugin', () => {
 		}
 	})
 
+	it.each([
+		['a listed file', [{ name: 'link', size: 7, type: 'file' }], 'outside/inner.txt'],
+		['a listed directory', [{ name: 'link/', size: 0, type: 'directory' }], 'outside'],
+		['the parent of a listed file', [{ name: 'link/inner.txt', size: 7, type: 'file' }], 'outside'],
+		['an entry the listing does not name', [{ name: 'regular.txt', size: 7, type: 'file' }], 'outside'],
+	] satisfies ReadonlyArray<readonly [string, ZipInfoEntry[], string]>)('does not promote a link that extraction left in place of %s', async (_label, listed, target) => {
+		const root = await mkdtemp(join(tmpdir(), 'roj-resources-link-'))
+		const workspaceDir = join(root, 'workspace')
+		try {
+			await mkdir(workspaceDir)
+			await mkdir(join(root, 'outside'))
+			await writeFile(join(root, 'outside', 'inner.txt'), 'outside')
+			const { harness, session } = await createResourceHarness(workspaceDir)
+			const process = harness.sessionManager.getPlatform().process
+			const originalExec = process.execFile.bind(process)
+			process.execFile = async (file, args, options) => {
+				if (file !== 'unzip') return originalExec(file, args, options)
+				if (args[0] === '-Z') return { stdout: zipInfoFixture(listed), stderr: '' }
+				const stagingDir = args[args.indexOf('-d') + 1]
+				await writeFile(join(stagingDir, 'regular.txt'), 'regular')
+				await symlink(join(root, target), join(stagingDir, 'link'))
+				return { stdout: '', stderr: '' }
+			}
+
+			await expect(session.callPluginMethod('resources.inject', resourceInput({
+				filename: 'resource.zip',
+				mimeType: 'application/zip',
+			}))).rejects.toThrow('neither a regular file nor a directory: link')
+
+			expect(await readdir(workspaceDir)).toEqual([])
+		} finally {
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
 	it('promotes a validated overlay, excludes unrelated files, and runs manifest hooks afterward', async () => {
 		const workspaceDir = await mkdtemp(join(tmpdir(), 'roj-resources-overlay-'))
 		const sourceDir = await mkdtemp(join(tmpdir(), 'roj-resources-source-'))

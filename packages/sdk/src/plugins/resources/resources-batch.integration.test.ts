@@ -33,13 +33,13 @@ interface ScopeReport {
 function watchStagingReads(fs: FileSystem, withScopeReads: boolean): ScopeReport {
 	const report: ScopeReport = { scopes: 0, statsInsideScope: 0, statsOutsideScope: 0 }
 	let depth = 0
-	const stat = fs.stat.bind(fs)
-	fs.stat = (path) => {
+	const lstat = fs.lstat.bind(fs)
+	fs.lstat = (path) => {
 		if (path.includes('roj-resource-')) {
 			if (depth > 0) report.statsInsideScope++
 			else report.statsOutsideScope++
 		}
-		return stat(path)
+		return lstat(path)
 	}
 	if (withScopeReads) {
 		fs.scopeReads = async (fn) => {
