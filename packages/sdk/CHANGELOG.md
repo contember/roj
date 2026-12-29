@@ -6,7 +6,7 @@
 - A retry that fails again sends `agentStatus` with the status `error`. Before, nothing was sent, so a client that had missed the first failure showed the agent as working. `idle` and `agentStopped` are still sent once per outage. Plugins get the new hook `onRetryFailed`.
 - A stop has `willRetry`: true when the agent goes on by itself, false when it waits for input, as after a request that fails behind a tool call. `inference_failed` events store it, and `agent_resumed` events mark the agent's own retry with `afterBackoff`.
 - `sessions.get` returns `workingAgents`, the agents in the middle of a turn. `stoppedAgents` lists an agent also while its own retry runs, and no longer lists one that new input or a resume has started again.
-- **Behaviour change: `sessions.reopen` runs a turn that the close cut off again**, as a restart of the host does. Before, the agent hung as if it were working and answered no new message until the session was loaded again.
+- **Behaviour change: `sessions.reopen` runs a turn that the close cut off again**, as loading an open session does. Before, the agent hung as if it were working and answered no new message until the session was loaded again. An agent that failed before the close also tries again at once: one that waited for its next retry, and one whose request behind a tool call was refused, which can send another `agentStopped`. `holdInterruptedWork` does not apply to a reopen.
 
 ## 0.5.4
 
