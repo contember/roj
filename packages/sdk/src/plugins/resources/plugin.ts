@@ -86,6 +86,22 @@ async function unlinkIfPresent(fs: FileSystem, path: string): Promise<void> {
 	}
 }
 
+/** Relative paths of all files under `root`. Throws on a link or another special file, without following it. */
+async function listRegularFiles(fs: FileSystem, root: string): Promise<Set<string>> {
+	const files = new Set<string>()
+	const pending = ['']
+	for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+		for (const name of await fs.readdir(join(root, dir))) {
+			const path = posix.join(dir, name)
+			const stats = await fs.lstat(join(root, path))
+			if (stats.isDirectory()) pending.push(path)
+			else if (stats.isFile()) files.add(path)
+			else throw new Error(`ZIP extraction produced an entry that is neither a regular file nor a directory: ${path}`)
+		}
+	}
+	return files
+}
+
 async function verifiedExtractedPaths(
 	fs: FileSystem,
 	stagingDir: string,
@@ -94,12 +110,12 @@ async function verifiedExtractedPaths(
 	const paths = [...new Set(entryPaths
 		.map(normalizeArchiveEntryPath)
 		.filter(path => !isExcludedGitPath(path)))]
-	// One stat per extracted entry, all against the tree unzip just wrote — a
-	// platform that can share those reads should see them as one operation.
+	// The copy into the workspace keeps links, so the whole tree is checked, whatever the listing said, and with `lstat`.
+	// All reads are against the tree unzip just wrote — a platform that can share them should see one operation.
 	const verify = async (): Promise<void> => {
+		const files = await listRegularFiles(fs, stagingDir)
 		for (const path of paths) {
-			const stats = await fs.stat(join(stagingDir, path))
-			if (!stats.isFile()) {
+			if (!files.has(path)) {
 				throw new Error(`ZIP extraction did not produce a regular file: ${path}`)
 			}
 		}

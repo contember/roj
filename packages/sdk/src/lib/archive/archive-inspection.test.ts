@@ -203,6 +203,38 @@ describe('parseZipInfoVerbose', () => {
 		expect(result.error.code).toBe('unsupported_entry_type')
 	})
 
+	test.each([
+		['symlink', 'A18000'],
+		['FIFO', '118000'],
+		['character device', '218000'],
+		['block device', '618000'],
+		['socket', 'C18000'],
+	])('rejects an MS-DOS entry that carries the Unix type of a %s', (_label, attributes) => {
+		const result = parseZipInfoVerbose(DOS_INFO_ZIP_6_FIXTURE.replace('000000 hex', `${attributes} hex`))
+
+		expect(result.ok).toBe(false)
+		if (result.ok) return
+		expect(result.error.code).toBe('unsupported_entry_type')
+	})
+
+	test.each([
+		['a file', '81A400'],
+		['a directory', '41ED00'],
+		['nothing', '018000'],
+	])('accepts an MS-DOS entry that carries the Unix type of %s', (_label, attributes) => {
+		const result = parseZipInfoVerbose(DOS_INFO_ZIP_6_FIXTURE.replace('000000 hex', `${attributes} hex`))
+
+		expect(result).toEqual({ ok: true, value: [file('win-file.txt', 1), directory('win-dir/')] })
+	})
+
+	test('rejects an MS-DOS entry without its other external attributes', () => {
+		const result = parseZipInfoVerbose(DOS_INFO_ZIP_6_FIXTURE.replace(/^ {2}non-MSDOS.*\n/m, ''))
+
+		expect(result.ok).toBe(false)
+		if (result.ok) return
+		expect(result.error.code).toBe('invalid_listing')
+	})
+
 	test('rejects a captured empty ZIP', () => {
 		const result = parseZipInfoVerbose(EMPTY_INFO_ZIP_6_FIXTURE)
 
