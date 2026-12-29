@@ -405,6 +405,35 @@ describe('agent-status plugin', () => {
 			await harness.shutdown()
 		})
 
+		for (const [cutOff, failures] of [['the first call', 0], ["the agent's own retry", 5]] as const) {
+			it(`a session closed during ${cutOff} goes on after a reopen, and then nobody is listed`, async () => {
+				let step = 0
+				const cutOffCall = Promise.withResolvers<typeof done>()
+				const harness = new TestHarness({
+					presets: [quickRetries()],
+					systemPlugins: [agentStatusPlugin],
+					mockHandler: () => {
+						step++
+						if (step <= failures) throw outage
+						return step === failures + 1 ? cutOffCall.promise : done
+					},
+				})
+				const session = await harness.createSession('test')
+				const agentId = session.getEntryAgentId()!
+				await session.sendMessage('Hello')
+				await until(() => step === failures + 1)
+				expect((await session.callPluginMethod('sessions.close', {})).ok).toBe(true)
+				cutOffCall.reject({ type: 'aborted', message: 'Closed' } satisfies LLMError)
+
+				const loaded = await harness.sessionManager.getSession(session.sessionId)
+				if (!loaded.ok) throw new Error(loaded.error.message)
+				expect((await loaded.value.callPluginMethod('sessions.reopen', {})).ok).toBe(true)
+				await until(() => step === failures + 2 && loaded.value.state.agents.get(agentId)?.completionHandled === true)
+				expect(await sessionInfo(loaded.value)).toMatchObject({ workingAgents: [], stoppedAgents: [] })
+				await harness.shutdown()
+			})
+		}
+
 		it('a resume by hand during the backoff is work, and one that finds nothing to run keeps the stop', async () => {
 			let step = 0
 			const slowRetries = quickRetries()
