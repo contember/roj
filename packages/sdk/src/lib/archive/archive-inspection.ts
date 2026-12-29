@@ -279,6 +279,8 @@ function parseEntryType(
 		const kind = Number.parseInt(modeText, 8) & 0o170000
 		if (kind === 0o100000) type = 'file'
 		else if (kind === 0o040000) type = 'directory'
+		// Some writers, such as Python's zipfile, store permissions without a type.
+		else if (kind === 0) type = name.endsWith('/') ? 'directory' : 'file'
 		else return unsupportedEntryType(name)
 	} else if (origin.value === 'MS-DOS, OS/2 or NT FAT') {
 		const attributeMatches = [...body.matchAll(/^ {2}MS-DOS file attributes \(([0-9A-Fa-f]{2}) hex\):\s+.*$/gm)]

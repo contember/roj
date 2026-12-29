@@ -16,6 +16,7 @@ import {
 	SAFE_INFO_ZIP_6_FIXTURE,
 	SYMLINK_INFO_ZIP_6_FIXTURE,
 	TRUNCATED_INFO_ZIP_6_FIXTURE,
+	UNTYPED_INFO_ZIP_6_FIXTURE,
 } from './archive-inspection.fixtures.js'
 
 const MEBIBYTE = 1024 * 1024
@@ -149,6 +150,13 @@ describe('parseZipInfoVerbose', () => {
 		expect(parseZipInfoVerbose(DOS_INFO_ZIP_6_FIXTURE)).toEqual({
 			ok: true,
 			value: [file('win-file.txt', 1), directory('win-dir/')],
+		})
+	})
+
+	test('tells a file from a directory by name when the captured mode has no file type', () => {
+		expect(parseZipInfoVerbose(UNTYPED_INFO_ZIP_6_FIXTURE)).toEqual({
+			ok: true,
+			value: [directory('sub/'), file('sub/x.txt', 1)],
 		})
 	})
 
