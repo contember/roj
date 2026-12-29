@@ -349,19 +349,13 @@ function claimMessage(send: UnconfirmedSend, messageId: string): void {
 	}
 }
 
-/** Claims the message that the send became, if `messages` have it. An older equal send still in flight comes first. */
+/** Claims the message that the send became, if `messages` have it. By text only where the server does not name the delivery. */
 function claimLanded(messages: ChatMessage[], send: UnconfirmedSend): boolean {
-	const equalIds = messages.flatMap((m) => (m.type === 'user_message' && m.content === send.content ? [m.messageId] : []))
-	const olderInFlight = [...sendsInFlight]
-		.filter((other) => other.sessionId === send.sessionId && other.content === send.content && other.order < send.order)
-		.sort((a, b) => a.order - b.order)
-	for (const older of olderInFlight) {
-		const index = equalIds.findIndex((id) => !older.earlierIds.has(id))
-		if (index !== -1) equalIds.splice(index, 1)
-	}
-	const landedId = equalIds.find((id) => !send.earlierIds.has(id))
-	if (landedId === undefined) return false
-	claimMessage(send, landedId)
+	const listed = messages.filter((m) => m.type === 'user_message')
+	const landed = listed.find((m) => m.deliveryId === send.deliveryId)
+		?? listed.find((m) => m.deliveryId === undefined && m.content === send.content && !send.earlierIds.has(m.messageId))
+	if (landed === undefined) return false
+	claimMessage(send, landed.messageId)
 	return true
 }
 

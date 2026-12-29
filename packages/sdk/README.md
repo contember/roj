@@ -133,6 +133,11 @@ work too.
 `{ messageId }` in a successful `Result`. `deliveryId` is an optional nonempty
 opaque string of at most 256 characters, scoped to the session. Without it, calls do not deduplicate.
 
+`user-chat.getMessages` lists the `deliveryId` with the user's message, so everybody who reads the chat
+sees it. It gives no access: with the same input it returns the message it already has, with another input
+it conflicts. Use a random value, such as a UUID, and put nothing private in it. Whoever may send to the
+session could use a guessable ID first, and your message would conflict.
+
 `keepHold: true` is for notices the host sends on its own. In a session loaded by
 `loadAllSessions({ resume: false })` or under the manager's `holdInterruptedWork` option,
 such a message does not release the hold: a held

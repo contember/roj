@@ -4,6 +4,8 @@
 
 - The `askUser` and `agentMessage` notifications carry the time of the stored event. Before, it could differ by a few milliseconds from the one in the chat history.
 - Of two equal messages sent at once, the second no longer counts as sent when the server has only the first. Before, `sendMessage` returned `true` for it and its text was lost.
+- `user-chat.getMessages` lists the new optional field `deliveryId` with a user's message that was sent with one (`UserChatMessage` in `@roj-ai/shared`). Everybody who reads the chat sees it, so use random IDs and put nothing private in them.
+- When one of two equal messages sent at once does not reach the server, the chat client no longer counts both as sent. Before, `sendMessage` could return `true` for the lost one and its text was gone. The client tells them apart by `deliveryId`; with an older server it still compares the text.
 - When the answers to two failed messages were lost and the text of one begins with that of the other, the message field is cleared of the whole text once the chat shows both. Before, the rest of the longer one could stay.
 
 ## 0.5.6

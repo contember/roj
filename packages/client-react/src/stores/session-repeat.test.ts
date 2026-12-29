@@ -343,59 +343,103 @@ describe('a message whose sending failed although the server took it', () => {
 		fetchSpy.mockRestore()
 	})
 
-	it.each([
-		['the chat is read before the other fails', true],
-		['the chat is read after the other failed', false],
-	])('does not count as sent for a second one with the same text while the first is in flight, when %s', async (when, readFirst) => {
-		// A send no answer confirmed outlives its test, so the text is new.
-		const text = `Go on when ${when}`
-		const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
-		const answers = [first, second]
-		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-			if (String(init?.body).includes('user-chat.sendMessage')) return answers.shift()?.promise ?? Response.error()
-			return Response.json({ ok: true, value: { messages: [listed('m1', text)] } })
-		})
-		const sends = [store().sendMessage(text), store().sendMessage(text)]
-		if (readFirst) await readChat()
-		second.reject(new Error('Network lost'))
-		expect(await sends[1]).toBe(false)
-		store().setDraftMessage(SessionId('session-1'), text)
-		await readChat()
-		expect(draft()).toBe(text)
+	describe.each([
+		['a server that lists delivery IDs', true],
+		['an older server that does not', false],
+	])('of two equal ones sent at once, with %s', (_server, listsDeliveries) => {
+		/** Sends the text twice. The server takes the sends given, in that order; every answer waits for its `end`. */
+		async function sendTwice(text: string, arrived: number[]) {
+			const requests: string[] = []
+			const ends = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+			const stored: { deliveryId: string }[] = []
+			const history = () => stored.map((message, i): ChatMessage => ({
+				type: 'user_message',
+				messageId: ChatMessageId(`m${i + 1}`),
+				content: text,
+				timestamp: 1,
+				...(listsDeliveries ? message : {}),
+			}))
+			const take = (deliveryId: string) => {
+				if (!stored.some((message) => message.deliveryId === deliveryId)) stored.push({ deliveryId })
+				return Response.json({ ok: true, value: { messageId: `m${stored.findIndex((message) => message.deliveryId === deliveryId) + 1}` } })
+			}
+			const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				const { method, input } = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
+				if (method === 'sessions.get') return Response.json({ ok: true, value: { entryAgentId: 'agent-1', agentCount: 1 } })
+				if (method !== 'user-chat.sendMessage') return Response.json({ ok: true, value: { messages: history() } })
+				const index = requests.push(input.deliveryId) - 1
+				await ends[index]?.promise
+				return take(input.deliveryId)
+			})
+			const sends = [store().sendMessage(text), store().sendMessage(text)]
+			await flush()
+			for (const index of arrived) take(requests[index] ?? '')
+			await readChat()
+			return {
+				stored,
+				confirm: (index: number) => {
+					ends[index]?.resolve()
+					return sends[index]
+				},
+				lose: (index: number) => {
+					ends[index]?.reject(new Error('Network lost'))
+					return sends[index]
+				},
+				restore: () => fetchSpy.mockRestore(),
+			}
+		}
 
-		first.resolve(Response.json({ ok: true, value: { messageId: 'm1' } }))
-		expect(await sends[0]).toBe(true)
-		await readChat()
-		expect(draft()).toBe(text)
-		expect(store().messages).toEqual([listed('m1', text)])
-		fetchSpy.mockRestore()
+		it('both count as sent when the server has both', async () => {
+			const { lose, restore } = await sendTwice(`Both, listed: ${listsDeliveries}`, [0, 1])
+			expect(await lose(0)).toBe(true)
+			expect(await lose(1)).toBe(true)
+			restore()
+		})
+
+		// By text alone the two cannot be told apart.
+		if (!listsDeliveries) return
+
+		it.each([
+			['first', 'first', 0, 0],
+			['first', 'second', 0, 1],
+			['second', 'first', 1, 0],
+			['second', 'second', 1, 1],
+		])('only the one the server has counts as sent: it has the %s and the %s fails first', async (has, fails, arrived, failsFirst) => {
+			const text = `Only the ${has}, the ${fails} fails first`
+			const { stored, lose, restore } = await sendTwice(text, [arrived])
+			const results = new Map<number, boolean | undefined>()
+			for (const index of [failsFirst, 1 - failsFirst]) results.set(index, await lose(index))
+			expect(results.get(arrived)).toBe(true)
+			expect(results.get(1 - arrived)).toBe(false)
+
+			// The text is still in the field; sent again, it arrives.
+			store().setDraftMessage(SessionId('session-1'), text)
+			await readChat()
+			expect(draft()).toBe(text)
+			const again = store().sendMessage(text)
+			await flush()
+			expect(await again).toBe(true)
+			expect(stored).toHaveLength(2)
+			restore()
+		})
+
+		it('the lost one is not taken for the other when that is confirmed later', async () => {
+			const { lose, confirm, restore } = await sendTwice('Lost, then the other confirmed', [1])
+			expect(await lose(0)).toBe(false)
+			expect(await confirm(1)).toBe(true)
+			restore()
+		})
 	})
 
-	it.each([
-		['at once', false],
-		['once the chat shows the first', true],
-	])('counts as sent while an equal one is in flight, when the chat shows both and it was sent %s', async (when, firstIsShown) => {
-		// A send no answer confirmed outlives its test, so the text is new.
-		const text = `Sent ${when}`
-		const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
-		let shown = [listed('m1', text)]
-		const answers = [first, second]
-		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-			if (String(init?.body).includes('user-chat.sendMessage')) return answers.shift()?.promise ?? Response.error()
-			return Response.json({ ok: true, value: { messages: shown } })
-		})
-		const sends = [store().sendMessage(text)]
-		if (firstIsShown) await readChat()
-		// The mock answers `sessions.get` without it.
-		useSessionStore.setState({ entryAgentId: 'agent-1' })
-		sends.push(store().sendMessage(text))
-		shown = [listed('m1', text), listed('m2', text)]
+	it('is recognised by its delivery ID although the server shortened its text', async () => {
+		lostAnswers = 1
+		const sending = store().sendMessage('A text the server shortens')
+		await sending
+		store().setDraftMessage(SessionId('session-1'), 'A text the server shortens')
+		const [deliveryId] = receipts.keys()
+		questions = [{ type: 'user_message', messageId: ChatMessageId('m1'), deliveryId, content: 'A text [shortened]', timestamp: 1 }]
 		await readChat()
-		second.reject(new Error('Network lost'))
-		expect(await sends[1]).toBe(true)
-		first.reject(new Error('Network lost'))
-		expect(await sends[0]).toBe(true)
-		fetchSpy.mockRestore()
+		expect(draft()).toBeUndefined()
 	})
 
 	it.each([false, true])('leaves one with the same text and a file, which the server does not have, in the composer (agent wrote: %p)', async (agentWrote) => {
