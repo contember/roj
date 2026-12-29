@@ -1,12 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- `agentStatus` tells where the agent stands without the notifications before it. Its new field `stop` holds the failure or pause behind the status, or null. `thinking` with a stop means that the agent's own retry runs; `thinking` with null, that the agent works or has just recovered. A client can tell an older server by the missing field.
-- A retry that fails again sends `agentStatus` with the status `error`. Before, nothing was sent, so a client that had missed the first failure showed the agent as working. `idle` and `agentStopped` are still sent once per outage. Plugins get the new hook `onRetryFailed`.
-- A stop has `willRetry`: true when the agent goes on by itself, false when it waits for input, as after a request that fails behind a tool call. `inference_failed` events store it, and `agent_resumed` events mark the agent's own retry with `afterBackoff`.
-- `sessions.get` returns `workingAgents`, the agents in the middle of a turn. `stoppedAgents` lists an agent also while its own retry runs, and no longer lists one that new input or a resume has started again.
-- **Behaviour change: `sessions.reopen` runs a turn that the close cut off again**, as loading an open session does. Before, the agent hung as if it were working and answered no new message until the session was loaded again. An agent that failed before the close also tries again at once: one that waited for its next retry, and one whose request behind a tool call was refused, which can send another `agentStopped`. `holdInterruptedWork` does not apply to a reopen.
+## 0.5.6
 
 `@roj-ai/kompjutr-platform` and `@roj-ai/isolate-runtime` use `@kompjutr/do` 0.1.12 (before: 0.1.4). Hosts without a Kompjutr workspace are not affected.
 
@@ -15,6 +9,14 @@
 - `rm` refuses `.` and `..` and removes its other operands. A command whose output cannot be opened does not run.
 - The shell knows `while`, `until`, `case`, functions, `$((…))` and more commands. A run still has 10,000 operations, but redirections and `git` cost more of them: a loop of `cat f >> log` ends after about 2,500 rounds.
 - Hosts that implement Kompjutr's `Filesystem` themselves need its new method `directory` and the new options `inPlace` of `copyFiles`, `linksOnly` of `globPage` and `inode` of `writeFileStream`, which now returns the inode it wrote.
+
+## 0.5.5
+
+- `agentStatus` tells where the agent stands without the notifications before it. Its new field `stop` holds the failure or pause behind the status, or null. `thinking` with a stop means that the agent's own retry runs; `thinking` with null, that the agent works or has just recovered. A client can tell an older server by the missing field.
+- A retry that fails again sends `agentStatus` with the status `error`. Before, nothing was sent, so a client that had missed the first failure showed the agent as working. `idle` and `agentStopped` are still sent once per outage. Plugins get the new hook `onRetryFailed`.
+- A stop has `willRetry`: true when the agent goes on by itself, false when it waits for input, as after a request that fails behind a tool call. `inference_failed` events store it, and `agent_resumed` events mark the agent's own retry with `afterBackoff`.
+- `sessions.get` returns `workingAgents`, the agents in the middle of a turn. `stoppedAgents` lists an agent also while its own retry runs, and no longer lists one that new input or a resume has started again.
+- **Behaviour change: `sessions.reopen` runs a turn that the close cut off again**, as loading an open session does. Before, the agent hung as if it were working and answered no new message until the session was loaded again. An agent that failed before the close also tries again at once: one that waited for its next retry, and one whose request behind a tool call was refused, which can send another `agentStopped`. `holdInterruptedWork` does not apply to a reopen.
 
 ## 0.5.4
 
