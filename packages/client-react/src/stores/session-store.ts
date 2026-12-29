@@ -330,6 +330,18 @@ function noteConversationTurn(sessionId: SessionId): void {
 
 const sendsInFlight = new Set<UnconfirmedSend>()
 
+/** Counts every call that sends, also a repeat, which keeps the `order` of its first send. */
+let lastSendAttempt = 0
+/** The attempt whose failure `error` shows. Reset with every other error, as two can have the same text. */
+let failedAttemptShown: number | null = null
+
+/** What an accepted send changes in `error`: the failure of an attempt before it is over, any other error stays. */
+function withoutEarlierSendError(acceptedAttempt: number): { error?: null } {
+	if (failedAttemptShown === null || failedAttemptShown > acceptedAttempt) return {}
+	failedAttemptShown = null
+	return { error: null }
+}
+
 /** The message is this send, so another one with the same text must not be taken for it. */
 function claimMessage(send: UnconfirmedSend, messageId: string): void {
 	for (const other of [...sendsInFlight, ...unconfirmedSends]) {
@@ -677,6 +689,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			get().setDraftMessage(sessionId, known ? `${known}\n${earlyDraft}` : earlyDraft)
 			get().setDraftMessage(null, '')
 		}
+		failedAttemptShown = null
 		set({
 			status: 'loading',
 			error: null,
@@ -726,6 +739,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			}
 
 			showHistory(read, messages)
+			failedAttemptShown = null
 			set({
 				status: 'active',
 				error: null,
@@ -752,6 +766,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		} catch (error) {
 			// A newer load or `clearSession` took over
 			if (runningLoad !== load) return
+			failedAttemptShown = null
 			set({
 				status: 'error',
 				error: error instanceof Error ? error.message : 'Failed to load session',
@@ -810,6 +825,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			failedAfterRead: 0,
 		}
 
+		const attempt = ++lastSendAttempt
 		const turnsBefore = conversationTurns
 		sendsInFlight.add(send)
 
@@ -846,6 +862,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				messages,
 				pendingMessages: newPendingMessages,
 				pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
+				...withoutEarlierSendError(attempt),
 			})
 			if (hasPassed) refreshHistory(sessionId)
 			return true
@@ -861,13 +878,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			newPendingMessages.delete(messageId)
 			if (isOpen && !isRefused && claimLanded(confirmed, send)) {
 				markGone(sentAttachmentIds)
-				set({ messages, pendingMessages: newPendingMessages, pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds) })
+				set({
+					messages,
+					pendingMessages: newPendingMessages,
+					pendingAttachments: withoutAttachments(get().pendingAttachments, sentAttachmentIds),
+					...withoutEarlierSendError(attempt),
+				})
 				return true
 			}
 			const isOver = conversationTurns !== turnsBefore
 			if (!isRefused) unconfirmedSends = [{ ...send, isOver, failedAfterRead: lastReadOrder }, ...unconfirmedSends]
 			if (!isOpen) return false
 			if (isOver) refreshHistory(sessionId)
+			failedAttemptShown = attempt
 			set({
 				pendingMessages: newPendingMessages,
 				messages,
@@ -1041,6 +1064,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const errorStatus = new Map(get().questionSubmitStatus)
 			errorStatus.set(questionId, conflict ? 'conflict' : 'error')
 			if (conflict) settleRefusedAnswers(sessionId, sentAttachmentIds)
+			failedAttemptShown = null
 			set({
 				// A later read compares it with the answer the agent has. One typed meanwhile stays.
 				draftAnswers: get().draftAnswers.get(questionId) === draftBefore ? new Map(get().draftAnswers).set(questionId, answer) : get().draftAnswers,
@@ -1093,6 +1117,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			for (const { question } of toSubmit) {
 				errorStatus.set(question.questionId, 'error')
 			}
+			failedAttemptShown = null
 			set({
 				questionSubmitStatus: errorStatus,
 				error: result.error.message,
@@ -1146,6 +1171,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		// Clear project ID from RPC client
 		configureProjectId(null)
 
+		failedAttemptShown = null
 		set({
 			sessionId: null,
 			projectId: null,
@@ -1290,6 +1316,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				if (typeof payload !== 'object' || payload === null) return
 				const p = payload as Record<string, unknown>
 				if (typeof p.message === 'string') {
+					failedAttemptShown = null
 					set({ error: p.message })
 				}
 				break

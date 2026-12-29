@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { api } from '@roj-ai/client'
-import { SessionId } from '@roj-ai/shared'
+import { ChatMessageId, SessionId } from '@roj-ai/shared'
 import { useConnectionStore } from './connection-store.js'
 import { hasInFlightAttachments, type PendingAttachment, type PendingQuestion, subscribeToReconnectResync, useSessionStore } from './session-store.js'
 
@@ -1168,5 +1168,106 @@ describe('Send after removing an upload the server may still hold', () => {
 		} finally {
 			server.restore()
 		}
+	})
+})
+
+describe('the error of a failed send', () => {
+	type SendAnswer = 'accepted' | 'lost'
+	let sends: Array<PromiseWithResolvers<SendAnswer>>
+	let restore: () => void
+
+	const store = () => useSessionStore.getState()
+	/** Starts a send and returns how to end it. */
+	const startSend = (text: string) => {
+		const sent = store().sendMessage(text)
+		const request = sends.at(-1)
+		if (!request) throw new Error('No request went out')
+		return (answer: SendAnswer) => {
+			request.resolve(answer)
+			return sent
+		}
+	}
+
+	beforeEach(() => {
+		sends = []
+		const consoleSpy = spyOn(console, 'error').mockImplementation(() => {})
+		const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			const body = String(init?.body)
+			if (body.includes('"user-chat.answerQuestion"')) throw new Error('Failed to fetch')
+			if (!body.includes('"user-chat.sendMessage"')) return Response.json({ ok: false, error: { type: 'not_found', message: 'not mocked' } })
+			const request = Promise.withResolvers<SendAnswer>()
+			sends.push(request)
+			const messageId = `m${sends.length}`
+			if (await request.promise === 'lost') throw new Error('Failed to fetch')
+			return Response.json({ ok: true, value: { messageId } })
+		})
+		restore = () => {
+			fetchSpy.mockRestore()
+			consoleSpy.mockRestore()
+		}
+		useSessionStore.setState({ sessionId: SessionId('session-1'), entryAgentId: 'agent-1', status: 'active', error: null })
+	})
+
+	afterEach(() => {
+		store().clearSession()
+		restore()
+	})
+
+	it.each(['Make it green', 'Make it blue'])('goes away once a later message is accepted (%s)', async (later) => {
+		await startSend('Make it blue')('lost')
+		expect(store().error).toBe('Failed to fetch')
+		expect(await startSend(later)('accepted')).toBe(true)
+		expect(store().error).toBeNull()
+	})
+
+	it('goes away when the chat shows a later message whose response got lost', async () => {
+		await startSend('Make it blue')('lost')
+		const endLater = startSend('Make it green')
+		useSessionStore.setState({ messages: [...store().messages, { type: 'user_message', messageId: ChatMessageId('m9'), content: 'Make it green', timestamp: 1 }] })
+		expect(await endLater('lost')).toBe(true)
+		expect(store().error).toBeNull()
+	})
+
+	it('gives way to the same error of a load, which stays', async () => {
+		const connected = Promise.withResolvers<void>()
+		const connectSpy = spyOn(useConnectionStore.getState(), 'connect').mockImplementation(() => connected.promise)
+		try {
+			const loading = store().loadSession(SessionId('session-1'), 'project-1')
+			await startSend('Make it blue')('lost')
+			connected.reject(new Error('Failed to fetch'))
+			await loading
+			expect(store().status).toBe('error')
+			await startSend('Make it green')('accepted')
+			expect(store().error).toBe('Failed to fetch')
+		} finally {
+			connectSpy.mockRestore()
+		}
+	})
+
+	it('stays when a message sent earlier is accepted', async () => {
+		const endFirst = startSend('Make it blue')
+		await startSend('Make it green')('lost')
+		await endFirst('accepted')
+		expect(store().error).toBe('Failed to fetch')
+	})
+
+	it.each(['The agent crashed', 'Failed to fetch'])('gives way to an error of the server, which stays (%s)', async (message) => {
+		await startSend('Make it blue')('lost')
+		store().handleServerMessage('error', { message })
+		await startSend('Make it green')('accepted')
+		expect(store().error).toBe(message)
+	})
+
+	it.each([
+		['one answer', () => store().answerQuestion(question.questionId, 'This one')],
+		['all answers', () => store().submitAllAnswers()],
+	])('gives way to the same error of %s, which stays', async (_name, answer) => {
+		await startSend('Make it blue')('lost')
+		useSessionStore.setState({ pendingQuestions: [question], draftAnswers: new Map([[question.questionId, 'This one']]) })
+		await answer()
+		expect(store().error).toBe('Failed to fetch')
+		useSessionStore.setState({ pendingQuestions: [] })
+		await startSend('Make it green')('accepted')
+		expect(store().error).toBe('Failed to fetch')
 	})
 })
