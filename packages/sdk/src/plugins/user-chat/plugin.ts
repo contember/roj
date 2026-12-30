@@ -101,6 +101,8 @@ export { userChatEvents as userCommunicationEvents };
 export interface UserChatMessage {
 	type: "user_message";
 	messageId: ChatMessageId;
+	/** The ID its sender chose, if any: tells the client which of two equal messages this is. */
+	deliveryId?: string;
 	content: string;
 	/** What the client knew when the user sent the message; the LLM sees it, the chat does not. */
 	context?: string;
@@ -559,6 +561,7 @@ export const userChatPlugin = definePlugin("user-chat")
 					const userMessage: UserChatMessage = {
 						type: "user_message",
 						messageId: event.messageId,
+						...(event.delivery && { deliveryId: event.delivery.id }),
 						content: event.content,
 						...(event.context !== undefined && { context: event.context }),
 						timestamp: event.timestamp,

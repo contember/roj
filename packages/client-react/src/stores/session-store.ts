@@ -349,14 +349,14 @@ function claimMessage(send: UnconfirmedSend, messageId: string): void {
 	}
 }
 
-/** Claims the message that the send became, if `messages` have it. */
+/** Claims the message that the send became, if `messages` have it. By text only where the server does not name the delivery. */
 function claimLanded(messages: ChatMessage[], send: UnconfirmedSend): boolean {
-	for (const m of messages) {
-		if (m.type !== 'user_message' || m.content !== send.content || send.earlierIds.has(m.messageId)) continue
-		claimMessage(send, m.messageId)
-		return true
-	}
-	return false
+	const listed = messages.filter((m) => m.type === 'user_message')
+	const landed = listed.find((m) => m.deliveryId === send.deliveryId)
+		?? listed.find((m) => m.deliveryId === undefined && m.content === send.content && !send.earlierIds.has(m.messageId))
+	if (landed === undefined) return false
+	claimMessage(send, landed.messageId)
+	return true
 }
 
 /** Forgets the sends the read decided. Tells whether it leaves one that is over and that only a later read can decide. */
@@ -379,7 +379,8 @@ function settleUnconfirmedSends(read: HistoryRead, listed: ChatMessage[], agentW
 function takeOutOfComposer(sessionId: SessionId, landed: UnconfirmedSend[]): void {
 	const { draftMessages, setDraftMessage, pendingAttachments } = useSessionStore.getState()
 	const draft = draftMessages.get(sessionId) ?? ''
-	const texts = landed.map((send) => send.content)
+	// Longest first: one text can be the beginning of another.
+	const texts = landed.map((send) => send.content).sort((a, b) => b.length - a.length)
 	// `MessageInput` puts each text that came back on lines of its own, before what was typed since.
 	let rest = draft
 	for (let text = texts.find((t) => startsWithLines(rest, t)); text !== undefined; text = texts.find((t) => startsWithLines(rest, t))) {

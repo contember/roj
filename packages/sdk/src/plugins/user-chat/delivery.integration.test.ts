@@ -219,6 +219,42 @@ describe('user-chat delivery receipts', () => {
 		}
 	})
 
+	it('lists the ID its sender chose, also after a reload, and nothing new for a client that sends none', async () => {
+		const store = new DeliveryStore()
+		const owner = harness(store)
+		const { session } = await paused(owner)
+		await session.callPluginMethod('user-chat.sendMessage', { deliveryId: 'chosen', content: 'Same' })
+		await session.callPluginMethod('user-chat.sendMessage', { content: 'Same' })
+		const expected = [
+			{ type: 'user_message', messageId: 'm1', deliveryId: 'chosen', content: 'Same', timestamp: expect.any(Number) },
+			{ type: 'user_message', messageId: 'm2', content: 'Same', timestamp: expect.any(Number) },
+		]
+		expect(await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual({ ok: true, value: { messages: expected } })
+		await owner.shutdown()
+
+		const reloaded = await harness(store).openSession(session.sessionId)
+		expect(await reloaded.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual({ ok: true, value: { messages: expected } })
+	})
+
+	it('gives whoever reads an ID in the chat no way to change its message or to add another one', async () => {
+		const { session } = await paused(harness())
+		await session.callPluginMethod('user-chat.sendMessage', { deliveryId: 'seen', content: 'Original', context: 'Page A' })
+		const history = await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })
+		expect(history).toMatchObject({ ok: true, value: { messages: [{ deliveryId: 'seen', content: 'Original' }] } })
+		for (const changed of [{ content: 'Changed', context: 'Page A' }, { content: 'Original' }]) {
+			expect(await session.callPluginMethod('user-chat.sendMessage', { deliveryId: 'seen', ...changed })).toMatchObject({
+				ok: false,
+				error: { type: 'user_chat_delivery_conflict' },
+			})
+		}
+		expect(await session.callPluginMethod('user-chat.sendMessage', { deliveryId: 'seen', content: 'Original', context: 'Page A' })).toEqual({
+			ok: true,
+			value: { messageId: 'm1' },
+		})
+		expect(await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual(history)
+		expect(await session.getEventsByType('user_chat_message_received')).toHaveLength(1)
+	})
+
 	it('retains the oldest receipt after 1,000 later deliveries and replay', async () => {
 		const owner = harness()
 		const { session, agentId } = await paused(owner)

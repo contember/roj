@@ -8,6 +8,8 @@ import type { ChatMessageId } from './lib/ids.js'
 export interface UserChatMessage {
 	type: 'user_message'
 	messageId: ChatMessageId
+	/** The ID its sender chose, if any. An older server does not list it. */
+	deliveryId?: string
 	content: string
 	timestamp: number
 }

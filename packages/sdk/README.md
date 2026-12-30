@@ -66,7 +66,8 @@ The following helper assumes the host already holds ownership and has a manager:
 ```typescript
 import type { SessionManager, SessionId } from '@roj-ai/sdk'
 
-async function acceptAndPark(manager: SessionManager, sessionId: SessionId) {
+// `deliveryId`: a random one per message, such as a UUID. A retry repeats it.
+async function acceptAndPark(manager: SessionManager, sessionId: SessionId, deliveryId: string) {
   const activation = manager.activateSession(sessionId)
   if (!activation.ok) throw new Error(activation.error.message)
 
@@ -74,7 +75,7 @@ async function acceptAndPark(manager: SessionManager, sessionId: SessionId) {
   if (!loaded.ok) throw new Error(loaded.error.message)
 
   const accepted = await loaded.value.callPluginMethod('user-chat.sendMessage', {
-    deliveryId: 'request-42',
+    deliveryId,
     content: 'Hello',
   })
   if (!accepted.ok) throw new Error(accepted.error.message)
@@ -133,6 +134,12 @@ work too.
 `{ messageId }` in a successful `Result`. `deliveryId` is an optional nonempty
 opaque string of at most 256 characters, scoped to the session. Without it, calls do not deduplicate.
 
+`user-chat.getMessages` lists the `deliveryId` with the user's message, so everybody who reads the chat
+sees it. It gives no access: with the same input it returns the message it already has, with another input
+it conflicts. Use a random value, such as a UUID, and put nothing private in it. Whoever may send to the
+session could use a guessable ID first, and your message would conflict. A fork of the session keeps the
+IDs of the messages it copies, so its readers see them too.
+
 `keepHold: true` is for notices the host sends on its own. In a session loaded by
 `loadAllSessions({ resume: false })` or under the manager's `holdInterruptedWork` option,
 such a message does not release the hold: a held
@@ -167,7 +174,7 @@ fingerprint too.
   projection. Memory usage grows with the number of distinct delivery IDs.
 
 For HTTP, send `POST /rpc` with
-`{ "method": "user-chat.sendMessage", "input": { "sessionId": "…", "deliveryId": "request-42", "content": "Hello" } }`.
+`{ "method": "user-chat.sendMessage", "input": { "sessionId": "…", "deliveryId": "8f14e45f-ceea-467f-a0e6-2b1f6d3c9a57", "content": "Hello" } }`.
 Dispatched method results keep the existing HTTP 200 envelope:
 `{ "ok": true, "value": { "messageId": "…" } }` or
 `{ "ok": false, "error": { "type": "user_chat_delivery_conflict", "message": "…" } }`.
