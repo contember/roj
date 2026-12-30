@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { AgentId } from '~/core/agents/schema.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
@@ -22,6 +22,40 @@ const waitUntilAsync = async (
 }
 
 describe('user-chat plugin', () => {
+	it('notifies a question and agent messages with the time of their stored events', async () => {
+		const harness = new TestHarness({
+			presets: [createTestPreset({
+				orchestratorPlugins: [userChatPlugin.configureAgent({ enabled: true, userCommunication: 'both' })],
+			})],
+			llmProvider: MockLLMProvider.withSequence([
+				{ toolCalls: [{ id: ToolCallId('tc1'), name: 'tell_user', input: { message: 'By the tool' } }] },
+				{ content: '<user>By the tag</user>', toolCalls: [] },
+				{ toolCalls: [{ id: ToolCallId('tc2'), name: 'ask_user', input: { question: 'Which one?', inputType: 'text' } }] },
+				{ content: 'Done', toolCalls: [] },
+			]),
+		})
+		const session = await harness.createSession('test')
+		// Every reading of the clock differs, as it can on a slow host.
+		let now = Date.now()
+		const clock = spyOn(Date, 'now').mockImplementation(() => ++now)
+		try {
+			await session.sendAndWaitForIdle('Hi')
+			await session.sendAndWaitForIdle('Go on')
+		} finally {
+			clock.mockRestore()
+		}
+
+		const times = (type: string) => harness.notifications.getByType('user-chat', type).map(({ payload }) => payload)
+		const sent = await session.getEventsByType('user_message_sent')
+		expect(sent).toHaveLength(2)
+		expect(times('agentMessage')).toMatchObject(sent.map(({ timestamp }) => ({ timestamp })))
+		const asked = await session.getEventsByType('user_question_asked')
+		expect(asked).toHaveLength(1)
+		expect(times('askUser')).toMatchObject(asked.map(({ timestamp }) => ({ timestamp })))
+
+		await harness.shutdown()
+	})
+
 	// =========================================================================
 	// sendMessage flow
 	// =========================================================================

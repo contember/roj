@@ -734,21 +734,19 @@ export const userChatPlugin = definePlugin("user-chat")
 			const messageId = generateChatMessageId(
 				reserveMessageSequence(ctx.pluginContext),
 			);
-			const timestamp = Date.now();
-			await ctx.emitEvent(
-				userChatEvents.create("user_question_asked", {
-					agentId: input.agentId,
-					messageId,
-					question: input.question,
-					inputType: input.inputType,
-				}),
-			);
+			const event = userChatEvents.create("user_question_asked", {
+				agentId: input.agentId,
+				messageId,
+				question: input.question,
+				inputType: input.inputType,
+			});
+			await ctx.emitEvent(event);
 			ctx.notify("askUser", {
 				sessionId: ctx.sessionId,
 				questionId: messageId,
 				question: input.question,
 				inputType: input.inputType,
-				timestamp,
+				timestamp: event.timestamp,
 			});
 
 			return Ok({ messageId });
@@ -767,21 +765,19 @@ export const userChatPlugin = definePlugin("user-chat")
 			const messageId = generateChatMessageId(
 				reserveMessageSequence(ctx.pluginContext),
 			);
-			const timestamp = Date.now();
-			await ctx.emitEvent(
-				userChatEvents.create("user_message_sent", {
-					agentId: input.agentId,
-					messageId,
-					message: input.message,
-					format: input.format,
-				}),
-			);
+			const event = userChatEvents.create("user_message_sent", {
+				agentId: input.agentId,
+				messageId,
+				message: input.message,
+				format: input.format,
+			});
+			await ctx.emitEvent(event);
 			ctx.notify("agentMessage", {
 				sessionId: ctx.sessionId,
 				messageId,
 				content: input.message,
 				format: input.format,
-				timestamp,
+				timestamp: event.timestamp,
 			});
 
 			return Ok({ messageId });
@@ -1029,20 +1025,19 @@ export const userChatPlugin = definePlugin("user-chat")
 			const chatMessageId = generateChatMessageId(
 				reserveMessageSequence(ctx.pluginContext),
 			);
-			await ctx.emitEvent(
-				userChatEvents.create("user_message_sent", {
-					agentId: ctx.agentId,
-					messageId: chatMessageId,
-					message: content,
-					format: "text",
-				}),
-			);
+			const event = userChatEvents.create("user_message_sent", {
+				agentId: ctx.agentId,
+				messageId: chatMessageId,
+				message: content,
+				format: "text",
+			});
+			await ctx.emitEvent(event);
 			ctx.notify("agentMessage", {
 				sessionId: ctx.sessionId,
 				messageId: chatMessageId,
 				content,
 				format: "text",
-				timestamp: Date.now(),
+				timestamp: event.timestamp,
 			});
 		}
 
