@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test'
+import z from 'zod/v4'
 import type { AgentId } from '~/core/agents/schema.js'
 import { ValidationErrors } from '~/core/errors.js'
 import { agentEvents } from '~/core/agents/state.js'
@@ -29,6 +30,12 @@ function harness(
 	const result = new TestHarness({ presets: [preset], eventStore, llmProvider, ...options })
 	harnesses.push(result)
 	return result
+}
+
+async function ask(session: Session, agentId: AgentId): Promise<string> {
+	const asked = await session.callPluginMethod('user-chat.askQuestion', { agentId, question: 'Go on?', inputType: { type: 'text' } })
+	if (!asked.ok) throw new Error(asked.error.message)
+	return z.object({ messageId: z.string() }).parse(asked.value).messageId
 }
 
 /**
@@ -451,7 +458,8 @@ describe('loadAllSessions without resume', () => {
 	it('releases the whole hold when its user answers an agent that was not held', async () => {
 		const { restored, session, sessionId, entryId, childId } = await heldChildSession()
 
-		const answered = await session.callPluginMethod('user-chat.answerQuestion', { agentId: entryId, questionId: 'm0', answer: 'Yes' })
+		const questionId = await ask(session, entryId)
+		const answered = await session.callPluginMethod('user-chat.answerQuestion', { agentId: entryId, questionId, answer: 'Yes' })
 		expect(answered.ok).toBe(true)
 		expect(await agentStatus(restored, sessionId, childId)).not.toBe('paused')
 	})
@@ -462,7 +470,8 @@ describe('loadAllSessions without resume', () => {
 		await restored.sessionManager.loadAllSessions({ resume: false })
 		const session = await liveSession(restored, sessionId)
 
-		const answered = await session.callPluginMethod('user-chat.answerQuestion', { agentId, questionId: 'm0', answer: 'Yes' })
+		const questionId = await ask(session, agentId)
+		const answered = await session.callPluginMethod('user-chat.answerQuestion', { agentId, questionId, answer: 'Yes' })
 		expect(answered.ok).toBe(true)
 		await waitUntil(() => restored.llmProvider.getCallCount() === 1)
 	})

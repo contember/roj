@@ -12,7 +12,7 @@
 import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
-import { createDomainError, type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
+import { AgentErrors, createDomainError, type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
 import { createEventsFactory } from "~/core/events/types.js";
 import { estimateTokens, truncateByTokens } from "~/core/llm/tokens.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
@@ -834,6 +834,8 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (!agentId) {
 					throw new Error("No agent available");
 				}
+				// Stored for an agent that does not exist, the message would never be read.
+				if (!ctx.getSessionState().agents.has(agentId)) return Err(AgentErrors.notFound(String(agentId)));
 
 				// Hard limit
 				const tokenCount = estimateTokens(input.content);
@@ -938,6 +940,8 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (unread) ctx.scheduleAgent(unread.agentId);
 				return Ok({});
 			}
+			if (asked === undefined) return Err(ValidationErrors.invalid(`Question not found: ${input.questionId}`));
+			if (!ctx.getSessionState().agents.has(input.agentId)) return Err(AgentErrors.notFound(String(input.agentId)));
 			const { inFlightAnswers } = ctx.pluginContext;
 			const inFlight = inFlightAnswers.get(input.questionId);
 			if (inFlight) return isSameAnswer(inFlight.answer, input.answer) ? inFlight.promise : Err(answerConflict());

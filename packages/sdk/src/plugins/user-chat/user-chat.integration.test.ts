@@ -1144,6 +1144,23 @@ describe('user-chat plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('refuses a message or an answer that no agent would read, and stores nothing', async () => {
+			const harness = new TestHarness({ presets: [createTestPreset()], llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }) })
+			const session = await harness.createSession('test')
+			const agentId = session.getEntryAgentId()!
+			await session.callPluginMethod('user-chat.askQuestion', { agentId, question: 'Color?', inputType: { type: 'text' } })
+			const [{ messageId: questionId }] = await session.getEventsByType(userChatEvents, 'user_question_asked')
+			const before = (await session.getEvents()).length
+
+			const notFound = { ok: false, error: { type: 'agent_not_found', httpStatus: 404 } }
+			expect(await session.callPluginMethod('user-chat.sendMessage', { agentId: 'nobody', content: 'Hi' })).toMatchObject(notFound)
+			expect(await session.callPluginMethod('user-chat.answerQuestion', { agentId: 'nobody', questionId, answer: 'Blue' })).toMatchObject(notFound)
+			expect(await session.callPluginMethod('user-chat.answerQuestion', { agentId, questionId: 'm999', answer: 'Blue' })).toMatchObject({ ok: false, error: { type: 'validation_error' } })
+
+			expect(await session.getEvents()).toHaveLength(before)
+			await harness.shutdown()
+		})
+
 		it('answerQuestion → a resubmitted answer is dropped, not delivered twice', async () => {
 			const harness = new TestHarness({
 				presets: [createTestPreset()],
