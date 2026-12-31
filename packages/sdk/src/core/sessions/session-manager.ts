@@ -44,14 +44,19 @@ import { isLiveScheduler } from '~/platform/scheduler.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { SpawnableAgentInfo } from '~/plugins/agents/index.js'
+import { HISTORY_DIR } from '~/plugins/context-compact/context-compactor.js'
 import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
 import type { ServicePidRegistry } from '~/plugins/services/pid-registry.js'
 import type { PortPool } from '~/plugins/services/port-pool.js'
 import type { ServiceConfig } from '~/plugins/services/schema.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
+import { RESULTS_DIR } from '~/plugins/result-eviction/plugin.js'
 import { selectSessionStats, type SessionStatsState } from '~/plugins/session-stats/index.js'
+import { copyInjectedResources, type MovedDirectory, moveInjectedResource } from '~/plugins/resources/fork.js'
+import { copyUploads, markUploadInherited } from '~/plugins/uploads/fork.js'
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
+import { USER_MESSAGES_DIR } from '~/plugins/user-chat/schema.js'
 import { sandboxedPresets } from '~/user-config.js'
 import { EventStore, SessionOwnershipLostError } from '../events/event-store.js'
 import { createApplyEvent } from './apply-event.js'
@@ -61,6 +66,9 @@ import type { SessionStoreOptions } from './session-store.js'
 import type { SessionEnvironment } from './session-environment.js'
 import { Session, type SessionReopenRegistration, type UserOutputCallback } from './session.js'
 import { SessionRuntimeActivityController, SessionRuntimeUnavailableError } from './runtime-activity.js'
+
+/** Directories of a session that the messages in its history point into. */
+const FORKED_DIRS = [DOCUMENTS_DIR, IMAGES_DIR, USER_MESSAGES_DIR, RESULTS_DIR, HISTORY_DIR]
 
 const NOT_RESUMED_MESSAGE = 'Not resumed: the session holds its interrupted work until a new message or an explicit resume'
 
@@ -740,7 +748,11 @@ export class SessionManager {
 		const newWorkspaceDir = rawWorkspaceDir?.replace('{sessionId}', String(newSessionId))
 
 		// Rewrite events for the fork
+		const newSessionDir = this.getSessionDir(newSessionId)
+		const moved: MovedDirectory[] = [{ from: this.getSessionDir(sourceSessionId), to: newSessionDir }]
+		if (sourceWorkspaceDir) moved.push({ from: sourceWorkspaceDir, to: newWorkspaceDir ?? newSessionDir })
 		let forkedEvents = rewriteEventsForFork(sourceEvents, eventIndex, newSessionId, sourceSessionId)
+			.map((event) => moveInjectedResource(markUploadInherited(event), moved))
 
 		// Update workspaceDir in session_created if it changed
 		if (newWorkspaceDir !== sourceWorkspaceDir) {
@@ -758,7 +770,9 @@ export class SessionManager {
 			await this.assertSandboxUsable(newSessionId, preset, newWorkspaceDir)
 			this.assertAdmission(tenure)
 			await this.eventStore.appendBatch(newSessionId, forkedEvents)
-			await this.copyStoredContent(sourceSessionId, newSessionId)
+			await this.copyStoredContent(sourceSessionId, newSessionId, forkedEvents)
+			const directories = moved.flatMap(({ from, to }) => [from, to])
+			await copyInjectedResources(confineFs(this.platform.fs, directories), sourceEvents.slice(0, eventIndex + 1), moved)
 			this.assertAdmission(tenure)
 			const plugins = this.buildPlugins(preset)
 			const composedReducer = createApplyEvent(plugins)
@@ -1748,16 +1762,18 @@ export class SessionManager {
 		return entry.unloadPromise
 	}
 
-	/** The forked history refers to documents and images in the source's store; they are content-addressed, so a copy never conflicts. */
-	private async copyStoredContent(sourceSessionId: SessionId, targetSessionId: SessionId): Promise<void> {
+	/** Copies the files of the source session that the forked history refers to. */
+	private async copyStoredContent(sourceSessionId: SessionId, targetSessionId: SessionId, events: DomainEvent[]): Promise<void> {
+		const sourceSessionDir = this.getSessionDir(sourceSessionId)
 		const targetSessionDir = this.getSessionDir(targetSessionId)
-		const fs = confineFs(this.platform.fs, [this.getSessionDir(sourceSessionId), targetSessionDir], { links: 'refuse' })
-		for (const dir of [DOCUMENTS_DIR, IMAGES_DIR]) {
-			const sourceDir = join(this.getSessionDir(sourceSessionId), dir)
+		const fs = confineFs(this.platform.fs, [sourceSessionDir, targetSessionDir], { links: 'refuse' })
+		for (const dir of FORKED_DIRS) {
+			const sourceDir = join(sourceSessionDir, dir)
 			if (!(await fs.exists(sourceDir))) continue
 			await fs.mkdir(targetSessionDir, { recursive: true })
 			await fs.cp(sourceDir, join(targetSessionDir, dir), { recursive: true })
 		}
+		await copyUploads({ fs, sourceSessionDir, targetSessionDir, targetSessionId, events })
 	}
 
 	/**

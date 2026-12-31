@@ -21,6 +21,8 @@ export const uploadEvents = createEventsFactory({
 			artifacts: z4.array(uploadArtifactSchema).optional(),
 			capabilities: uploadCapabilitiesSchema.optional(),
 			error: z4.string().optional(),
+			/** Copied from the session this one was forked from, which keeps the blobs it references. */
+			inherited: z4.boolean().optional(),
 		}),
 		attachments_consumed: z4.object({
 			agentId: z4.string(),

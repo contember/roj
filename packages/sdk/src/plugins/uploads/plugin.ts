@@ -1223,7 +1223,9 @@ export const uploadsPlugin = definePlugin('uploads')
 							source: event.source ?? { kind: 'file' },
 							attempt: event.attempt ?? 1,
 						}
-						const sourceRefs = started.source.kind === 'blob' ? [started.source.blobRef] : []
+						// Also when a fork runs again what it inherited: its log says processing, with no blob to release.
+						const inherited = event.inherited === true || (state.processing[uploadId] !== undefined && state.blobRefs[uploadId] === undefined)
+						const sourceRefs = started.source.kind === 'blob' && !inherited ? [started.source.blobRef] : []
 						return {
 							...state,
 							pending,
@@ -1232,7 +1234,7 @@ export const uploadsPlugin = definePlugin('uploads')
 						}
 					}
 					const processing = withoutKeys(state.processing, [uploadId])
-					const artifactRefs = (event.artifacts ?? []).flatMap((artifact) => (artifact.blobRef ? [artifact.blobRef] : []))
+					const artifactRefs = event.inherited ? [] : (event.artifacts ?? []).flatMap((artifact) => (artifact.blobRef ? [artifact.blobRef] : []))
 					const blobRefs = withBlobRefs(state.blobRefs, uploadId, artifactRefs)
 					const terminal = {
 						...state.terminal,
@@ -1907,8 +1909,8 @@ export const uploadsPlugin = definePlugin('uploads')
 				})
 			}
 		}
-		// A fork copies the event log but not the uploads dir, so every inherited upload looks
-		// orphaned here — sweeping them would delete attachments the fork still shows.
+		// A fork may lack the files of an inherited upload, so it looks orphaned here — sweeping
+		// it would delete an attachment the fork still shows.
 		if (ctx.sessionState.forkedFrom) return
 		const tracked = new Set([
 			...Object.keys(ctx.pluginState.terminal),

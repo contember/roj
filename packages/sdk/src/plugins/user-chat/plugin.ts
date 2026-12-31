@@ -32,6 +32,7 @@ import {
 	ChatMessageId,
 	chatMessageIdSchema,
 	generateChatMessageId,
+	USER_MESSAGES_DIR,
 } from "./schema.js";
 
 // ============================================================================
@@ -857,7 +858,7 @@ export const userChatPlugin = definePlugin("user-chat")
 						? truncateByTokens(input.content, MESSAGE_TRUNCATION_TARGET)
 						: null;
 				if (truncation) {
-					const filePath = `.user-messages/${messageId}.md`;
+					const filePath = `${USER_MESSAGES_DIR}/${messageId}.md`;
 					const writeResult = await ctx.files.session.write(
 						filePath,
 						input.content,
