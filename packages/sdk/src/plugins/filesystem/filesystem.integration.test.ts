@@ -281,6 +281,16 @@ describe('filesystem plugin', () => {
 			expect(await read({ offset: 0 }, file)).toMatchObject({ content: `a${'ž'.repeat(499)}`, truncated: true })
 		})
 
+		it('says that a section is cut only when the file goes on after it', async () => {
+			const file = path.join(fixtureDir, 'two-lines.txt')
+			fs.writeFileSync(file, `first\n${'x'.repeat(1000)}`)
+			const end = await read({ offset: 1 }, file)
+			expect(end).toMatchObject({ content: 'x'.repeat(1000) })
+			expect(end).not.toHaveProperty('truncated')
+			fs.appendFileSync(file, 'x')
+			expect(await read({ offset: 1 }, file)).toMatchObject({ content: 'x'.repeat(1000), truncated: true })
+		})
+
 		it('asks for a range when there is none', async () => {
 			expect(await callTool('read_file', { path: large() }, { maxReadSize: 1000 })).toContain('Use offset and maxLines')
 		})

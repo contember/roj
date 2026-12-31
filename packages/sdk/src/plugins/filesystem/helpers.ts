@@ -62,37 +62,53 @@ export async function readLinesOfLargeFile(
 	maxBytes: number,
 ): Promise<Result<LargeFileSection, string>> {
 	const endLine = range.maxLines === undefined ? Number.POSITIVE_INFINITY : range.offset + range.maxLines
+	const readAt = (offset: number, length: number) => fileStore.read(path, { type: 'buffer', range: { offset, length } })
 	const parts: Buffer[] = []
 	let partsBytes = 0
 	let line = 0
 	let position = 0
+	let hasLastLine = false
 	let isDone = false
 	while (!isDone) {
-		const read = await fileStore.read(path, { type: 'buffer', range: { offset: position, length: LARGE_FILE_CHUNK_BYTES } })
+		const read = await readAt(position, LARGE_FILE_CHUNK_BYTES)
 		if (!read.ok) return read
 		const chunk = read.value
 		if (chunk.length === 0) break
 		if (position === 0 && chunk.subarray(0, 8192).includes(0)) return Ok({ content: '', truncated: true, isBinary: true })
-		position += chunk.length
 
-		let start = 0
-		while (start < chunk.length && !isDone) {
-			const newline = chunk.indexOf(NEWLINE, start)
-			const next = newline === -1 ? chunk.length : newline + 1
-			if (line >= range.offset) {
-				const part = chunk.subarray(start, Math.min(next, start + maxBytes - partsBytes))
-				parts.push(part)
-				partsBytes += part.length
+		let at = 0
+		/** Moves behind the newline before line `target`, or to the end of the chunk. */
+		const skipTo = (target: number): void => {
+			while (line < target && at < chunk.length) {
+				const newline = chunk.indexOf(NEWLINE, at)
+				if (newline !== -1) line++
+				at = newline === -1 ? chunk.length : newline + 1
 			}
-			if (newline !== -1) line++
-			start = next
-			isDone = line >= endLine || partsBytes >= maxBytes
 		}
+		skipTo(range.offset)
+		if (line >= range.offset) {
+			const start = at
+			if (endLine === Number.POSITIVE_INFINITY) at = chunk.length
+			else skipTo(endLine)
+			const limit = start + maxBytes - partsBytes
+			hasLastLine = line >= endLine && at <= limit
+			at = Math.min(at, limit)
+			parts.push(chunk.subarray(start, at))
+			partsBytes += at - start
+			isDone = hasLastLine || partsBytes >= maxBytes
+		}
+		position += at
+	}
+	let truncated = false
+	if (isDone) {
+		const next = await readAt(position, 1)
+		if (!next.ok) return next
+		truncated = next.value.length > 0
 	}
 	// `stream` leaves out a character cut in half at the limit.
 	const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(parts), { stream: true })
 	// As the lines of a smaller file are joined: without the newline that ends the last one.
-	return Ok({ content: line >= endLine ? text.replace(/\n$/, '') : text, truncated: isDone, isBinary: false })
+	return Ok({ content: hasLastLine ? text.replace(/\n$/, '') : text, truncated, isBinary: false })
 }
 
 // ============================================================================
