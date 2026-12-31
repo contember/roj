@@ -714,7 +714,8 @@ export class AnthropicProvider implements RoutableLLMProvider {
 			}
 			return { type: 'invalid_request', message, statusCode: status, providerError }
 		}
-		if (status === 401) {
+		// 404: an unknown model; 413: a request too large. Both fail the same way every time.
+		if (status === 401 || status === 404 || status === 413) {
 			return { type: 'invalid_request', message, statusCode: status, providerError }
 		}
 		if (status === 529 || status >= 500) {

@@ -686,10 +686,10 @@ export const repeatsInferenceError = (agent: AgentState, errorType: LLMErrorType
 export const errorAtRest = (agent: AgentState): AgentState['inferenceError'] =>
 	agent.inferenceError && { ...agent.inferenceError, willRetry: false, superseded: undefined }
 
-/** A 4xx the provider answered to the request's content; a 401/403 rejects the credentials, a 429 is retried. */
+/** A 4xx the provider answered to the request's content; a 401/403 rejects the credentials, a 404 the model, a 429 is retried. */
 export const rejectsContent = (failure: InferenceFailure): boolean => {
 	const status = failure.providerError?.statusCode
-	return status !== undefined && status >= 400 && status < 500 && status !== 401 && status !== 403
+	return status !== undefined && status >= 400 && status < 500 && status !== 401 && status !== 403 && status !== 404
 		&& !isRetryableLLMErrorType(failure.errorType)
 }
 

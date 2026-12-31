@@ -511,6 +511,10 @@ export class OpenRouterProvider implements LLMProvider {
 			}
 			return { type: 'invalid_request', message, statusCode: status, responseBody: body, providerError }
 		}
+		// An unknown model, and a request too large: both fail the same way every time.
+		if (status === 404 || status === 413) {
+			return { type: 'invalid_request', message, statusCode: status, responseBody: body, providerError }
+		}
 		if (status >= 500) {
 			return { type: 'server_error', message, statusCode: status, responseBody: body, providerError }
 		}
