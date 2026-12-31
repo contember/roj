@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod/v4'
 import { DOCUMENTS_DIR } from '~/core/llm/document-content.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
+import { withSessionId } from '~/core/events/test-helpers.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
+import { SessionId } from '~/core/sessions/schema.js'
 import { createTool } from '~/core/tools/definition.js'
 import { ToolCallId } from '~/core/tools/schema.js'
 import { Ok } from '~/lib/utils/result.js'
+import { moveInjectedResource } from '~/plugins/resources/fork.js'
 import { resourcesPlugin } from '~/plugins/resources/plugin.js'
 import { resourceEvents } from '~/plugins/resources/state.js'
 import { resultEvictionPlugin } from '~/plugins/result-eviction/index.js'
@@ -140,6 +143,20 @@ describe('the files of a forked session', () => {
 		}
 	})
 
+	it('leave a shared directory shared when its name only contains the session ID', () => {
+		const resourceInjected = (targetDir: string) =>
+			withSessionId(SessionId('app'), resourceEvents.create('resource_injected', {
+				resourceId: 'r1', filename: 'logo.txt', mimeType: 'text/plain', paths: ['logo.txt'], targetDir, injectedAt: 1,
+			}))
+		const event = resourceInjected('/data/app-assets')
+		const directories = {
+			source: { sessionId: SessionId('app'), sessionDir: '/sessions/app' },
+			target: { sessionId: SessionId('fork'), sessionDir: '/sessions/fork' },
+		}
+		expect(moveInjectedResource(event, directories)).toEqual(event)
+		expect(moveInjectedResource(resourceInjected('/data/app/assets'), directories)).toMatchObject({ targetDir: '/data/fork/assets' })
+	})
+
 	it('leave out what the agent put in place of an injected resource', async () => {
 		const root = await mkdtemp(join(tmpdir(), 'roj-fork-'))
 		const harness = new TestHarness({
@@ -175,6 +192,24 @@ describe('the files of a forked session', () => {
 
 		const fork = await forkOf(harness, source)
 		expect(await fork.getEventsByType(uploadEvents, 'attachment_uploaded')).toHaveLength(1)
+		await harness.shutdown()
+	})
+
+	it('leave out only the entry that cannot be copied', async () => {
+		const harness = new TestHarness({ presets: [createTestPreset()], systemPlugins: [locatePlugin] })
+		const source = await harness.createSession('test')
+		const dir = await sessionDir(source)
+		for (const kind of [DOCUMENTS_DIR, '.results']) {
+			await mkdir(join(dir, kind), { recursive: true })
+			for (const name of ['a.txt', 'c.txt']) await writeFile(join(dir, kind, name), name)
+			await symlink(tmpdir(), join(dir, kind, 'b.txt'))
+		}
+
+		const fork = await forkOf(harness, source)
+
+		for (const kind of [DOCUMENTS_DIR, '.results']) {
+			expect((await readdir(join(await sessionDir(fork), kind))).sort()).toEqual(['a.txt', 'c.txt'])
+		}
 		await harness.shutdown()
 	})
 

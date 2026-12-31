@@ -1,4 +1,4 @@
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import type { DomainEvent } from '~/core/events/types.js'
 import { isUnder } from '~/core/file-store/containment.js'
 import type { SessionId } from '~/core/sessions/schema.js'
@@ -21,7 +21,9 @@ function movedPath(path: string, { source, target }: ForkedDirectories): string 
 		return join(target.workspaceDir ?? target.sessionDir, relative(source.workspaceDir, path))
 	}
 	// A host may keep a directory for each session elsewhere.
-	return path.includes(source.sessionId) ? path.replaceAll(source.sessionId, target.sessionId) : undefined
+	const parts = path.split(sep)
+	if (!parts.some((part) => part === source.sessionId)) return undefined
+	return parts.map((part) => (part === source.sessionId ? target.sessionId : part)).join(sep)
 }
 
 /** Points an injected resource at the fork's own directory; a target that is not of the source session is shared. */

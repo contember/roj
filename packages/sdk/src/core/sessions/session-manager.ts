@@ -1778,8 +1778,12 @@ export class SessionManager {
 		const copyDirectory = async (dir: string): Promise<void> => {
 			const sourceDir = join(sourceSessionDir, dir)
 			if (!(await fs.exists(sourceDir))) return
-			await fs.mkdir(targetSessionDir, { recursive: true })
-			await fs.cp(sourceDir, join(targetSessionDir, dir), { recursive: true })
+			const targetDir = join(targetSessionDir, dir)
+			await fs.mkdir(targetDir, { recursive: true })
+			for (const name of await fs.readdir(sourceDir)) {
+				const entry = join(sourceDir, name)
+				await copyUnlessRefused(this.logger, entry, () => fs.cp(entry, join(targetDir, name), { recursive: true }))
+			}
 		}
 		for (const dir of [DOCUMENTS_DIR, IMAGES_DIR]) await copyDirectory(dir)
 		for (const dir of FULL_TEXT_DIRS) await copyUnlessRefused(this.logger, join(sourceSessionDir, dir), () => copyDirectory(dir))
