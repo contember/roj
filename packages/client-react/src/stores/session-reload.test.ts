@@ -25,6 +25,8 @@ let heldOnTheWay: Set<string>
 /** The revision the server sends with its messages; an older server sends none. */
 let revision: number | undefined
 let signals: Map<string, AbortSignal | undefined>
+/** The latest `user-chat.sendMessage` request. */
+let sentBody = ''
 /** Whether a held request ends when it is aborted, as in a browser. Otherwise its answer still comes. */
 let endsOnAbort: boolean
 let connect: () => Promise<void>
@@ -45,6 +47,7 @@ function answerTo(body: string): unknown {
 	if (body.includes('"uploads.listPending"')) return { uploads: [] }
 	if (body.includes('"user-chat.sendMessage"')) return { messageId: 'm9' }
 	if (body.includes('"user-chat.answerQuestion"')) return {}
+	if (body.includes('"sessionState.update"')) return { state: { step: 'review' } }
 	return null
 }
 
@@ -62,6 +65,7 @@ beforeEach(async () => {
 		const body = typeof init?.body === 'string' ? init.body : ''
 		const method = /"method":"([^"]+)"/.exec(body)?.[1] ?? ''
 		signals.set(method, init?.signal ?? undefined)
+		if (method === 'user-chat.sendMessage') sentBody = body
 		// The answer is what the server had when it was asked.
 		if (heldOnTheWay.has(method)) await held.get(method)?.promise
 		const value = answerTo(body)
@@ -637,4 +641,93 @@ it('marks answers as failed when their request breaks, and keeps the drafts', as
 	expect(store().questionSubmitStatus.get('m2')).toBe('error')
 	expect(store()).toMatchObject({ error: 'Network down' })
 	expect([...store().draftAnswers]).toEqual([['m2', 'Blue']])
+})
+
+describe('a user message the server tells about', () => {
+	const notify = (messageId: string, content: string, deliveryId?: string) =>
+		store().handleServerMessage('userMessage', { sessionId, messageId, content, timestamp: 1, ...(deliveryId !== undefined && { deliveryId }) })
+	/** The delivery ID the store gave the message it is sending. */
+	const deliveryIdOf = (body: string) => /"deliveryId":"([^"]+)"/.exec(body)?.[1]
+
+	beforeEach(async () => {
+		history = [said('m1', 'Hello')]
+		await store().loadSession(sessionId, 'project-1')
+		signals.clear()
+	})
+
+	it('shows a message another client or the host sent, once', () => {
+		notify('m2', 'From the other tab', 'delivery-of-the-other-tab')
+		notify('m2', 'From the other tab', 'delivery-of-the-other-tab')
+		expect(store().messages).toEqual([said('m1', 'Hello'), { ...said('m2', 'From the other tab'), deliveryId: 'delivery-of-the-other-tab' }])
+	})
+
+	it('keeps it through a running read that lacks it', async () => {
+		await reloadWhile(async () => notify('m2', 'From the host'))
+		expect(store().messages).toEqual([said('m1', 'Hello'), said('m2', 'From the host')])
+	})
+
+	it('shows the own message once, before and after the answer to its sending', async () => {
+		const release = hold('user-chat.sendMessage')
+		const sending = store().sendMessage('Make it blue')
+		await flush()
+		const deliveryId = deliveryIdOf(sentBody)
+		expect(deliveryId).toBeDefined()
+
+		notify('m9', 'Make it blue', deliveryId)
+		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
+		release()
+		expect(await sending).toBe(true)
+		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
+	})
+
+	it('shows the own message once when an older server does not name its delivery', async () => {
+		const release = hold('user-chat.sendMessage')
+		const sending = store().sendMessage('Make it blue')
+		await flush()
+		notify('m9', 'Make it blue')
+		expect(store().messages).toHaveLength(2)
+		release()
+		await sending
+		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
+	})
+
+	it('counts the own message as sent when the answer to its sending is lost', async () => {
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		hold('user-chat.sendMessage')
+		const sending = store().sendMessage('Make it blue')
+		await flush()
+		notify('m9', 'Make it blue', deliveryIdOf(sentBody))
+		held.get('user-chat.sendMessage')?.reject(new Error('Connection lost'))
+		expect(await sending).toBe(true)
+		log.mockRestore()
+		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
+	})
+})
+
+describe('the session state', () => {
+	const otherSession = SessionId('session-2')
+
+	it('of one session is not shown in another, nor after the chat is closed', async () => {
+		await store().loadSession(sessionId, 'project-1')
+		store().handleServerMessage('sessionStateChanged', { sessionId, state: { step: 'review' } })
+		expect(store().sessionState).toEqual({ step: 'review' })
+
+		await store().loadSession(otherSession, 'project-1')
+		expect(store().sessionState).toEqual({})
+
+		store().handleServerMessage('sessionStateChanged', { sessionId: otherSession, state: { step: 'done' } })
+		store().clearSession()
+		expect(store().sessionState).toEqual({})
+	})
+
+	it('takes no late answer to an update of the previous session', async () => {
+		await store().loadSession(sessionId, 'project-1')
+		const release = hold('sessionState.update')
+		const updating = store().updateSessionState({ step: 'review' })
+		await flush()
+		await store().loadSession(otherSession, 'project-1')
+		release()
+		await updating
+		expect(store().sessionState).toEqual({})
+	})
 })

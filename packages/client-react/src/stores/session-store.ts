@@ -339,7 +339,8 @@ function noteConversationTurn(sessionId: SessionId): void {
 	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
 }
 
-const sendsInFlight = new Set<UnconfirmedSend>()
+/** With the ID under which the chat shows the message until the server accepts it. */
+const sendsInFlight = new Map<UnconfirmedSend, string>()
 
 /** Counts every call that sends, also a repeat, which keeps the `order` of its first send. */
 let lastSendAttempt = 0
@@ -355,7 +356,7 @@ function withoutEarlierSendError(acceptedAttempt: number): { error?: null } {
 
 /** The message is this send, so another one with the same text must not be taken for it. */
 function claimMessage(send: UnconfirmedSend, messageId: string): void {
-	for (const other of [...sendsInFlight, ...unconfirmedSends]) {
+	for (const other of [...sendsInFlight.keys(), ...unconfirmedSends]) {
 		if (other.deliveryId !== send.deliveryId && other.sessionId === send.sessionId) other.earlierIds.add(messageId)
 	}
 }
@@ -435,6 +436,27 @@ function showArrived(message: ChatMessage): void {
 	if (shown.some((m) => chatMessageKey(m) === key)) return
 	const messages = [...shown, message]
 	useSessionStore.setState({ messages, ...(message.type === 'ask_user' ? { pendingQuestions: unansweredQuestions(messages) } : {}) })
+}
+
+/** Shows a user message a notification brought: from a host or another client, or one this client sends, whose answer is still to come. */
+function showUserMessage(sessionId: SessionId, message: Extract<ChatMessage, { type: 'user_message' }>): void {
+	const sends = [...sendsInFlight].filter(([send]) => send.sessionId === sessionId)
+	const own = sends.find(([send]) => send.deliveryId === message.deliveryId)
+	// An older server does not name the delivery. The answer to the send shows the message then.
+	if (own === undefined && message.deliveryId === undefined && sends.some(([send]) => send.content === message.content)) return
+	const key = chatMessageKey(message)
+	noteInReads(sessionId, (read) => read.arrived.add(key))
+	const { messages: shown } = useSessionStore.getState()
+	if (!shown.some((m) => chatMessageKey(m) === key)) {
+		const optimistic = shown.find((m) => m.type === 'user_message' && m.messageId === own?.[1])
+		// The one the sender sees keeps its text: when only files are sent, the server has another.
+		const messages = optimistic?.type === 'user_message'
+			? shown.map((m) => (m === optimistic ? { ...message, content: optimistic.content } : m))
+			: [...shown, message]
+		useSessionStore.setState({ messages })
+	}
+	// The server has a message whose sending failed here: the read takes it out of the composer.
+	if (unconfirmedSends.some((send) => send.sessionId === sessionId && send.deliveryId === message.deliveryId)) refreshHistory(sessionId)
 }
 
 const HISTORY_READ_ATTEMPTS = 3
@@ -625,6 +647,7 @@ function emptyChat() {
 		activeAgents: new Map(),
 		pendingMessages: new Map(),
 		pendingAttachments: new Map(),
+		sessionState: {},
 	} satisfies Partial<SessionState>
 }
 
@@ -840,7 +863,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		const attempt = ++lastSendAttempt
 		const turnsBefore = conversationTurns
-		sendsInFlight.add(send)
+		sendsInFlight.set(send, messageId)
 
 		// Send via REST API
 		try {
@@ -1238,6 +1261,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const { sessionId } = get()
 		if (!sessionId) return
 		const result = await api.call('sessionState.update', { sessionId, updates })
+		if (get().sessionId !== sessionId) return
 		if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
 			set({ sessionState: (result.value as { state: Record<string, unknown> }).state })
 		}
@@ -1277,6 +1301,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 					// An older server sends no ID. A running read replaces the message, as its list may have it too.
 					set({ messages: [...get().messages, message] })
 				}
+				break
+			}
+
+			case 'userMessage': {
+				if (typeof payload !== 'object' || payload === null || !sessionId) return
+				const p = payload as Record<string, unknown>
+				if (typeof p.messageId !== 'string' || typeof p.content !== 'string' || typeof p.timestamp !== 'number') return
+				showUserMessage(sessionId, {
+					type: 'user_message',
+					messageId: ChatMessageId(p.messageId),
+					content: p.content,
+					timestamp: p.timestamp,
+					...(typeof p.deliveryId === 'string' ? { deliveryId: p.deliveryId } : {}),
+				})
 				break
 			}
 

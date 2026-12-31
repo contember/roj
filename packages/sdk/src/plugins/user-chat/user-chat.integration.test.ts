@@ -302,6 +302,14 @@ describe('user-chat plugin', () => {
 			await harness.shutdown()
 		})
 
+		it('the userMessage notification names the delivery, so its sender knows the message', async () => {
+			const harness = new TestHarness({ presets: [createTestPreset()], llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }) })
+			const session = await harness.createSession('test')
+			await session.callPluginMethod('user-chat.sendMessage', { deliveryId: 'sent-by-the-browser', content: 'Hi' })
+			expect(harness.notifications.getByType('user-chat', 'userMessage')).toMatchObject([{ payload: { content: 'Hi', deliveryId: 'sent-by-the-browser' } }])
+			await harness.shutdown()
+		})
+
 		it('a retried delivery does not notify the message again', async () => {
 			const harness = new TestHarness({
 				presets: [createTestPreset()],

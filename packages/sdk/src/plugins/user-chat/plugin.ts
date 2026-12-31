@@ -715,6 +715,8 @@ export const userChatPlugin = definePlugin("user-chat")
 			messageId: chatMessageIdSchema,
 			content: z.string(),
 			timestamp: z.number(),
+			/** Of the `sendMessage` that brought it, so its sender knows it. */
+			deliveryId: z.string().optional(),
 		}),
 	})
 	.notification("askUser", {
@@ -893,7 +895,13 @@ export const userChatPlugin = definePlugin("user-chat")
 					}),
 				);
 				// Shows a host's message in an open chat. It reaches the sender before this result: dedupe by `messageId` on both.
-				ctx.notify("userMessage", { sessionId: ctx.sessionId, messageId, content, timestamp });
+				ctx.notify("userMessage", {
+					sessionId: ctx.sessionId,
+					messageId,
+					content,
+					timestamp,
+					...(input.deliveryId !== undefined && { deliveryId: input.deliveryId }),
+				});
 				// After the message lands, so the resumed agent answers it rather than only its old work.
 				const released = await releaseHold();
 				if (!released.ok) return released;
