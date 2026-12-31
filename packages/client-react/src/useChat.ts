@@ -132,6 +132,13 @@ export function useChat(options: UseChatOptions): ChatState {
 	// Token state — kept in a ref for the WS URL builder (re-read on every reconnect)
 	// AND in React state so consumers (preview iframe etc.) re-render when it rotates.
 	const [tokenSnapshot, setTokenSnapshot] = useState<ChatTokenSnapshot>(() => normalizeTokenSource(token))
+	// Adopts a token the host passes instead of the previous one. By value: a host may pass a new object on every render.
+	const given = normalizeTokenSource(token)
+	const [givenToken, setGivenToken] = useState(given.token)
+	if (given.token !== givenToken) {
+		setGivenToken(given.token)
+		setTokenSnapshot(given)
+	}
 	const tokenSnapshotRef = useRef(tokenSnapshot)
 	tokenSnapshotRef.current = tokenSnapshot
 
