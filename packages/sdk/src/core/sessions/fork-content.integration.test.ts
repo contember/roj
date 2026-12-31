@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -202,7 +203,7 @@ describe('the files of a forked session', () => {
 		for (const kind of [DOCUMENTS_DIR, '.results']) {
 			await mkdir(join(dir, kind), { recursive: true })
 			for (const name of ['a.txt', 'c.txt']) await writeFile(join(dir, kind, name), name)
-			await symlink(tmpdir(), join(dir, kind, 'b.txt'))
+			execFileSync('mkfifo', [join(dir, kind, 'b.txt')])
 		}
 
 		const fork = await forkOf(harness, source)
