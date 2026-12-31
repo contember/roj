@@ -848,7 +848,8 @@ export class Agent {
 			} else {
 				llmResponse = await withLLMRetry(
 					async () => {
-						const attempt = await this.llmProvider.inference(request, {
+						// Async, so that also a middleware that throws before it returns a promise ends in the catch.
+						const attempt = await (async () => this.llmProvider.inference(request, {
 							sessionId: this.store.sessionId,
 							agentId: this.id,
 							onLLMCallCreated: (createdId) => {
@@ -862,7 +863,7 @@ export class Agent {
 							signal: this.abortController.signal,
 							fileStore: this.stepFileStore(),
 							providers: this.llmProviders,
-						}).catch((error: unknown) => {
+						}))().catch((error: unknown) => {
 							// A provider or a middleware that throws would leave the agent inferring for good.
 							this.logger.error('LLM provider threw', error instanceof Error ? error : undefined, { agentId: this.id })
 							return Err(mapProviderError(error, { timedOut: !this.abortController.signal.aborted }))

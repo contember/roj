@@ -122,6 +122,26 @@ describe('core: error recovery', () => {
 				await harness.shutdown()
 			})
 		}
+
+		it('asks again after a middleware that throws before it returns a promise', async () => {
+			let calls = 0
+			const harness = new TestHarness({
+				presets: [{
+					...createTestPreset(),
+					llmMiddleware: [(request, context, next) => {
+						if (++calls === 1) throw new Error('no route')
+						return next(request, context)
+					}],
+				}],
+				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Recovered', toolCalls: [] }),
+			})
+
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Hello', { timeoutMs: 4_000 })
+
+			expect(calls).toBe(2)
+			await harness.shutdown()
+		})
 	})
 
 	// =========================================================================
