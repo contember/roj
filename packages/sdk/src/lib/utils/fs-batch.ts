@@ -47,3 +47,23 @@ async function readOrUndefined(fs: FileSystem, path: string): Promise<Buffer | u
 		return undefined
 	}
 }
+
+/** Up to `length` bytes from `offset`; fewer at the end of the file. */
+export async function readFileRange(fs: FileSystem, path: string, offset: number, length: number): Promise<Buffer> {
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+		throw new RangeError(`Invalid range: offset ${offset}, length ${length}`)
+	}
+	const handle = await fs.open(path, 'r')
+	try {
+		const buffer = Buffer.alloc(length)
+		let filled = 0
+		while (filled < length) {
+			const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled)
+			if (bytesRead === 0) break
+			filled += bytesRead
+		}
+		return buffer.subarray(0, filled)
+	} finally {
+		await handle.close()
+	}
+}

@@ -24,6 +24,11 @@ export interface WriteOptions {
 	mode?: number
 }
 
+export interface ByteRange {
+	offset: number
+	length: number
+}
+
 export interface ScopeOptions {
 	ownRoot?: boolean
 }
@@ -37,8 +42,8 @@ export interface FileStore {
 
 	/** Read file as UTF-8 text. */
 	read(path: string): Promise<Result<string, string>>
-	/** Read file as Buffer. */
-	read(path: string, opts: { type: 'buffer' }): Promise<Result<Buffer, string>>
+	/** Read file as Buffer, or only `range` of it; past the end of the file there are fewer bytes, or none. */
+	read(path: string, opts: { type: 'buffer'; range?: ByteRange }): Promise<Result<Buffer, string>>
 
 	/** Check if a file exists. */
 	exists(path: string): Promise<Result<boolean, string>>

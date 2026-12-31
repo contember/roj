@@ -236,6 +236,81 @@ describe('filesystem plugin', () => {
 	// write_file tool
 	// =========================================================================
 
+	/** What one call of a tool returns to the model. */
+	async function callTool(name: string, input: Record<string, unknown>, pluginConfig?: Partial<FilesystemPresetConfig>): Promise<string> {
+		const harness = createFsHarness({
+			presets: [createFsPreset(pluginConfig)],
+			llmProvider: MockLLMProvider.withSequence([
+				{ toolCalls: [{ id: ToolCallId('tc1'), name, input }] },
+				{ content: 'Done', toolCalls: [] },
+			]),
+		})
+		try {
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Go')
+			const message = harness.llmProvider.getCallHistory()[1].messages.find((m) => m.role === 'tool')
+			if (message === undefined) throw new Error('Expected a tool result')
+			return contentToString(message.content)
+		} finally {
+			await harness.shutdown()
+		}
+	}
+
+	describe('read_file of a file over maxReadSize', () => {
+		const lineCount = 200_000
+		const large = () => path.join(fixtureDir, 'large.log')
+		beforeAll(() => fs.writeFileSync(large(), Array.from({ length: lineCount }, (_, i) => `Žluť ${i}`).join('\n')))
+		const read = async (range: { offset?: number; maxLines?: number }, file = large()): Promise<unknown> =>
+			JSON.parse(await callTool('read_file', { path: file, ...range }, { maxReadSize: 1000 }))
+
+		it('returns the lines asked for, across the chunks it is read in', async () => {
+			expect(fs.statSync(large()).size).toBeGreaterThan(2 * 1024 * 1024)
+			expect(await read({ offset: 1, maxLines: 2 })).toMatchObject({ content: 'Žluť 1\nŽluť 2', truncated: true })
+			for (const offset of [80_000, 150_000]) {
+				expect(await read({ offset, maxLines: 1 })).toMatchObject({ content: `Žluť ${offset}` })
+			}
+			const end = await read({ offset: lineCount - 2 })
+			expect(end).toMatchObject({ content: `Žluť ${lineCount - 2}\nŽluť ${lineCount - 1}` })
+			expect(end).not.toHaveProperty('truncated')
+			expect(await read({ offset: lineCount + 5 })).toMatchObject({ content: '' })
+		})
+
+		it('returns no more than maxReadSize, without half a character', async () => {
+			const file = path.join(fixtureDir, 'one-line.txt')
+			fs.writeFileSync(file, `a${'ž'.repeat(2000)}`)
+			expect(await read({ offset: 0 }, file)).toMatchObject({ content: `a${'ž'.repeat(499)}`, truncated: true })
+		})
+
+		it('asks for a range when there is none', async () => {
+			expect(await callTool('read_file', { path: large() }, { maxReadSize: 1000 })).toContain('Use offset and maxLines')
+		})
+	})
+
+	describe('replace_in_file tool', () => {
+		const target = () => path.join(fixtureDir, 'replace.txt')
+		const replace = (searchValue: string, replaceValue: string) => callTool('replace_in_file', { path: target(), searchValue, replaceValue })
+
+		it('leaves a file in another encoding as it is', async () => {
+			// "žlutý kůň" in windows-1250
+			const bytes = Buffer.from([0x9e, 0x6c, 0x75, 0x74, 0xfd, 0x20, 0x6b, 0xf9, 0xf2])
+			fs.writeFileSync(target(), bytes)
+			expect(await replace('lut', 'LUT')).toContain('is not UTF-8')
+			expect(fs.readFileSync(target()).equals(bytes)).toBe(true)
+		})
+
+		it('refuses an empty text to find', async () => {
+			fs.writeFileSync(target(), 'abc')
+			expect(await replace('', '-')).toContain('must not be empty')
+			expect(fs.readFileSync(target(), 'utf-8')).toBe('abc')
+		})
+
+		it('keeps the byte order mark', async () => {
+			fs.writeFileSync(target(), '\uFEFFžlutý')
+			expect(await replace('žlutý', 'modrý')).toContain('Replaced 1 occurrence')
+			expect(fs.readFileSync(target(), 'utf-8')).toBe('\uFEFFmodrý')
+		})
+	})
+
 	describe('write_file tool', () => {
 		it('write file → file created with correct content', async () => {
 			const filePath = path.join(fixtureDir, 'written.txt')

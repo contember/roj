@@ -34,6 +34,68 @@ export function checkDeniedPaths(
 }
 
 // ============================================================================
+// Large files
+// ============================================================================
+
+const LARGE_FILE_CHUNK_BYTES = 1024 * 1024
+const NEWLINE = 10
+
+export interface LineRange {
+	/** The first line, 0-based. */
+	offset: number
+	/** Up to the end of the file when absent. */
+	maxLines?: number
+}
+
+export interface LargeFileSection {
+	content: string
+	/** The file goes on after the section. */
+	truncated: boolean
+	isBinary: boolean
+}
+
+/** Reads lines of a file too large for memory, in chunks and only as far as they reach. Holds at most `maxBytes` of them. */
+export async function readLinesOfLargeFile(
+	fileStore: FileStore,
+	path: string,
+	range: LineRange,
+	maxBytes: number,
+): Promise<Result<LargeFileSection, string>> {
+	const endLine = range.maxLines === undefined ? Number.POSITIVE_INFINITY : range.offset + range.maxLines
+	const parts: Buffer[] = []
+	let partsBytes = 0
+	let line = 0
+	let position = 0
+	let isDone = false
+	while (!isDone) {
+		const read = await fileStore.read(path, { type: 'buffer', range: { offset: position, length: LARGE_FILE_CHUNK_BYTES } })
+		if (!read.ok) return read
+		const chunk = read.value
+		if (chunk.length === 0) break
+		if (position === 0 && chunk.subarray(0, 8192).includes(0)) return Ok({ content: '', truncated: true, isBinary: true })
+		position += chunk.length
+
+		let start = 0
+		while (start < chunk.length && !isDone) {
+			const newline = chunk.indexOf(NEWLINE, start)
+			const next = newline === -1 ? chunk.length : newline + 1
+			if (line >= range.offset) {
+				const part = chunk.subarray(start, Math.min(next, start + maxBytes - partsBytes))
+				parts.push(part)
+				partsBytes += part.length
+			}
+			if (newline !== -1) line++
+			start = next
+			isDone = line >= endLine || partsBytes >= maxBytes
+		}
+	}
+	// `stream` leaves out a character cut in half at the limit.
+	const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(parts), { stream: true })
+	// As the lines of a smaller file are joined: without the newline that ends the last one.
+	return Ok({ content: line >= endLine ? text.replace(/\n$/, '') : text, truncated: isDone, isBinary: false })
+}
+
+// ============================================================================
 // Gitignore Support
 // ============================================================================
 

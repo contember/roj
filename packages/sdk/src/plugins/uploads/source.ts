@@ -8,6 +8,7 @@
  */
 
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
+import { readFileRange } from '~/lib/utils/fs-batch.js'
 import type { FileSystem, ReadableFileHandle } from '~/platform/fs.js'
 
 const STREAM_CHUNK_BYTES = 64 * 1024
@@ -59,27 +60,8 @@ export async function fileUploadSource(fs: FileSystem, path: string): Promise<Re
 		localPath: path,
 		stream: () => streamFile(fs, path),
 		bytes: () => fs.readFile(path),
-		range: (offset, length) => readRange(fs, path, offset, length),
+		range: (offset, length) => readFileRange(fs, path, offset, length),
 	})
-}
-
-async function readRange(fs: FileSystem, path: string, offset: number, length: number): Promise<Uint8Array> {
-	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
-		throw new RangeError(`Invalid range: offset ${offset}, length ${length}`)
-	}
-	const handle = await fs.open(path, 'r')
-	try {
-		const buffer = Buffer.alloc(length)
-		let filled = 0
-		while (filled < length) {
-			const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled)
-			if (bytesRead === 0) break
-			filled += bytesRead
-		}
-		return buffer.subarray(0, filled)
-	} finally {
-		await handle.close()
-	}
 }
 
 function streamFile(fs: FileSystem, path: string): ReadableStream<Uint8Array> {
