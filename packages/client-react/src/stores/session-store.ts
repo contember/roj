@@ -263,11 +263,13 @@ function showHistory(read: HistoryRead, listed: ChatMessage[], revision: number 
 	shownRead = { order: read.order, revision, lastOrderThen: lastReadOrder }
 	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
 	const listedKeys = new Set(listed.map(chatMessageKey))
+	const listedDeliveries = new Set(listed.flatMap((m) => (m.type === 'user_message' && m.deliveryId !== undefined ? [m.deliveryId] : [])))
+	const landedIds = new Set([...sendsInFlight].flatMap(([send, shownAs]) => (listedDeliveries.has(send.deliveryId) ? [shownAs] : [])))
 	const messages = [
 		...listed.map((m) => (m.type === 'ask_user' && !m.answered && read.answers.has(m.questionId) ? { ...m, answered: true, answer: read.answers.get(m.questionId) } : m)),
 		...shown.filter((m) => {
-			// A send still in flight is not on the server yet.
-			if (m.type === 'user_message' && pendingMessages.has(m.messageId)) return true
+			// A send still in flight is not on the server yet, unless the list names its delivery.
+			if (m.type === 'user_message' && pendingMessages.has(m.messageId)) return !landedIds.has(m.messageId)
 			const key = chatMessageKey(m)
 			return read.arrived.has(key) && !listedKeys.has(key)
 		}),

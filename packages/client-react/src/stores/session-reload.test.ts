@@ -680,6 +680,24 @@ describe('a user message the server tells about', () => {
 		expect(store().messages).toMatchObject([{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }])
 	})
 
+	it('shows the own message once when a read lists it before its notification', async () => {
+		const release = hold('user-chat.sendMessage')
+		const sending = store().sendMessage('Make it blue')
+		await flush()
+		const deliveryId = deliveryIdOf(sentBody)
+		if (deliveryId === undefined) throw new Error('Expected a delivery ID')
+		const once = [{ content: 'Hello' }, { messageId: 'm9', content: 'Make it blue' }]
+
+		history.push({ type: 'user_message', messageId: ChatMessageId('m9'), content: 'Make it blue', timestamp: 1, deliveryId })
+		await store().loadSession(sessionId, 'project-1')
+		expect(store().messages).toMatchObject(once)
+		notify('m9', 'Make it blue', deliveryId)
+		expect(store().messages).toMatchObject(once)
+		release()
+		expect(await sending).toBe(true)
+		expect(store().messages).toMatchObject(once)
+	})
+
 	it('shows the own message once when an older server does not name its delivery', async () => {
 		const release = hold('user-chat.sendMessage')
 		const sending = store().sendMessage('Make it blue')
