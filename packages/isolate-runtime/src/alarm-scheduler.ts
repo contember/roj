@@ -138,6 +138,8 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 	// The retry row brings the alarm back, so the session loads and recovers its agents.
 	const retries = persistedTimes(storage.kv, RETRY_PREFIX)
 	let armedAt: number | undefined
+	/** False from the start of a write of the slot until it is durable, so a flush repeats one that failed. */
+	let isSlotKnown = true
 	let tail: Promise<void> = Promise.resolve()
 	let suspended = 0
 	let drains = 0
@@ -155,13 +157,15 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 
 	const applyAlarm = async (): Promise<void> => {
 		const target = earliest()
-		if (target === armedAt) return
+		if (isSlotKnown && target === armedAt) return
+		isSlotKnown = false
 		if (target === undefined) await storage.deleteAlarm()
 		else await storage.setAlarm(target)
-		armedAt = target
 		// Awaiting the write only queues it; sync() is what waits for it to be durable,
 		// and an isolate aborted before that point loses the arm.
 		await storage.sync?.()
+		armedAt = target
+		isSlotKnown = true
 	}
 
 	/** Queue one alarm write. Serialized, because there is only one slot to race over. */
@@ -192,9 +196,9 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 		return due
 	}
 
-	/** Resolves when a wake is armed, when the next one not running comes due, or when a delivery ends. */
+	/** Resolves when a wake is armed, when the next wake or retry not running comes due, or when a delivery ends. */
 	const nextChange = async (running: ReadonlyMap<string, Promise<void>>): Promise<void> => {
-		const upcoming = [...wakes.times].filter(([key]) => !running.has(key)).map(([, at]) => at)
+		const upcoming = [...wakes.times, ...retries.times].filter(([key]) => !running.has(key)).map(([, at]) => at)
 		// Bounded, as a longer delay than a timer takes would fire at once.
 		const delay = Math.min(Math.max(Math.min(...upcoming) - Date.now(), 0), PICK_UP_MS)
 		let stop = () => {}
@@ -238,6 +242,8 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 				delivered += 1
 				taken.add(key)
 				running.set(key, (async () => {
+					// A handler that throws at once must not end before `running` holds the key, which nothing would remove then.
+					await null
 					try {
 						await deliver(key)
 						retries.delete(key)
@@ -279,7 +285,7 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 				await seen
 			}
 			// A failed write leaves rows the slot does not cover. Try once more, and let a second failure surface.
-			if (earliest() !== armedAt) await reconcile()
+			if (!isSlotKnown || earliest() !== armedAt) await reconcile()
 		},
 
 		async suspend<T>(fn: () => Promise<T>): Promise<T> {

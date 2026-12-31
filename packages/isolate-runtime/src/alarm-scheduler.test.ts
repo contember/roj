@@ -222,6 +222,59 @@ describe('alarm scheduler', () => {
 		await expect(scheduler.flush()).rejects.toThrow('slot unavailable')
 	})
 
+	test('flush writes the slot again when the write could not be made durable', async () => {
+		setSystemTime(T0)
+		const storage = new MemoryAlarmStorage()
+		let failures = 1
+		const flaky = {
+			kv: storage.kv,
+			setAlarm: (at: number) => storage.setAlarm(at),
+			deleteAlarm: () => storage.deleteAlarm(),
+			sync: async () => {
+				if (failures-- <= 0) return
+				await storage.deleteAlarm()
+				throw new Error('not durable')
+			},
+		}
+		const scheduler = createAlarmScheduler({ storage: flaky })
+
+		await scheduler.wake('a', 1_000)
+		await scheduler.flush()
+		expect(storage.alarm).toBe(T0 + 1_000)
+
+		failures = 2
+		await scheduler.wake('b', 500)
+		await expect(scheduler.flush()).rejects.toThrow('not durable')
+	})
+
+	test('ends the drain when a handler throws before it returns a promise', async () => {
+		const scheduler = createAlarmScheduler({ storage: new MemoryAlarmStorage() })
+		await scheduler.wake('a', 0)
+		const drain = scheduler.deliverDue(() => {
+			throw new Error('failed at once')
+		})
+		expect(await Promise.race([drain, Bun.sleep(1_000).then(() => 'still running')])).toEqual(['a'])
+		expect(scheduler.stats()).toMatchObject({ pending: 0, inFlight: 1 })
+	})
+
+	test('delivers a retry left by another isolate that comes due during a long delivery', async () => {
+		const storage = new MemoryAlarmStorage()
+		const evicted = createAlarmScheduler({ storage, inFlightRetryMs: 60 })
+		await evicted.wake('lost', 0)
+		void evicted.deliverDue(() => new Promise<void>(() => {}))
+		await evicted.flush()
+
+		const scheduler = createAlarmScheduler({ storage })
+		await scheduler.wake('long', 0)
+		const lostDelivered = Promise.withResolvers<string>()
+		const drain = scheduler.deliverDue(async key => {
+			if (key === 'lost') lostDelivered.resolve('delivered')
+			else await Promise.race([lostDelivered.promise, Bun.sleep(1_500)])
+		})
+		expect(await Promise.race([lostDelivered.promise, Bun.sleep(1_000).then(() => 'waiting')])).toBe('delivered')
+		await drain
+	})
+
 	test('ignores wakes and cancels while suspended', async () => {
 		setSystemTime(T0)
 		const storage = new MemoryAlarmStorage()
