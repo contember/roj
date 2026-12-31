@@ -294,3 +294,20 @@ test('maxBlobBytes is an opt-in caller clamp and never a storage chunk size or a
 	await log.create('session', original)
 	expect(await log.get('session', original.callId)).toEqual(original)
 })
+
+test('drops the oldest calls of other sessions once the whole log holds five full sessions', async () => {
+	const { log, db } = fixture({ maxCallsPerSession: 2 })
+	for (let session = 1; session <= 7; session++) {
+		for (let call = 1; call <= 2; call++) await log.create(`session-${session}`, row(`call-${session}-${call}`))
+	}
+	const counts = []
+	for (let session = 1; session <= 7; session++) counts.push((await log.list(`session-${session}`, { limit: 10, offset: 0 })).total)
+	expect(counts).toEqual([0, 0, 2, 2, 2, 2, 2])
+	assertNoOrphans(db)
+})
+
+test('keeps the calls of every session when the limit is off', async () => {
+	const { log } = fixture({ maxCallsPerSession: 0 })
+	for (let session = 1; session <= 20; session++) await log.create(`session-${session}`, row())
+	expect((await log.list('session-1', { limit: 10, offset: 0 })).total).toBe(1)
+})

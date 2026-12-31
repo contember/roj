@@ -103,7 +103,9 @@ Create, complete, retention and delete run in synchronous SQL transactions.
 Deleting a parent also deletes its field metadata and blocks. Completion of a
 reaped call is a no-op. Normal completion replaces only outcome fields and
 does not read or rewrite request blocks. Retention defaults to the newest
-200 calls per session; `maxCallsPerSession: 0` retains every call.
+200 calls per session and five times as many in all sessions together;
+`maxCallsPerSession: 0` retains every call. The session log keeps the 50
+sessions written last.
 
 `maxBlobBytes` defaults to `undefined`, so the SDK caller does not clamp the
 request. An explicit positive value opts into the existing caller-side request

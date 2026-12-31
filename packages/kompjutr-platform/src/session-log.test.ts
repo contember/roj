@@ -30,3 +30,20 @@ test('an INSERT failure invalidates the sequence cache before the next append', 
 	expect(await log.read('session-a', 0)).toEqual({ lines: ['first', 'external', 'recovered'], offset: 3 })
 	storage.close()
 })
+
+test('keeps the logs of the fifty sessions written last', async () => {
+	const storage = new BunSqliteStorage()
+	const db = new Database(storage)
+	const line = (second: number) => JSON.stringify({ timestamp: new Date(second * 1000).toISOString(), message: 'x' })
+	const log = new KompjutrSessionLog(db)
+	for (let session = 1; session <= 50; session++) log.append(`session-${session}`, line(session))
+	// The oldest session is still in use, so the second oldest goes.
+	log.append('session-1', line(60))
+	log.append('session-51', line(61))
+
+	const kept = []
+	for (let session = 1; session <= 51; session++) if ((await log.read(`session-${session}`, 0)).lines.length > 0) kept.push(session)
+	expect(kept).toHaveLength(50)
+	expect(kept).not.toContain(2)
+	storage.close()
+})
