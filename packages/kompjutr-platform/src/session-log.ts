@@ -31,6 +31,8 @@ function lineTime(line: string): number {
 export class KompjutrSessionLog implements SessionLogStore {
 	/** Next seq per session, so an append does not re-derive MAX(seq) per line. */
 	readonly #nextSeq = new Map<string, number>()
+	/** Sessions whose log was dropped and that have not logged since. */
+	readonly #dropped = new Set<string>()
 
 	constructor(private readonly db: SqlDatabase) {
 		this.db.run(
@@ -75,6 +77,7 @@ export class KompjutrSessionLog implements SessionLogStore {
 		this.db.run(`DELETE FROM ${LOG_TABLE} WHERE session_id = ?`, sessionId)
 		// Per-session state; a deleted session must not keep a seq to continue from.
 		this.#nextSeq.delete(sessionId)
+		this.#dropped.delete(sessionId)
 		return lines
 	}
 
@@ -82,12 +85,12 @@ export class KompjutrSessionLog implements SessionLogStore {
 	#claimSeq(sessionId: string): number {
 		const known = this.#nextSeq.get(sessionId)
 		const seq = known ?? this.#maxSeq(sessionId) + 1
-		if (known === undefined) this.#dropOldSessions(sessionId)
+		if (this.#dropped.delete(sessionId) || known === undefined) this.#dropOldSessions(sessionId)
 		this.#nextSeq.set(sessionId, seq + 1)
 		return seq
 	}
 
-	/** Runs before the first line that this process writes for `sessionId`, so not for every line. */
+	/** Runs before the first line that this process writes for `sessionId`, or the first after its log was dropped. */
 	#dropOldSessions(sessionId: string): void {
 		// Seeks from one session to the next down the primary key, so the cost follows sessions, not lines.
 		const others = this.db.all<{ session_id: string; last_line: string }>(
@@ -106,6 +109,7 @@ export class KompjutrSessionLog implements SessionLogStore {
 		for (const { id } of newestFirst.slice(MAX_SESSIONS - 1)) {
 			// Its next seq stays: a reader goes on from the last line it saw when the session logs again.
 			this.db.run(`DELETE FROM ${LOG_TABLE} WHERE session_id = ?`, id)
+			this.#dropped.add(id)
 		}
 	}
 

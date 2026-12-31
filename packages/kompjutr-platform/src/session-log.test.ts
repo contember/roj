@@ -59,5 +59,7 @@ test('a reader sees the new lines of a session whose old ones were dropped', asy
 
 	log.append('session-1', line(52))
 	expect((await log.read('session-1', offset)).lines).toEqual([line(52)])
+	// It takes the place of the oldest one again.
+	expect((await log.read('session-2', 0)).lines).toEqual([])
 	storage.close()
 })
