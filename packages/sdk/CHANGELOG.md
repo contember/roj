@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.8
+
+- **Behaviour change: `user-chat.sendMessage` and `answerQuestion` refuse what no agent would read.** An unknown `agentId` gets `agent_not_found`, and an answer to a question that was never asked gets `validation_error`. Before, both reported success.
+- **Behaviour change: `agents.rewind` refuses an agent that is working and a `messageIndex` of a tool result.** Pause the agent first, and rewind to the message with the tool call. Before, the running step landed in the shortened history, or a call stayed without its result, which the provider rejects.
+- **Behaviour change: a 404 and a 413 of the model provider are not retried.** They were taken for an outage and sent again for good. The agent now stops with `invalid_request`; after a 413 it leaves the attachments out, as after any other refused content.
+- **Behaviour change: `promptTokens` of the Anthropic provider includes the cached tokens**, as with OpenRouter, so token limits and automatic compaction see the whole prompt. The cost counts one-hour cache writes at their price and knows the prices of each model version.
+- **Behaviour change: old logs are dropped.** A session keeps the newest 200 LLM call files. On `@roj-ai/kompjutr-platform` one database keeps the logs of the 50 sessions written last, and at most five times `maxCallsPerSession` calls in all.
+- `user-chat.getMessages` returns `revision`, which is higher in a newer list. The chat client uses it so that a slow read never replaces a newer list. With an older server it goes by the order of the requests.
+- The chat client shows a message sent by the host or from another tab at once. The `userMessage` notification has the new optional field `deliveryId`, by which the sender knows its own message.
+- The chat client empties the session state when another session opens, and `useChat` uses a changed `token`.
+- `sessions.fork` copies the uploads, full messages, tool results, offloaded history and injected resources that the history names, and `resource_injected` names the directory of the fork. The cost of the copied calls stays with the original session, and so do the host blobs of its uploads: deleting an upload in the fork does not release them.
+- A `beforeInference` hook that returns `skip` ends the turn: its input goes to the history and is consumed. Before, the agent started the same turn again.
+- A model provider or a middleware that throws counts as a failed call and is retried. Before, the agent stayed `inferring`.
+- `replace_in_file` refuses a file that is not UTF-8 and an empty search value. Before, it damaged such a file. `read_file` with `offset` or `maxLines` reads a file over `maxReadSize` by parts.
+- `@roj-ai/isolate-runtime` runs a wake that comes due while another one is delivered, and `wake` no longer waits for a facet that starts. Before, a long turn of one session held up all others.
+
 ## 0.5.7
 
 - The `askUser` and `agentMessage` notifications carry the time of the stored event. Before, it could differ by a few milliseconds from the one in the chat history.
