@@ -230,8 +230,19 @@ function chatMessageKey(message: ChatMessage): string {
 /** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
 const historyReads = new Set<HistoryRead>()
 let lastReadOrder = 0
-/** The latest read that the chat shows. An older one that answers after it would take newer messages away. */
-let shownReadOrder = 0
+/** The read that the chat shows, and the latest one that had asked by then. */
+let shownRead: { order: number; revision: number | undefined; lastOrderThen: number } = { order: 0, revision: undefined, lastOrderThen: 0 }
+
+/**
+ * Whether the chat shows a newer list than this one. Requests can overtake each other on the network, so for reads that
+ * ran at once the server's revision decides. One that asked later saw the newer state, also in a session restored to an
+ * earlier point. An older server sends no revision; the order of asking has to do then.
+ */
+function isOutdated(read: HistoryRead, revision: number | undefined): boolean {
+	if (read.order > shownRead.lastOrderThen) return false
+	if (revision === undefined || shownRead.revision === undefined) return read.order < shownRead.order
+	return revision < shownRead.revision
+}
 
 function startHistoryRead(sessionId: SessionId): HistoryRead {
 	const read: HistoryRead = { sessionId, order: ++lastReadOrder, arrived: new Set(), answers: new Map() }
@@ -245,11 +256,11 @@ function noteInReads(sessionId: SessionId, note: (read: HistoryRead) => void): v
 
 /**
  * Shows what a read found: the server's history, what came meanwhile, and the drafts of questions still open.
- * Does nothing when a read that asked later is shown already.
+ * Does nothing when a newer list is shown already.
  */
-function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
-	if (read.order < shownReadOrder) return
-	shownReadOrder = read.order
+function showHistory(read: HistoryRead, listed: ChatMessage[], revision: number | undefined): void {
+	if (isOutdated(read, revision)) return
+	shownRead = { order: read.order, revision, lastOrderThen: lastReadOrder }
 	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
 	const listedKeys = new Set(listed.map(chatMessageKey))
 	const messages = [
@@ -439,8 +450,9 @@ function refreshHistory(sessionId: SessionId, attempt = 1): void {
 		.then((result) => {
 			// A load that began since reads the chat itself.
 			if (thisGeneration !== loadGeneration) return
-			const messages = unwrap(result).messages.filter(isChatMessage)
-			if (messages.length > 0) showHistory(read, messages)
+			const { messages: listed, revision } = unwrap(result)
+			const messages = listed.filter(isChatMessage)
+			if (messages.length > 0) showHistory(read, messages, revision)
 		})
 		.catch(() => {
 			const readAgain = () => {
@@ -712,12 +724,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const session = unwrap(await api.call('sessions.get', { sessionId }, { signal }))
 			if (session.status === 'closed') return null
 
-			// A background read may have asked since the load began; this list is the newer one.
+			// A background read may have asked since the load began.
 			read.order = ++lastReadOrder
-			const { messages } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
+			const { messages, revision } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
 			// Pending (unused) uploads
 			const { uploads } = unwrap(await api.call('uploads.listPending', { sessionId }, { signal }))
-			return { session, messages: messages.filter(isChatMessage), uploads }
+			return { session, messages: messages.filter(isChatMessage), revision, uploads }
 		}
 
 		try {
@@ -728,7 +740,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				return
 			}
 
-			const { session, messages, uploads } = loaded
+			const { session, messages, revision, uploads } = loaded
 			const restoredAttachments = new Map<string, PendingAttachment>()
 			for (const upload of uploads) {
 				restoredAttachments.set(upload.uploadId, {
@@ -739,7 +751,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				})
 			}
 
-			showHistory(read, messages)
+			showHistory(read, messages, revision)
 			failedAttemptShown = null
 			set({
 				status: 'active',

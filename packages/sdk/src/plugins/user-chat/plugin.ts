@@ -160,6 +160,7 @@ export interface PendingAnswerRecord {
 export interface UserChatState {
 	acceptedDeliveries?: Map<string, { fingerprint: string; messageId: ChatMessageId }>;
 	messages: ChatMessage[];
+	/** Grows with every event that changes `messages`, the same way on a replay, so it is also the revision of the list. */
 	counter: number;
 	pendingInbound: PendingInboundMessage[];
 	/** Immutable answer payloads retained only until dequeue consumption. */
@@ -969,9 +970,12 @@ export const userChatPlugin = definePlugin("user-chat")
 		}),
 		output: z.object({
 			messages: z.array(z.unknown()),
+			/** Higher in a newer list of the same session. An older server sends none. */
+			revision: z.number().int().optional(),
 		}),
 		handler: async (ctx) => {
-			return Ok({ messages: ctx.pluginState.messages });
+			const { messages, counter } = ctx.pluginState;
+			return Ok({ messages, revision: counter });
 		},
 	})
 	.dequeue({

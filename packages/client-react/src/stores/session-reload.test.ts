@@ -20,6 +20,10 @@ const said = (messageId: string, content: string): ChatMessage => ({ type: 'user
 /** What the server has, and which of its methods hold their answer back until the test releases it. */
 let history: ChatMessage[]
 let held: Map<string, PromiseWithResolvers<void>>
+/** Methods whose held requests wait on their way to the server, not on the way back. */
+let heldOnTheWay: Set<string>
+/** The revision the server sends with its messages; an older server sends none. */
+let revision: number | undefined
 let signals: Map<string, AbortSignal | undefined>
 /** Whether a held request ends when it is aborted, as in a browser. Otherwise its answer still comes. */
 let endsOnAbort: boolean
@@ -37,7 +41,7 @@ function hold(method: string): () => void {
 
 function answerTo(body: string): unknown {
 	if (body.includes('"sessions.get"')) return { status: 'active', presetId: 'preset', entryAgentId: 'agent-1', agentCount: 1 }
-	if (body.includes('"user-chat.getMessages"')) return { messages: [...history] }
+	if (body.includes('"user-chat.getMessages"')) return { messages: [...history], ...(revision !== undefined && { revision }) }
 	if (body.includes('"uploads.listPending"')) return { uploads: [] }
 	if (body.includes('"user-chat.sendMessage"')) return { messageId: 'm9' }
 	if (body.includes('"user-chat.answerQuestion"')) return {}
@@ -47,6 +51,8 @@ function answerTo(body: string): unknown {
 beforeEach(async () => {
 	history = []
 	held = new Map()
+	heldOnTheWay = new Set()
+	revision = undefined
 	signals = new Map()
 	endsOnAbort = false
 	connect = async () => {}
@@ -57,6 +63,7 @@ beforeEach(async () => {
 		const method = /"method":"([^"]+)"/.exec(body)?.[1] ?? ''
 		signals.set(method, init?.signal ?? undefined)
 		// The answer is what the server had when it was asked.
+		if (heldOnTheWay.has(method)) await held.get(method)?.promise
 		const value = answerTo(body)
 		const aborted = Promise.withResolvers<never>()
 		if (endsOnAbort) init?.signal?.addEventListener('abort', () => aborted.reject(init.signal?.reason))
@@ -492,6 +499,58 @@ it('does not let an older read take away a newer question and its draft', async 
 	unsubscribe()
 	expect(store().messages).toEqual(history)
 	expect([...store().draftAnswers]).toEqual([['m2', 'Blue']])
+})
+
+describe('a background read held up on its way, with a missed notification of the question it brings', () => {
+	/** A load that asks later gets the older list, and answers after the background read. */
+	async function loadOvertakesRead(): Promise<void> {
+		history = [said('m1', 'Hello')]
+		await store().loadSession(sessionId, 'project-1')
+		const releaseSession = hold('sessions.get')
+		const releaseUploads = hold('uploads.listPending')
+		const load = store().loadSession(sessionId, 'project-1')
+		await flush()
+		heldOnTheWay.add('user-chat.getMessages')
+		const releaseBackground = hold('user-chat.getMessages')
+		store().handleServerMessage('initProgress', { sessionId, step: 'ready' })
+		await flush()
+		held.delete('user-chat.getMessages')
+		heldOnTheWay.clear()
+		releaseSession()
+		await flush()
+
+		history = [said('m1', 'Hello'), ask('m2')]
+		if (revision !== undefined) revision++
+		releaseBackground()
+		await flush()
+		await flush()
+		expect(store().pendingQuestions).toHaveLength(1)
+		store().setDraftAnswer('m2', 'Blue')
+		releaseUploads()
+		await load
+	}
+
+	it('keeps the question and its draft', async () => {
+		revision = 1
+		await loadOvertakesRead()
+		expect(store().messages).toEqual(history)
+		expect([...store().draftAnswers]).toEqual([['m2', 'Blue']])
+	})
+
+	it('goes by the order of asking when an older server sends no revision', async () => {
+		await loadOvertakesRead()
+		expect(store().messages).toEqual([said('m1', 'Hello')])
+	})
+
+	it('takes the list of a session restored to an earlier point', async () => {
+		revision = 5
+		history = [said('m1', 'Hello'), ask('m2')]
+		await store().loadSession(sessionId, 'project-1')
+		revision = 1
+		history = [said('m1', 'Hello')]
+		await store().loadSession(sessionId, 'project-1')
+		expect(store().messages).toEqual(history)
+	})
 })
 
 // IDs of messages and questions are counted per session, so both sessions here have a question m2.
