@@ -3,6 +3,8 @@ import z from 'zod/v4'
 import type { DomainEvent, FactoryEventType } from '~/core/events/types.js'
 import { isUnder } from '~/core/file-store/containment.js'
 import type { SessionId } from '~/core/sessions/schema.js'
+import type { Logger } from '~/lib/logger/logger.js'
+import { copyUnlessRefused } from '~/lib/utils/fs-copy.js'
 import type { FileSystem } from '~/platform/fs.js'
 import type { AttachmentUploadedEvent, uploadEvents } from './state.js'
 
@@ -30,6 +32,7 @@ export async function copyUploads(args: {
 	targetSessionDir: string
 	targetSessionId: SessionId
 	events: readonly DomainEvent[]
+	logger: Logger
 }): Promise<void> {
 	const { fs, sourceSessionDir, targetSessionDir } = args
 	const uploadIds = new Set<string>()
@@ -42,22 +45,24 @@ export async function copyUploads(args: {
 	}
 	for (const uploadId of uploadIds) {
 		const sourceDir = join(sourceSessionDir, 'uploads', uploadId)
-		if (!(await fs.exists(sourceDir))) continue
-		const targetDir = join(targetSessionDir, 'uploads', uploadId)
-		await fs.mkdir(join(targetSessionDir, 'uploads'), { recursive: true })
-		await fs.cp(sourceDir, targetDir, { recursive: true })
+		await copyUnlessRefused(args.logger, sourceDir, async () => {
+			if (!(await fs.exists(sourceDir))) return
+			const targetDir = join(targetSessionDir, 'uploads', uploadId)
+			await fs.mkdir(join(targetSessionDir, 'uploads'), { recursive: true })
+			await fs.cp(sourceDir, targetDir, { recursive: true })
 
-		const metadataPath = join(targetDir, 'meta.json')
-		if (!(await fs.exists(metadataPath))) continue
-		const parsed = metadataSchema.safeParse(parseJson(await fs.readFile(metadataPath, 'utf-8')))
-		if (!parsed.success) continue
-		const { usedInMessageId, ...metadata } = parsed.data
-		await fs.writeFile(metadataPath, JSON.stringify({
-			...metadata,
-			sessionId: args.targetSessionId,
-			path: isUnder(sourceSessionDir, metadata.path) ? join(targetSessionDir, relative(sourceSessionDir, metadata.path)) : metadata.path,
-			usedInMessageId: consumed.has(uploadId) ? usedInMessageId : undefined,
-		}, null, 2))
+			const metadataPath = join(targetDir, 'meta.json')
+			if (!(await fs.exists(metadataPath))) return
+			const parsed = metadataSchema.safeParse(parseJson(await fs.readFile(metadataPath, 'utf-8')))
+			if (!parsed.success) return
+			const { usedInMessageId, ...metadata } = parsed.data
+			await fs.writeFile(metadataPath, JSON.stringify({
+				...metadata,
+				sessionId: args.targetSessionId,
+				path: isUnder(sourceSessionDir, metadata.path) ? join(targetSessionDir, relative(sourceSessionDir, metadata.path)) : metadata.path,
+				usedInMessageId: consumed.has(uploadId) ? usedInMessageId : undefined,
+			}, null, 2))
+		})
 	}
 }
 

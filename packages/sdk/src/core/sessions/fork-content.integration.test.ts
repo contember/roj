@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod/v4'
+import { DOCUMENTS_DIR } from '~/core/llm/document-content.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import { definePlugin } from '~/core/plugins/plugin-builder.js'
 import { createTool } from '~/core/tools/definition.js'
@@ -41,6 +42,17 @@ const upload = (session: TestSession, filename: string, content: string) =>
 		size: content.length,
 		fileBuffer: Buffer.from(content),
 	})
+
+async function inject(session: TestSession, filename: string, content: string): Promise<void> {
+	const injected = await session.callPluginMethod('resources.inject', {
+		sessionId: String(session.sessionId),
+		filename,
+		mimeType: 'text/plain',
+		size: content.length,
+		fileBuffer: Buffer.from(content),
+	})
+	expect(injected.ok).toBe(true)
+}
 
 describe('the files of a forked session', () => {
 	it('include the messages and tool results that were cut in the history, also after the original is gone', async () => {
@@ -97,10 +109,7 @@ describe('the files of a forked session', () => {
 			const workspaceDir = join(root, 'original')
 			await mkdir(workspaceDir)
 			const source = await harness.createSession('test', { workspaceDir })
-			const injected = await source.callPluginMethod('resources.inject', {
-				sessionId: String(source.sessionId), filename: 'logo.txt', mimeType: 'text/plain', size: 4, fileBuffer: Buffer.from('logo'),
-			})
-			expect(injected.ok).toBe(true)
+			await inject(source, 'logo.txt', 'logo')
 
 			const fork = await forkOf(harness, source)
 
@@ -111,6 +120,76 @@ describe('the files of a forked session', () => {
 			await harness.shutdown()
 			await rm(root, { recursive: true, force: true })
 		}
+	})
+
+	it('include the injected resources of a host that keeps them outside the workspace, by session', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'roj-fork-'))
+		const targetDir = ({ sessionId }: { sessionId: string }) => join(root, 'assets', sessionId)
+		const harness = new TestHarness({ presets: [createTestPreset({ plugins: [resourcesPlugin.configure({ targetDir })] })] })
+		try {
+			const source = await harness.createSession('test')
+			await inject(source, 'logo.txt', 'logo')
+
+			const fork = await forkOf(harness, source)
+
+			expect(await fork.getEventsByType(resourceEvents, 'resource_injected')).toMatchObject([{ targetDir: join(root, 'assets', String(fork.sessionId)) }])
+			expect(await readFile(join(root, 'assets', String(fork.sessionId), 'logo.txt'), 'utf-8')).toBe('logo')
+		} finally {
+			await harness.shutdown()
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
+	it('leave out what the agent put in place of an injected resource', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'roj-fork-'))
+		const harness = new TestHarness({
+			presets: [createTestPreset({ workspaceDir: join(root, '{sessionId}'), plugins: [resourcesPlugin.configure({ targetDir: 'assets' })] })],
+		})
+		try {
+			const workspaceDir = join(root, 'original')
+			await mkdir(workspaceDir)
+			const source = await harness.createSession('test', { workspaceDir })
+			for (const filename of ['link.txt', 'directory.txt', 'gone.txt', 'kept.txt']) await inject(source, filename, 'logo')
+			const assets = join(workspaceDir, 'assets')
+			for (const filename of ['link.txt', 'directory.txt', 'gone.txt']) await rm(join(assets, filename))
+			await symlink(join(assets, 'kept.txt'), join(assets, 'link.txt'))
+			await mkdir(join(assets, 'directory.txt'))
+
+			const fork = await forkOf(harness, source)
+
+			expect(await readdir(join(root, String(fork.sessionId), 'assets'))).toEqual(['kept.txt'])
+		} finally {
+			await harness.shutdown()
+			await rm(root, { recursive: true, force: true })
+		}
+	})
+
+	it('leave out an upload whose metadata was replaced', async () => {
+		const harness = new TestHarness({ presets: [createTestPreset()], systemPlugins: [locatePlugin] })
+		const source = await harness.createSession('test')
+		expect((await upload(source, 'first.txt', 'first file')).ok).toBe(true)
+		const [first] = await source.getEventsByType(uploadEvents, 'attachment_uploaded')
+		const metadataPath = join(await sessionDir(source), 'uploads', first.uploadId, 'meta.json')
+		await rm(metadataPath)
+		await mkdir(metadataPath)
+
+		const fork = await forkOf(harness, source)
+		expect(await fork.getEventsByType(uploadEvents, 'attachment_uploaded')).toHaveLength(1)
+		await harness.shutdown()
+	})
+
+	it('leave no session behind when they cannot be copied', async () => {
+		const harness = new TestHarness({ presets: [createTestPreset()], systemPlugins: [locatePlugin] })
+		const source = await harness.createSession('test')
+		const dir = await sessionDir(source)
+		await mkdir(dir, { recursive: true })
+		await symlink(tmpdir(), join(dir, DOCUMENTS_DIR))
+		const sessions = await harness.eventStore.listSessions()
+
+		await expect(harness.sessionManager.forkSession(source.sessionId, (await source.getEvents()).length - 1)).rejects.toThrow('EACCES')
+
+		expect(await harness.eventStore.listSessions()).toEqual(sessions)
+		await harness.shutdown()
 	})
 })
 
