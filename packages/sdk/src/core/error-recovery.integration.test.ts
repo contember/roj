@@ -100,6 +100,30 @@ describe('core: error recovery', () => {
 		})
 	})
 
+	describe('a provider that throws', () => {
+		for (const error of [new Error('socket closed'), new DOMException('timed out', 'AbortError')]) {
+			it(`asks again after ${error.name}, and does not leave the agent inferring`, async () => {
+				let calls = 0
+				class ThrowingProvider extends MockLLMProvider {
+					override async inference(request: InferenceRequest) {
+						if (++calls === 1) throw error
+						return super.inference(request)
+					}
+				}
+				const llmProvider = new ThrowingProvider(() => ({ content: 'Recovered', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }))
+				const harness = new TestHarness({ presets: [createTestPreset()], llmProvider })
+
+				const session = await harness.createSession('test')
+				await session.sendAndWaitForIdle('Hello', { timeoutMs: 4_000 })
+
+				expect(calls).toBe(2)
+				expect(countHistoryMentions(session, 'Recovered')).toBe(1)
+
+				await harness.shutdown()
+			})
+		}
+	})
+
 	// =========================================================================
 	// afterInference retry — token consumption deferred to commit
 	// =========================================================================

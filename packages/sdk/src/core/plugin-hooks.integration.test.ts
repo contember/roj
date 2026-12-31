@@ -75,6 +75,34 @@ describe('core: plugin hooks', () => {
 			await harness.shutdown()
 		})
 
+		it('beforeInference returning { action: "skip" } → the turn keeps its input, which is answered once', async () => {
+			let skips = 0
+			const skippingPlugin = definePlugin('skipping')
+				.hook('beforeInference', async (ctx) => {
+					if (ctx.turnNumber !== 1 || skips > 5) return null
+					skips++
+					return { action: 'skip', response: { content: 'Answered by the hook', toolCalls: [] } }
+				})
+				.build()
+			const provider = MockLLMProvider.withFixedResponse({ content: 'Answered by the model', toolCalls: [] })
+			const harness = new TestHarness({ presets: [createTestPreset()], llmProvider: provider, systemPlugins: [skippingPlugin] })
+
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('First question')
+
+			expect(skips).toBe(1)
+			expect(provider.getCallCount()).toBe(0)
+
+			await session.sendAndWaitForIdle('Second question')
+
+			const sent = JSON.stringify(provider.getLastRequest()?.messages)
+			expect(provider.getCallCount()).toBe(1)
+			expect(sent.match(/First question/g)).toHaveLength(1)
+			expect(sent).toContain('Answered by the hook')
+
+			await harness.shutdown()
+		})
+
 		it('afterInference fires after LLM response', async () => {
 			let capturedResponse: { content: string | null } | null = null
 

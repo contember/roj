@@ -21,6 +21,7 @@ import { storeInlineData, storeMessageInlineData } from '~/core/llm/document-con
 import type { ToolResultContent } from '~/core/llm/llm-log-types.js'
 import type { LLMLogger } from '~/core/llm/logger.js'
 import type { InferenceRequest, InferenceResponse, LLMError, LLMMessage, LLMMetrics, LLMProvider } from '~/core/llm/provider.js'
+import { mapProviderError } from '~/core/llm/provider.js'
 import { generateLLMCallId, type InferenceFailure, isUnusableAnswerErrorType, LLMCallId, type LLMErrorType, ModelId } from '~/core/llm/schema.js'
 import type { LLMResponse } from '~/core/llm/state.js'
 import { llmEvents } from '~/core/llm/state.js'
@@ -722,16 +723,8 @@ export class Agent {
 
 		// 0. beforeInference handler - can skip LLM entirely or pause
 		const beforeResult = await this.executeBeforeInference(agentState)
-		if (beforeResult !== null) {
-			if (beforeResult.action === 'skip') {
-				// Skip LLM, use provided response directly
-				await this.emitInferenceCompleted(beforeResult.response, undefined)
-				return
-			}
-			if (beforeResult.action === 'pause') {
-				return
-			}
-		}
+		if (beforeResult?.action === 'pause') return
+		const givenResponse = beforeResult?.action === 'skip' ? beforeResult.response : undefined
 
 		// 1. Context compaction is now handled by the context-compact plugin's beforeInference hook
 		// (which runs above). If compaction occurred, agent state was updated via context_compacted event.
@@ -757,10 +750,10 @@ export class Agent {
 		// turn still answers the same input, commit that response instead of paying for it again.
 		const inputKey = inferenceInputKey(agentState, pluginDequeued)
 		const interrupted = agentState.interruptedInference
-		const replayed = interrupted === undefined || interrupted.answerDropped ? null : await this.readInterruptedResponse(interrupted, inputKey)
+		const replayed = givenResponse !== undefined || interrupted === undefined || interrupted.answerDropped ? null : await this.readInterruptedResponse(interrupted, inputKey)
 		const retried = interrupted !== undefined && replayed === null
 		// Chosen before the request so inference_started records it; without a call log it would name no row.
-		const firstCallId = replayed !== null ? interrupted?.llmCallId : this.llmLogger === undefined ? undefined : generateLLMCallId()
+		const firstCallId = replayed !== null ? interrupted?.llmCallId : this.llmLogger === undefined || givenResponse !== undefined ? undefined : generateLLMCallId()
 
 		// An answer nobody will use was still paid for. In one batch with the start, which forgets the interrupted call.
 		const unusedMetrics = retried && !interrupted.answerDropped
@@ -778,11 +771,18 @@ export class Agent {
 					consumedMessageIds: [],
 					llmCallId: firstCallId,
 					inputKey: firstCallId === undefined ? undefined : inputKey,
-					retried: retried ? true : undefined,
+					retried: retried && givenResponse === undefined ? true : undefined,
 				}),
 			),
 		], () => !this.isPaused())
 		if (!started) return
+
+		// A hook answered instead of the model: the turn is committed and its input consumed like any other.
+		if (givenResponse !== undefined) {
+			await this.emitInferenceCompleted(givenResponse, undefined)
+			await this.consumeDequeuedTokens(pluginDequeued)
+			return
+		}
 
 		// 4. Build LLM messages — re-read state to include inference_started changes
 		const preInferenceState = this.state
@@ -862,6 +862,10 @@ export class Agent {
 							signal: this.abortController.signal,
 							fileStore: this.stepFileStore(),
 							providers: this.llmProviders,
+						}).catch((error: unknown) => {
+							// A provider or a middleware that throws would leave the agent inferring for good.
+							this.logger.error('LLM provider threw', error instanceof Error ? error : undefined, { agentId: this.id })
+							return Err(mapProviderError(error, { timedOut: !this.abortController.signal.aborted }))
 						})
 						if (!attempt.ok && attempt.error.metrics !== undefined) await this.store.emit(this.auxiliaryUsage(attempt.error.metrics, llmCallId))
 						return attempt
