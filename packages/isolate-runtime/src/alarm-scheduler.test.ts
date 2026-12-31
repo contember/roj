@@ -14,12 +14,15 @@ describe('alarm scheduler', () => {
 
 		await scheduler.wake('a', 5_000)
 		await scheduler.wake('b', 1_000)
+		await scheduler.flush()
 		expect(storage.alarm).toBe(T0 + 1_000)
 
 		await scheduler.cancel('b')
+		await scheduler.flush()
 		expect(storage.alarm).toBe(T0 + 5_000)
 
 		await scheduler.cancel('a')
+		await scheduler.flush()
 		expect(storage.alarm).toBeNull()
 	})
 
@@ -118,6 +121,84 @@ describe('alarm scheduler', () => {
 		expect(finished).toEqual(['short', 'long'])
 	})
 
+	test('delivers a wake armed while a long turn runs, and the next one of a key only when its last has ended', async () => {
+		setSystemTime(T0)
+		const storage = new MemoryAlarmStorage()
+		const scheduler = createAlarmScheduler({ storage })
+		await scheduler.wake('long', 0)
+
+		let finishLong = () => {}
+		const started: string[] = []
+		const draining = scheduler.deliverDue(async key => {
+			started.push(key)
+			if (key === 'long' && started.length === 1) await new Promise<void>(resolve => (finishLong = resolve))
+		})
+		await Bun.sleep(0)
+
+		await scheduler.wake('message', 0)
+		await scheduler.wake('long', 0)
+		await Bun.sleep(5)
+		expect(started).toEqual(['long', 'message'])
+		expect(scheduler.stats()).toMatchObject({ pending: 1, inFlight: 1 })
+
+		finishLong()
+		expect(await draining).toEqual(['long', 'message'])
+		await scheduler.flush()
+		// No other turn runs any more, so the alarm delivers it.
+		expect(scheduler.stats()).toMatchObject({ pending: 1, inFlight: 0 })
+		expect(storage.alarm).toBe(T0)
+	})
+
+	test('delivers a wake armed earlier for a time that comes while a long turn runs', async () => {
+		const scheduler = createAlarmScheduler({ storage: new MemoryAlarmStorage() })
+		await scheduler.wake('long', 0)
+		await scheduler.wake('soon', 40)
+
+		let finishLong = () => {}
+		const started: string[] = []
+		const draining = scheduler.deliverDue(async key => {
+			started.push(key)
+			if (key === 'long') await new Promise<void>(resolve => (finishLong = resolve))
+		})
+		await Bun.sleep(80)
+		expect(started).toEqual(['long', 'soon'])
+		finishLong()
+		await draining
+	})
+
+	test('leaves a wake to the next alarm once the drain has run for five minutes', async () => {
+		setSystemTime(T0)
+		const storage = new MemoryAlarmStorage()
+		const scheduler = createAlarmScheduler({ storage })
+		await scheduler.wake('long', 0)
+
+		let finishLong = () => {}
+		const draining = scheduler.deliverDue(() => new Promise<void>(resolve => (finishLong = resolve)))
+		await Bun.sleep(0)
+		setSystemTime(T0 + 5 * 60_000)
+		await scheduler.wake('late', 0)
+		await Bun.sleep(5)
+		finishLong()
+
+		expect(await draining).toEqual(['long'])
+		expect(storage.alarm).toBe(T0 + 5 * 60_000)
+	})
+
+	test('arming and cancelling do not wait for the slot', async () => {
+		const storage = new MemoryAlarmStorage()
+		const scheduler = createAlarmScheduler({
+			storage: { kv: storage.kv, setAlarm: () => new Promise(() => {}), deleteAlarm: () => new Promise(() => {}) },
+		})
+		const armed = (async () => {
+			await scheduler.wake('a', 0)
+			await scheduler.wake('b', 0)
+			await scheduler.cancel('a')
+			return 'done'
+		})()
+		expect(await Promise.race([armed, Bun.sleep(50).then(() => 'blocked')])).toBe('done')
+		expect(scheduler.stats().pending).toBe(1)
+	})
+
 	test('flush writes the slot again after a failed write, and throws when that fails too', async () => {
 		setSystemTime(T0)
 		const storage = new MemoryAlarmStorage()
@@ -132,12 +213,12 @@ describe('alarm scheduler', () => {
 		}
 		const scheduler = createAlarmScheduler({ storage: flaky })
 
-		await expect(scheduler.wake('a', 1_000)).rejects.toThrow('slot unavailable')
+		await scheduler.wake('a', 1_000)
 		await scheduler.flush()
 		expect(storage.alarm).toBe(T0 + 1_000)
 
 		failures = 2
-		await expect(scheduler.wake('b', 500)).rejects.toThrow('slot unavailable')
+		await scheduler.wake('b', 500)
 		await expect(scheduler.flush()).rejects.toThrow('slot unavailable')
 	})
 
