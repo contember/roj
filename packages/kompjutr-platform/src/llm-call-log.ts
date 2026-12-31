@@ -10,6 +10,8 @@ const FULL_SESSIONS_KEPT = 5
 /** Oldest calls dropped at once over that limit: a log that grew before the limit existed shrinks over many calls. */
 const MAX_DROPPED_AT_ONCE = 20
 
+const RUNNING_CALL_KEPT_MS = 24 * 60 * 60_000
+
 export interface KompjutrLLMCallLogOptions {
 	/** Calls retained per session, and five times as many in all sessions together. Default 200; `0` keeps every call. */
 	maxCallsPerSession?: number
@@ -208,8 +210,12 @@ export class KompjutrLLMCallLog implements LLMCallStore {
 			this.#maxCallsPerSession - 1,
 		)
 		this.db.run(
-			`DELETE FROM ${CALLS_TABLE} WHERE rowid IN (SELECT rowid FROM ${CALLS_TABLE} ORDER BY rowid LIMIT ?)
+			`DELETE FROM ${CALLS_TABLE} WHERE rowid IN (
+				SELECT rowid FROM ${CALLS_TABLE} WHERE status <> 'running' OR created_at < ? ORDER BY rowid LIMIT ?
+			 )
 			 AND rowid <= (SELECT rowid FROM ${CALLS_TABLE} ORDER BY rowid DESC LIMIT 1 OFFSET ?)`,
+			// A running call still gets its response; one that a crash cut off never does.
+			Date.now() - RUNNING_CALL_KEPT_MS,
 			MAX_DROPPED_AT_ONCE,
 			this.#maxCallsPerSession * FULL_SESSIONS_KEPT,
 		)

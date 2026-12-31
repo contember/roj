@@ -47,3 +47,17 @@ test('keeps the logs of the fifty sessions written last', async () => {
 	expect(kept).not.toContain(2)
 	storage.close()
 })
+
+test('a reader sees the new lines of a session whose old ones were dropped', async () => {
+	const storage = new BunSqliteStorage()
+	const line = (second: number) => JSON.stringify({ timestamp: new Date(second * 1000).toISOString(), message: 'x' })
+	const log = new KompjutrSessionLog(new Database(storage))
+	log.append('session-1', line(1))
+	const { offset } = await log.read('session-1', 0)
+	for (let session = 2; session <= 51; session++) log.append(`session-${session}`, line(session))
+	expect((await log.read('session-1', 0)).lines).toEqual([])
+
+	log.append('session-1', line(52))
+	expect((await log.read('session-1', offset)).lines).toEqual([line(52)])
+	storage.close()
+})

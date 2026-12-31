@@ -306,6 +306,16 @@ test('drops the oldest calls of other sessions once the whole log holds five ful
 	assertNoOrphans(db)
 })
 
+test('keeps a running call however much other sessions log, unless it runs for more than a day', async () => {
+	const { log } = fixture({ maxCallsPerSession: 1 })
+	await log.create('lost', row())
+	await log.create('waiting', row('call-001', { createdAt: Date.now() }))
+	for (let session = 1; session <= 6; session++) await log.create(`session-${session}`, row())
+	await log.complete('waiting', 'call-001', outcome)
+	expect(await log.get('waiting', 'call-001')).toMatchObject(outcome)
+	expect(await log.get('lost', 'call-001')).toBeNull()
+})
+
 test('keeps the calls of every session when the limit is off', async () => {
 	const { log } = fixture({ maxCallsPerSession: 0 })
 	for (let session = 1; session <= 20; session++) await log.create(`session-${session}`, row())

@@ -104,8 +104,8 @@ export class KompjutrSessionLog implements SessionLogStore {
 		if (others.length < MAX_SESSIONS) return
 		const newestFirst = others.map((row) => ({ id: row.session_id, at: lineTime(row.last_line) })).sort((a, b) => b.at - a.at)
 		for (const { id } of newestFirst.slice(MAX_SESSIONS - 1)) {
+			// Its next seq stays: a reader goes on from the last line it saw when the session logs again.
 			this.db.run(`DELETE FROM ${LOG_TABLE} WHERE session_id = ?`, id)
-			this.#nextSeq.delete(id)
 		}
 	}
 
