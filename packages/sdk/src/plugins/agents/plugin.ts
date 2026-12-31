@@ -24,6 +24,15 @@ import { Err, Ok } from '~/lib/utils/result.js'
 import { mailboxPlugin } from '~/plugins/mailbox/plugin.js'
 import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
 
+/** What the agent is doing would land in the rewound history. A pause stays 'paused' while its last call or tool ends. */
+function isTurnRunning(agent: AgentState): boolean {
+	return agent.status === 'inferring'
+		|| agent.status === 'tool_exec'
+		|| (agent.status === 'pending' && agent.pendingToolResults.length > 0)
+		|| agent.pendingMessages.length > 0
+		|| agent.executingToolCall !== undefined
+}
+
 const PLUGIN_NAME = 'agents'
 const SUPERVISION_TICK_METHOD = '_supervisionTick'
 
@@ -365,6 +374,13 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 
 			if (input.messageIndex >= agentState.conversationHistory.length) {
 				return Err(ValidationErrors.invalid('messageIndex out of range'))
+			}
+			if (isTurnRunning(agentState)) {
+				return Err(ValidationErrors.invalid('Agent is working; pause it and let its current step end before the rewind'))
+			}
+			// The call would stay in the history without its result, and the provider rejects such a history.
+			if (agentState.conversationHistory[input.messageIndex].role === 'tool') {
+				return Err(ValidationErrors.invalid('messageIndex is a tool result; rewind to the message with its tool call'))
 			}
 
 			const deleteCount = agentState.conversationHistory.length - input.messageIndex

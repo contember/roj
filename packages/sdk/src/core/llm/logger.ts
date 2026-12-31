@@ -41,6 +41,9 @@ export interface LLMLoggerConfig {
 	store?: LLMCallStore
 }
 
+/** Newest calls a session keeps as files, as many as a store keeps by default: each holds the whole history of its turn. */
+const MAX_CALL_FILES = 200
+
 const ENCODER = new TextEncoder()
 
 /** UTF-8 length; the SDK cannot assume `Buffer`. */
@@ -147,6 +150,11 @@ function parseEntry(content: string): LLMCallLogEntry | null {
 	} catch {
 		return null
 	}
+}
+
+/** Call IDs are UUIDv7, so names sort by time. */
+function newestCallFilesFirst(files: string[]): string[] {
+	return files.filter((file) => file.endsWith('.json')).sort().reverse()
 }
 
 // ============================================================================
@@ -296,8 +304,17 @@ export class LLMLogger {
 		await this.ensureCallsDir(sessionId)
 		const filePath = this.getCallFilePath(sessionId, callId)
 		await this.sessionFs(sessionId).writeFile(filePath, JSON.stringify(entry, null, 2))
+		await this.dropOldCallFiles(sessionId)
 
 		return callId
+	}
+
+	private async dropOldCallFiles(sessionId: SessionId): Promise<void> {
+		const callsDir = join(this.getSessionDir(sessionId), 'calls')
+		const fs = this.sessionFs(sessionId)
+		const old = newestCallFilesFirst(await fs.readdir(callsDir)).slice(MAX_CALL_FILES)
+		// Agents of one session log at once, so another call may have dropped the file already.
+		for (const file of old) await fs.rm(join(callsDir, file), { force: true })
 	}
 
 	/**
@@ -486,11 +503,7 @@ export class LLMLogger {
 			return { calls: [], total: 0 }
 		}
 
-		// Filter to only JSON files and sort by name (UUIDv7 is sortable)
-		const jsonFiles = files
-			.filter((f) => f.endsWith('.json'))
-			.sort()
-			.reverse() // Most recent first
+		const jsonFiles = newestCallFilesFirst(files)
 
 		const total = jsonFiles.length
 		const paginated = jsonFiles.slice(offset, offset + limit)

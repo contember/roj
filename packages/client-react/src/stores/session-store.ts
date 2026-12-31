@@ -230,8 +230,19 @@ function chatMessageKey(message: ChatMessage): string {
 /** IDs of messages and questions repeat across sessions, so each read takes only what belongs to its own. */
 const historyReads = new Set<HistoryRead>()
 let lastReadOrder = 0
-/** The latest read that the chat shows. An older one that answers after it would take newer messages away. */
-let shownReadOrder = 0
+/** The read that the chat shows, and the latest one that had asked by then. */
+let shownRead: { order: number; revision: number | undefined; lastOrderThen: number } = { order: 0, revision: undefined, lastOrderThen: 0 }
+
+/**
+ * Whether the chat shows a newer list than this one. Requests can overtake each other on the network, so for reads that
+ * ran at once the server's revision decides. One that asked later saw the newer state, also in a session restored to an
+ * earlier point. An older server sends no revision; the order of asking has to do then.
+ */
+function isOutdated(read: HistoryRead, revision: number | undefined): boolean {
+	if (read.order > shownRead.lastOrderThen) return false
+	if (revision === undefined || shownRead.revision === undefined) return read.order < shownRead.order
+	return revision < shownRead.revision
+}
 
 function startHistoryRead(sessionId: SessionId): HistoryRead {
 	const read: HistoryRead = { sessionId, order: ++lastReadOrder, arrived: new Set(), answers: new Map() }
@@ -245,18 +256,20 @@ function noteInReads(sessionId: SessionId, note: (read: HistoryRead) => void): v
 
 /**
  * Shows what a read found: the server's history, what came meanwhile, and the drafts of questions still open.
- * Does nothing when a read that asked later is shown already.
+ * Does nothing when a newer list is shown already.
  */
-function showHistory(read: HistoryRead, listed: ChatMessage[]): void {
-	if (read.order < shownReadOrder) return
-	shownReadOrder = read.order
+function showHistory(read: HistoryRead, listed: ChatMessage[], revision: number | undefined): void {
+	if (isOutdated(read, revision)) return
+	shownRead = { order: read.order, revision, lastOrderThen: lastReadOrder }
 	const { messages: shown, pendingMessages, draftAnswers, questionSubmitStatus } = useSessionStore.getState()
 	const listedKeys = new Set(listed.map(chatMessageKey))
+	const listedDeliveries = new Set(listed.flatMap((m) => (m.type === 'user_message' && m.deliveryId !== undefined ? [m.deliveryId] : [])))
+	const landedIds = new Set([...sendsInFlight].flatMap(([send, shownAs]) => (listedDeliveries.has(send.deliveryId) ? [shownAs] : [])))
 	const messages = [
 		...listed.map((m) => (m.type === 'ask_user' && !m.answered && read.answers.has(m.questionId) ? { ...m, answered: true, answer: read.answers.get(m.questionId) } : m)),
 		...shown.filter((m) => {
-			// A send still in flight is not on the server yet.
-			if (m.type === 'user_message' && pendingMessages.has(m.messageId)) return true
+			// A send still in flight is not on the server yet, unless the list names its delivery.
+			if (m.type === 'user_message' && pendingMessages.has(m.messageId)) return !landedIds.has(m.messageId)
 			const key = chatMessageKey(m)
 			return read.arrived.has(key) && !listedKeys.has(key)
 		}),
@@ -328,7 +341,8 @@ function noteConversationTurn(sessionId: SessionId): void {
 	if (useSessionStore.getState().sessionId === sessionId) refreshHistory(sessionId)
 }
 
-const sendsInFlight = new Set<UnconfirmedSend>()
+/** With the ID under which the chat shows the message until the server accepts it. */
+const sendsInFlight = new Map<UnconfirmedSend, string>()
 
 /** Counts every call that sends, also a repeat, which keeps the `order` of its first send. */
 let lastSendAttempt = 0
@@ -344,7 +358,7 @@ function withoutEarlierSendError(acceptedAttempt: number): { error?: null } {
 
 /** The message is this send, so another one with the same text must not be taken for it. */
 function claimMessage(send: UnconfirmedSend, messageId: string): void {
-	for (const other of [...sendsInFlight, ...unconfirmedSends]) {
+	for (const other of [...sendsInFlight.keys(), ...unconfirmedSends]) {
 		if (other.deliveryId !== send.deliveryId && other.sessionId === send.sessionId) other.earlierIds.add(messageId)
 	}
 }
@@ -426,6 +440,27 @@ function showArrived(message: ChatMessage): void {
 	useSessionStore.setState({ messages, ...(message.type === 'ask_user' ? { pendingQuestions: unansweredQuestions(messages) } : {}) })
 }
 
+/** Shows a user message a notification brought: from a host or another client, or one this client sends, whose answer is still to come. */
+function showUserMessage(sessionId: SessionId, message: Extract<ChatMessage, { type: 'user_message' }>): void {
+	const sends = [...sendsInFlight].filter(([send]) => send.sessionId === sessionId)
+	const own = sends.find(([send]) => send.deliveryId === message.deliveryId)
+	// An older server does not name the delivery. The answer to the send shows the message then.
+	if (own === undefined && message.deliveryId === undefined && sends.some(([send]) => send.content === message.content)) return
+	const key = chatMessageKey(message)
+	noteInReads(sessionId, (read) => read.arrived.add(key))
+	const { messages: shown } = useSessionStore.getState()
+	if (!shown.some((m) => chatMessageKey(m) === key)) {
+		const optimistic = shown.find((m) => m.type === 'user_message' && m.messageId === own?.[1])
+		// The one the sender sees keeps its text: when only files are sent, the server has another.
+		const messages = optimistic?.type === 'user_message'
+			? shown.map((m) => (m === optimistic ? { ...message, content: optimistic.content } : m))
+			: [...shown, message]
+		useSessionStore.setState({ messages })
+	}
+	// The server has a message whose sending failed here: the read takes it out of the composer.
+	if (unconfirmedSends.some((send) => send.sessionId === sessionId && send.deliveryId === message.deliveryId)) refreshHistory(sessionId)
+}
+
 const HISTORY_READ_ATTEMPTS = 3
 const HISTORY_READ_PAUSE_MS = 2_000
 
@@ -439,8 +474,9 @@ function refreshHistory(sessionId: SessionId, attempt = 1): void {
 		.then((result) => {
 			// A load that began since reads the chat itself.
 			if (thisGeneration !== loadGeneration) return
-			const messages = unwrap(result).messages.filter(isChatMessage)
-			if (messages.length > 0) showHistory(read, messages)
+			const { messages: listed, revision } = unwrap(result)
+			const messages = listed.filter(isChatMessage)
+			if (messages.length > 0) showHistory(read, messages, revision)
 		})
 		.catch(() => {
 			const readAgain = () => {
@@ -613,6 +649,7 @@ function emptyChat() {
 		activeAgents: new Map(),
 		pendingMessages: new Map(),
 		pendingAttachments: new Map(),
+		sessionState: {},
 	} satisfies Partial<SessionState>
 }
 
@@ -712,12 +749,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 			const session = unwrap(await api.call('sessions.get', { sessionId }, { signal }))
 			if (session.status === 'closed') return null
 
-			// A background read may have asked since the load began; this list is the newer one.
+			// A background read may have asked since the load began.
 			read.order = ++lastReadOrder
-			const { messages } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
+			const { messages, revision } = unwrap(await api.call('user-chat.getMessages', { sessionId }, { signal }))
 			// Pending (unused) uploads
 			const { uploads } = unwrap(await api.call('uploads.listPending', { sessionId }, { signal }))
-			return { session, messages: messages.filter(isChatMessage), uploads }
+			return { session, messages: messages.filter(isChatMessage), revision, uploads }
 		}
 
 		try {
@@ -728,7 +765,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				return
 			}
 
-			const { session, messages, uploads } = loaded
+			const { session, messages, revision, uploads } = loaded
 			const restoredAttachments = new Map<string, PendingAttachment>()
 			for (const upload of uploads) {
 				restoredAttachments.set(upload.uploadId, {
@@ -739,7 +776,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 				})
 			}
 
-			showHistory(read, messages)
+			showHistory(read, messages, revision)
 			failedAttemptShown = null
 			set({
 				status: 'active',
@@ -828,7 +865,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
 		const attempt = ++lastSendAttempt
 		const turnsBefore = conversationTurns
-		sendsInFlight.add(send)
+		sendsInFlight.set(send, messageId)
 
 		// Send via REST API
 		try {
@@ -1226,6 +1263,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 		const { sessionId } = get()
 		if (!sessionId) return
 		const result = await api.call('sessionState.update', { sessionId, updates })
+		if (get().sessionId !== sessionId) return
 		if (result.ok && typeof result.value === 'object' && result.value !== null && 'state' in result.value) {
 			set({ sessionState: (result.value as { state: Record<string, unknown> }).state })
 		}
@@ -1265,6 +1303,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 					// An older server sends no ID. A running read replaces the message, as its list may have it too.
 					set({ messages: [...get().messages, message] })
 				}
+				break
+			}
+
+			case 'userMessage': {
+				if (typeof payload !== 'object' || payload === null || !sessionId) return
+				const p = payload as Record<string, unknown>
+				if (typeof p.messageId !== 'string' || typeof p.content !== 'string' || typeof p.timestamp !== 'number') return
+				showUserMessage(sessionId, {
+					type: 'user_message',
+					messageId: ChatMessageId(p.messageId),
+					content: p.content,
+					timestamp: p.timestamp,
+					...(typeof p.deliveryId === 'string' ? { deliveryId: p.deliveryId } : {}),
+				})
 				break
 			}
 

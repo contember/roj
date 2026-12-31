@@ -2,6 +2,7 @@ import { AgentId } from '~/core/agents/schema.js'
 import { agentEvents } from '~/core/agents/state.js'
 import { withSessionId } from '~/core/events/test-helpers.js'
 import type { DomainEvent, FactoryEventType } from '~/core/events/types.js'
+import { llmEvents } from '~/core/llm/state.js'
 import { SessionId } from '~/core/sessions/schema.js'
 import { sessionEvents } from '~/core/sessions/state.js'
 import type { SessionCreatedEvent } from '~/core/sessions/state.js'
@@ -123,6 +124,21 @@ describe('rewriteEventsForFork', () => {
 		const result = rewriteEventsForFork(events, 0, newSessionId, sourceSessionId)
 		expect(result).toHaveLength(1)
 		expect(result[0].type).toBe('session_created')
+	})
+})
+
+describe('rewriteEventsForFork: cost', () => {
+	it('drops the cost of the copied calls, which the source session paid, and keeps their tokens', () => {
+		const metrics = { promptTokens: 10, completionTokens: 5, totalTokens: 15, latencyMs: 1, model: 'test', cost: 0.5 }
+		const events = [
+			...makeEvents(),
+			withSessionId(sourceSessionId, llmEvents.create('inference_completed', { agentId, consumedMessageIds: [], response: { content: 'Ok', toolCalls: [] }, metrics })),
+			withSessionId(sourceSessionId, llmEvents.create('auxiliary_inference_completed', { agentId, metrics })),
+		]
+
+		const billed = rewriteEventsForFork(events, events.length - 1, newSessionId, sourceSessionId).slice(-2)
+
+		expect(billed).toMatchObject([{ metrics: { ...metrics, cost: undefined } }, { metrics: { ...metrics, cost: undefined } }])
 	})
 })
 

@@ -656,3 +656,21 @@ describe('LoggingLLMProvider with a log that cannot be written', () => {
 		})
 	}
 })
+
+describe('LLMLogger call files', () => {
+	it('keeps the newest 200 calls of a session', async () => {
+		const basePath = join(tmpdir(), `llm-logger-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+		try {
+			const logger = new LLMLogger(createTestConfig({ basePath }))
+			const sessionId = SessionId('test-session-long')
+			const created: LLMCallId[] = []
+			for (let i = 0; i < 203; i++) created.push(await logger.createCall(sessionId, AgentId('agent-1'), createTestRequest()))
+
+			expect(await logger.getCall(sessionId, created[2])).toBeNull()
+			expect(await logger.getCall(sessionId, created[3])).not.toBeNull()
+			expect(await logger.listCalls(sessionId, { limit: 1 })).toMatchObject({ total: 200, calls: [{ id: created[202] }] })
+		} finally {
+			await rm(basePath, { recursive: true, force: true })
+		}
+	})
+})

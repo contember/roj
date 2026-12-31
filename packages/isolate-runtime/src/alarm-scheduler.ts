@@ -62,9 +62,17 @@ export interface AlarmSchedulerStats {
 export interface AlarmScheduler extends Scheduler {
 	/**
 	 * Drain every wake now due, re-arm for the next, then hand each drained key to
-	 * `deliver`. Call from the DO's `alarm()`; returns the keys delivered.
+	 * `deliver`. While a delivery runs, no other alarm can fire, so wakes that come
+	 * due meanwhile are delivered too. Call from the DO's `alarm()`; returns the keys delivered.
 	 */
 	deliverDue(deliver: WakeHandler): Promise<string[]>
+	/**
+	 * Resolves once the wake is stored, not once the alarm is set: a facet's parent cannot answer
+	 * while the facet starts, so a start that waited for the alarm would never end. `flush` settles it.
+	 */
+	wake(key: string, delayMs: number): Promise<void>
+	/** Resolves once the wake is removed; see `wake`. */
+	cancel(key: string): Promise<void>
 	/** Settle the pending alarm writes. Call before an entry point returns. Throws when the slot cannot be written. */
 	flush(): Promise<void>
 	/**
@@ -90,6 +98,12 @@ const DEFAULT_IN_FLIGHT_RETRY_MS = 5 * 60_000
  * can read as fractionally early; without slack that costs an extra round trip.
  */
 const DRAIN_SLACK_MS = 10
+
+/**
+ * How long one drain picks up wakes that come due while its deliveries run. Later ones wait for the
+ * next alarm: an alarm handler has 15 minutes, and the last turn picked up needs most of them.
+ */
+const PICK_UP_MS = 5 * 60_000
 
 /** A key→time map mirrored into KV rows, so it outlives the isolate. */
 function persistedTimes(kv: SyncKvLike, prefix: string) {
@@ -124,10 +138,14 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 	// The retry row brings the alarm back, so the session loads and recovers its agents.
 	const retries = persistedTimes(storage.kv, RETRY_PREFIX)
 	let armedAt: number | undefined
+	/** False from the start of a write of the slot until it is durable, so a flush repeats one that failed. */
+	let isSlotKnown = true
 	let tail: Promise<void> = Promise.resolve()
 	let suspended = 0
 	let drains = 0
 	let delivered = 0
+	/** Drains waiting for a wake to be armed. */
+	const armedListeners = new Set<() => void>()
 
 	const earliest = (): number | undefined => {
 		let min: number | undefined
@@ -139,13 +157,15 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 
 	const applyAlarm = async (): Promise<void> => {
 		const target = earliest()
-		if (target === armedAt) return
+		if (isSlotKnown && target === armedAt) return
+		isSlotKnown = false
 		if (target === undefined) await storage.deleteAlarm()
 		else await storage.setAlarm(target)
-		armedAt = target
 		// Awaiting the write only queues it; sync() is what waits for it to be durable,
 		// and an isolate aborted before that point loses the arm.
 		await storage.sync?.()
+		armedAt = target
+		isSlotKnown = true
 	}
 
 	/** Queue one alarm write. Serialized, because there is only one slot to race over. */
@@ -158,8 +178,41 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 		return next
 	}
 
+	/** For callers that must not wait on the slot. `flush` writes it again after a failure. */
+	const queueReconcile = (): void => void reconcile().catch(() => undefined)
+
 	// A previous isolate may have died between writing rows and committing its alarm.
-	if (wakes.times.size > 0 || retries.times.size > 0) void reconcile().catch(() => undefined)
+	if (wakes.times.size > 0 || retries.times.size > 0) queueReconcile()
+
+	/** Moves every due wake to its retry row, so an eviction from here on delivers it again. */
+	const takeDue = (running: ReadonlyMap<string, unknown>): string[] => {
+		const cutoff = Date.now() + DRAIN_SLACK_MS
+		const due = [...new Set([...wakes.dueBy(cutoff), ...retries.dueBy(cutoff)])].filter(key => !running.has(key))
+		const retryAt = Date.now() + inFlightRetryMs
+		for (const key of due) {
+			wakes.delete(key)
+			retries.set(key, retryAt)
+		}
+		return due
+	}
+
+	/** Resolves when a wake is armed, when the next wake or retry not running comes due, or when a delivery ends. */
+	const nextChange = async (running: ReadonlyMap<string, Promise<void>>): Promise<void> => {
+		const upcoming = [...wakes.times, ...retries.times].filter(([key]) => !running.has(key)).map(([, at]) => at)
+		// Bounded, as a longer delay than a timer takes would fire at once.
+		const delay = Math.min(Math.max(Math.min(...upcoming) - Date.now(), 0), PICK_UP_MS)
+		let stop = () => {}
+		const wakeDue = new Promise<void>(resolve => {
+			const timer = setTimeout(resolve, delay)
+			armedListeners.add(resolve)
+			stop = () => {
+				clearTimeout(timer)
+				armedListeners.delete(resolve)
+			}
+		})
+		await Promise.race([wakeDue, ...running.values()])
+		stop()
+	}
 
 	return {
 		async wake(key: string, delayMs: number): Promise<void> {
@@ -167,13 +220,13 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 			// Synchronous, so the cancel-then-arm pair the SDK issues in one frame
 			// cannot land out of order however long the alarm write takes.
 			wakes.set(key, Date.now() + Math.max(delayMs, 0))
-			await reconcile()
+			queueReconcile()
+			for (const notify of armedListeners) notify()
 		},
 
 		async cancel(key: string): Promise<void> {
 			if (suspended > 0) return
-			if (!wakes.delete(key)) return
-			await reconcile()
+			if (wakes.delete(key)) queueReconcile()
 		},
 
 		async deliverDue(deliver: WakeHandler): Promise<string[]> {
@@ -181,30 +234,47 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 			armedAt = undefined
 			drains += 1
 
-			const cutoff = Date.now() + DRAIN_SLACK_MS
-			const due = [...new Set([...wakes.dueBy(cutoff), ...retries.dueBy(cutoff)])]
-			const retryAt = Date.now() + inFlightRetryMs
-			for (const key of due) {
-				wakes.delete(key)
-				retries.set(key, retryAt)
+			const pickUpUntil = Date.now() + PICK_UP_MS
+			const taken = new Set<string>()
+			const running = new Map<string, Promise<void>>()
+			// Concurrently: one wake runs a whole agent turn, and the slot fires one alarm at a time.
+			const start = (key: string): void => {
+				delivered += 1
+				taken.add(key)
+				running.set(key, (async () => {
+					// A handler that throws at once must not end before `running` holds the key, which nothing would remove then.
+					await null
+					try {
+						await deliver(key)
+						retries.delete(key)
+					} catch {
+						// The handler owns its error reporting. The retry row stays, so the wake is delivered again.
+					}
+					running.delete(key)
+				})())
 			}
 
+			const due = takeDue(running)
 			// Re-arm before dispatching: a wake that runs long, or throws, must not
 			// strand the ones behind it.
 			await reconcile()
+			for (const key of due) start(key)
 
-			// Concurrently: one wake runs a whole agent turn, and the slot fires one alarm at a time.
-			await Promise.all(due.map(async key => {
-				delivered += 1
-				try {
-					await deliver(key)
-					retries.delete(key)
-				} catch {
-					// The handler owns its error reporting. The retry row stays, so the wake is delivered again.
+			while (running.size > 0) {
+				if (Date.now() >= pickUpUntil) {
+					await Promise.all(running.values())
+					break
 				}
-			}))
-			if (due.length > 0) await reconcile()
-			return due
+				const meanwhile = takeDue(running)
+				if (meanwhile.length > 0) {
+					queueReconcile()
+					for (const key of meanwhile) start(key)
+					continue
+				}
+				await nextChange(running)
+			}
+			if (taken.size > 0) await reconcile()
+			return [...taken]
 		},
 
 		async flush(): Promise<void> {
@@ -215,7 +285,7 @@ export function createAlarmScheduler(host: AlarmSchedulerHost): AlarmScheduler {
 				await seen
 			}
 			// A failed write leaves rows the slot does not cover. Try once more, and let a second failure surface.
-			if (earliest() !== armedAt) await reconcile()
+			if (!isSlotKnown || earliest() !== armedAt) await reconcile()
 		},
 
 		async suspend<T>(fn: () => Promise<T>): Promise<T> {

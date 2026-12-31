@@ -149,8 +149,11 @@ export interface CompactionResult {
 // History Offloader
 // ============================================================================
 
+/** Where offloaded history lands in the session directory by default. */
+export const HISTORY_DIR = '.history'
+
 /** Default path prefix for offloaded history */
-export const DEFAULT_HISTORY_PATH_PREFIX = '/session/.history/'
+export const DEFAULT_HISTORY_PATH_PREFIX = `/session/${HISTORY_DIR}/`
 
 /**
  * Interface for offloading conversation history to files.

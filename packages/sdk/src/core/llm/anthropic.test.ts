@@ -856,3 +856,44 @@ describe('AnthropicProvider error response', () => {
 		expect(JSON.parse(result.error.providerError?.body ?? '')).toEqual({ type: 'invalid_request_error', message: 'image exceeds 5 MB maximum' })
 	})
 })
+
+describe('AnthropicProvider usage and cost', () => {
+	const metricsOf = async (model: string, usage: Record<string, unknown>) => {
+		const provider = new AnthropicProvider({
+			apiKey: 'test-key',
+			imageProcessor: { resolveContent: async (content) => content },
+			fetch: async () => Response.json({ id: 'msg_1', type: 'message', role: 'assistant', model, stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage }),
+		})
+		const result = await provider.inference({ messages: [LLMMessageFactory.user('hi')], model: ModelId(model), systemPrompt: '' })
+		if (!result.ok) throw new Error(result.error.message)
+		return result.value.metrics
+	}
+
+	test('counts the cached part of the prompt as prompt tokens', async () => {
+		const metrics = await metricsOf('claude-sonnet-4-5', { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 })
+
+		expect(metrics).toMatchObject({ promptTokens: 1210, completionTokens: 5, totalTokens: 1215, cachedTokens: 1000, cacheWriteTokens: 200 })
+	})
+
+	test('charges a cache write by how long the entry lives', async () => {
+		const written = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 }
+
+		expect((await metricsOf('claude-sonnet-4-5', written)).cost).toBeCloseTo(3.75, 6)
+		expect((await metricsOf('claude-sonnet-4-5', { ...written, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_000_000 } })).cost).toBeCloseTo(6, 6)
+		expect((await metricsOf('claude-sonnet-4-5', { ...written, cache_creation: { ephemeral_5m_input_tokens: 400_000, ephemeral_1h_input_tokens: 600_000 } })).cost).toBeCloseTo(5.1, 6)
+	})
+
+	test('prices a model by its version', async () => {
+		const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000 }
+
+		expect((await metricsOf('claude-opus-4-6', usage)).cost).toBeCloseTo(30.5, 6)
+		expect((await metricsOf('claude-opus-5-6', usage)).cost).toBeCloseTo(24.2, 6)
+		expect((await metricsOf('claude-fable-5-1', usage)).cost).toBeCloseTo(60.25, 6)
+		expect((await metricsOf('claude-unknown-9', usage)).cost).toBeUndefined()
+	})
+
+	test('uses the higher prices of a long prompt when cached tokens make it long', async () => {
+		expect((await metricsOf('claude-haiku-5-5', { input_tokens: 100_000, output_tokens: 0 })).cost).toBeCloseTo(0.01, 6)
+		expect((await metricsOf('claude-haiku-5-5', { input_tokens: 100_000, output_tokens: 0, cache_read_input_tokens: 100_000 })).cost).toBeCloseTo(0.055, 6)
+	})
+})

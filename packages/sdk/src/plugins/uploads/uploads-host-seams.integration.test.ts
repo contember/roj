@@ -13,7 +13,7 @@ import { silentLogger } from '~/lib/logger/logger.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import { limitsGuardPlugin, selectAgentCounters } from '~/plugins/limits-guard/plugin.js'
 import { selectSessionStats } from '~/plugins/session-stats/index.js'
-import { createTestPreset, TestHarness, type TestSession } from '~/testing/index.js'
+import { createTestPreset, TestHarness, TestSession } from '~/testing/index.js'
 import { createNodePlatform } from '~/testing/node-platform.js'
 import { type UploadsPluginConfig, uploadsPlugin } from './plugin.js'
 import { type Preprocessor, type PreprocessorContext, PreprocessorRegistry, type PreprocessorResult } from './preprocessor.js'
@@ -449,6 +449,27 @@ describe('uploads.delete with a blob store', () => {
 			expect(deleted.ok).toBe(true)
 			expect(blobStore.released).toEqual([['blob-original', 'blob-preview-1']])
 			expect(await readMetadata(fixture.dataFileStore, session, uploadId)).toMatchObject({ status: 'deleted' })
+		} finally {
+			await fixture.cleanup()
+		}
+	})
+
+	it('leaves the blobs of a copied upload to the session the fork came from', async () => {
+		const blobStore = new MemoryBlobStore()
+		blobStore.blobs.set('blob-original', new Uint8Array([1, 2, 3]))
+		const fixture = createFixture({ preprocessorRegistry: registryWith(hostPreprocessor([])), blobStore })
+		try {
+			const session = await fixture.harness.createSession('test')
+			await pauseEntryAgent(session)
+			const uploadId = await registerReady(fixture, session)
+
+			const forked = await fixture.harness.sessionManager.forkSession(session.sessionId, (await session.getEvents()).length - 1)
+			if (!forked.ok) throw new Error(forked.error.message)
+
+			const fork = new TestSession(forked.value, fixture.harness).getPluginState<UploadsState>('uploads')
+			expect(fork?.pending.map((upload) => String(upload.uploadId))).toEqual([uploadId])
+			expect(fork?.blobRefs).toEqual({})
+			expect(session.getPluginState<UploadsState>('uploads')?.blobRefs).toEqual({ [uploadId]: ['blob-original', 'blob-preview-1'] })
 		} finally {
 			await fixture.cleanup()
 		}

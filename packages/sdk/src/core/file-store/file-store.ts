@@ -21,9 +21,10 @@ import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { EVENTS_DIR, SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import { containmentOf, isUnder } from '~/core/file-store/containment.js'
 import type { SessionEnvironment } from '~/core/sessions/session-environment.js'
-import type { FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
+import type { ByteRange, FileEntry, FileStore, ScopeOptions, WriteOptions } from '~/core/file-store/types.js'
 import { confineFs, type FileSystem, type WalkEntry } from '~/platform/fs.js'
 import { replaceViaRename } from '~/platform/replace-file.js'
+import { readFileRange } from '~/lib/utils/fs-batch.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { Result } from '~/lib/utils/result.js'
 
@@ -108,12 +109,15 @@ export class SessionFileStore implements FileStore {
 	}
 
 	async read(path: string): Promise<Result<string, string>>
-	async read(path: string, opts: { type: 'buffer' }): Promise<Result<Buffer, string>>
-	async read(path: string, opts?: { type: 'buffer' }): Promise<Result<string | Buffer, string>> {
+	async read(path: string, opts: { type: 'buffer'; range?: ByteRange }): Promise<Result<Buffer, string>>
+	async read(path: string, opts?: { type: 'buffer'; range?: ByteRange }): Promise<Result<string | Buffer, string>> {
 		const resolved = await this.resolveContained(path, 'follow')
 		if (!resolved.ok) return resolved
 
 		try {
+			if (opts?.range !== undefined) {
+				return Ok(await readFileRange(this.confined, resolved.value, opts.range.offset, opts.range.length))
+			}
 			if (opts?.type === 'buffer') {
 				return Ok(await this.confined.readFile(resolved.value))
 			}

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import z from 'zod/v4'
 import { MemoryEventStore } from '~/core/events/memory.js'
 import type { DomainEvent } from '~/core/events/types.js'
 import type { SessionId } from '~/core/sessions/schema.js'
@@ -93,4 +94,45 @@ describe('an answer to a question that was already answered', () => {
 		expect(await again(['red'])).toMatchObject(conflict)
 		expect(await again(['red', 'blue'])).toEqual({ ok: true, value: {} })
 	})
+})
+
+it('raises the revision of the message list with every change, and keeps it over a restart', async () => {
+	const eventStore = new MemoryEventStore()
+	const harness = new TestHarness({ presets: [createTestPreset()], eventStore })
+	const restarted = new TestHarness({ presets: [createTestPreset()], eventStore })
+	try {
+		const session = await harness.createSession('test')
+		const agentId = session.getEntryAgentId()
+		if (!agentId) throw new Error('Expected entry agent')
+		await session.pauseAgent(agentId, 'Nothing else changes the list')
+		const listSchema = z.object({ messages: z.array(z.unknown()), revision: z.number() })
+		const list = async () => {
+			const result = await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })
+			if (!result.ok) throw new Error(result.error.message)
+			return listSchema.parse(result.value)
+		}
+		const revisions = [(await list()).revision]
+		for (const change of [
+			() => session.callPluginMethod('user-chat.sendMessage', { agentId, content: 'Hello' }),
+			() => session.callPluginMethod('user-chat.tellUser', { agentId, message: 'Hi', format: 'text' }),
+			() => session.callPluginMethod('user-chat.askQuestion', { agentId, question: 'Which?', inputType: { type: 'text' } }),
+			async () => {
+				const [{ messageId: questionId }] = await session.getEventsByType(userChatEvents, 'user_question_asked')
+				return session.callPluginMethod('user-chat.answerQuestion', { agentId, questionId, answer: 'Blue' })
+			},
+		]) {
+			expect((await change()).ok).toBe(true)
+			revisions.push((await list()).revision)
+		}
+		expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b))
+
+		const before = await list()
+		await harness.shutdown()
+		const reopened = await restarted.sessionManager.getSession(session.sessionId)
+		if (!reopened.ok) throw new Error(reopened.error.message)
+		expect(await reopened.value.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual({ ok: true, value: before })
+	} finally {
+		await harness.shutdown()
+		await restarted.shutdown()
+	}
 })

@@ -49,6 +49,60 @@ class GatedSpawnEventStore extends MemoryEventStore {
 }
 
 describe('agents plugin', () => {
+	describe('rewind', () => {
+		it('refuses an agent that is working, also when it was paused during the call, and takes it once it stopped', async () => {
+			let answer = () => {}
+			const answered = new Promise<void>((resolve) => { answer = resolve })
+			let calls = 0
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				mockHandler: async () => {
+					if (++calls === 2) await answered
+					return { content: `Answer ${calls}`, toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }
+				},
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('First')
+			const agentId = session.getEntryAgentId()!
+			const agent = () => session.state.agents.get(agentId)!
+			const rewind = () => session.callPluginMethod('agents.rewind', { agentId, messageIndex: 0 })
+			await session.sendMessage('Second')
+			while (agent().status !== 'inferring') await Bun.sleep(5)
+
+			expect(await rewind()).toMatchObject({ ok: false, error: { message: expect.stringContaining('Agent is working') } })
+			await session.pauseAgent(agentId, 'Stop')
+			expect((await rewind()).ok).toBe(false)
+
+			answer()
+			while (agent().pendingMessages.length > 0) await Bun.sleep(5)
+			expect((await rewind()).ok).toBe(true)
+			expect(agent().conversationHistory).toEqual([])
+
+			await harness.shutdown()
+		})
+
+		it('refuses to cut between a tool call and its result', async () => {
+			const harness = new TestHarness({
+				presets: [createTestPreset()],
+				llmProvider: MockLLMProvider.withSequence([
+					{ toolCalls: [{ id: ToolCallId('tc1'), name: 'tell_user', input: { message: 'Hi!' } }] },
+					{ content: 'Done', toolCalls: [] },
+				]),
+			})
+			const session = await harness.createSession('test')
+			await session.sendAndWaitForIdle('Hello')
+			const agentId = session.getEntryAgentId()!
+			const roles = session.state.agents.get(agentId)!.conversationHistory.map((message) => message.role)
+			expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant'])
+
+			const between = await session.callPluginMethod('agents.rewind', { agentId, messageIndex: 2 })
+			expect(between).toMatchObject({ ok: false, error: { message: expect.stringContaining('tool result') } })
+			expect((await session.callPluginMethod('agents.rewind', { agentId, messageIndex: 1 })).ok).toBe(true)
+
+			await harness.shutdown()
+		})
+	})
+
 	// =========================================================================
 	// start_<agent> tool
 	// =========================================================================

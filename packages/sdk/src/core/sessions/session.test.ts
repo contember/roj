@@ -1898,6 +1898,7 @@ describe('a resume after the provider rejected the turn', () => {
 		expect(pendingContent([...turn, ...failedWith('rate_limit', 429), resumed])).toEqual([image])
 		expect(pendingContent([...turn, ...failedWith('network_error'), resumed])).toEqual([image])
 		expect(pendingContent([...turn, ...failedWith('invalid_request', 401), resumed])).toEqual([image])
+		expect(pendingContent([...turn, ...failedWith('invalid_request', 404), resumed])).toEqual([image])
 		// No provider answered: e.g. a routing error raised before any request went out.
 		expect(pendingContent([...turn, ...failedWith('invalid_request'), resumed])).toEqual([image])
 	})

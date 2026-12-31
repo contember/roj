@@ -36,6 +36,7 @@ import { SESSION_LOG_FILE } from '~/core/events/session-record.js'
 import type { Logger } from '~/lib/logger/logger.js'
 import { createSessionLogger } from '~/lib/logger/session-log.js'
 import { SandboxLayout, SandboxError } from '~/lib/sandbox/layout.js'
+import { copyUnlessRefused } from '~/lib/utils/fs-copy.js'
 import { withDeadline } from '~/lib/utils/concurrency.js'
 import { TeeLogger } from '~/lib/logger/tee.js'
 import { confineFs } from '~/platform/fs.js'
@@ -44,14 +45,19 @@ import { isLiveScheduler } from '~/platform/scheduler.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import type { SpawnableAgentInfo } from '~/plugins/agents/index.js'
+import { HISTORY_DIR } from '~/plugins/context-compact/context-compactor.js'
 import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
 import type { ServicePidRegistry } from '~/plugins/services/pid-registry.js'
 import type { PortPool } from '~/plugins/services/port-pool.js'
 import type { ServiceConfig } from '~/plugins/services/schema.js'
 import type { ExtraBind } from '~/plugins/shell/plugin.js'
+import { RESULTS_DIR } from '~/plugins/result-eviction/plugin.js'
 import { selectSessionStats, type SessionStatsState } from '~/plugins/session-stats/index.js'
+import { copyInjectedResources, type ForkedDirectories, moveInjectedResource } from '~/plugins/resources/fork.js'
+import { copyUploads, markUploadInherited } from '~/plugins/uploads/fork.js'
 import type { PreprocessorRegistry } from '~/plugins/uploads/preprocessor.js'
 import type { UploadBlobStore } from '~/plugins/uploads/source.js'
+import { USER_MESSAGES_DIR } from '~/plugins/user-chat/schema.js'
 import { sandboxedPresets } from '~/user-config.js'
 import { EventStore, SessionOwnershipLostError } from '../events/event-store.js'
 import { createApplyEvent } from './apply-event.js'
@@ -61,6 +67,9 @@ import type { SessionStoreOptions } from './session-store.js'
 import type { SessionEnvironment } from './session-environment.js'
 import { Session, type SessionReopenRegistration, type UserOutputCallback } from './session.js'
 import { SessionRuntimeActivityController, SessionRuntimeUnavailableError } from './runtime-activity.js'
+
+/** Full texts of what the history of a session shows only in part. */
+const FULL_TEXT_DIRS = [USER_MESSAGES_DIR, RESULTS_DIR, HISTORY_DIR]
 
 const NOT_RESUMED_MESSAGE = 'Not resumed: the session holds its interrupted work until a new message or an explicit resume'
 
@@ -740,7 +749,13 @@ export class SessionManager {
 		const newWorkspaceDir = rawWorkspaceDir?.replace('{sessionId}', String(newSessionId))
 
 		// Rewrite events for the fork
+		const newSessionDir = this.getSessionDir(newSessionId)
+		const directories: ForkedDirectories = {
+			source: { sessionId: sourceSessionId, sessionDir: this.getSessionDir(sourceSessionId), workspaceDir: sourceWorkspaceDir },
+			target: { sessionId: newSessionId, sessionDir: newSessionDir, workspaceDir: newWorkspaceDir },
+		}
 		let forkedEvents = rewriteEventsForFork(sourceEvents, eventIndex, newSessionId, sourceSessionId)
+			.map((event) => moveInjectedResource(markUploadInherited(event), directories))
 
 		// Update workspaceDir in session_created if it changed
 		if (newWorkspaceDir !== sourceWorkspaceDir) {
@@ -757,8 +772,15 @@ export class SessionManager {
 		const forkPromise = Promise.resolve().then(async () => {
 			await this.assertSandboxUsable(newSessionId, preset, newWorkspaceDir)
 			this.assertAdmission(tenure)
-			await this.eventStore.appendBatch(newSessionId, forkedEvents)
-			await this.copyStoredContent(sourceSessionId, newSessionId)
+			try {
+				// Before the events: a fork whose files could not be copied must not stay as a session.
+				await this.copyStoredContent(sourceSessionId, newSessionId, forkedEvents)
+				await copyInjectedResources({ fs: this.platform.fs, events: sourceEvents.slice(0, eventIndex + 1), directories, logger: this.logger })
+				await this.eventStore.appendBatch(newSessionId, forkedEvents)
+			} catch (error) {
+				await this.platform.fs.rm(newSessionDir, { recursive: true, force: true }).catch(() => {})
+				throw error
+			}
 			this.assertAdmission(tenure)
 			const plugins = this.buildPlugins(preset)
 			const composedReducer = createApplyEvent(plugins)
@@ -1748,16 +1770,24 @@ export class SessionManager {
 		return entry.unloadPromise
 	}
 
-	/** The forked history refers to documents and images in the source's store; they are content-addressed, so a copy never conflicts. */
-	private async copyStoredContent(sourceSessionId: SessionId, targetSessionId: SessionId): Promise<void> {
+	/** Copies the files of the source session that the forked history refers to. */
+	private async copyStoredContent(sourceSessionId: SessionId, targetSessionId: SessionId, events: DomainEvent[]): Promise<void> {
+		const sourceSessionDir = this.getSessionDir(sourceSessionId)
 		const targetSessionDir = this.getSessionDir(targetSessionId)
-		const fs = confineFs(this.platform.fs, [this.getSessionDir(sourceSessionId), targetSessionDir], { links: 'refuse' })
-		for (const dir of [DOCUMENTS_DIR, IMAGES_DIR]) {
-			const sourceDir = join(this.getSessionDir(sourceSessionId), dir)
-			if (!(await fs.exists(sourceDir))) continue
-			await fs.mkdir(targetSessionDir, { recursive: true })
-			await fs.cp(sourceDir, join(targetSessionDir, dir), { recursive: true })
+		const fs = confineFs(this.platform.fs, [sourceSessionDir, targetSessionDir], { links: 'refuse' })
+		const copyDirectory = async (dir: string): Promise<void> => {
+			const sourceDir = join(sourceSessionDir, dir)
+			if (!(await fs.exists(sourceDir))) return
+			const targetDir = join(targetSessionDir, dir)
+			await fs.mkdir(targetDir, { recursive: true })
+			for (const name of await fs.readdir(sourceDir)) {
+				const entry = join(sourceDir, name)
+				await copyUnlessRefused(this.logger, entry, () => fs.cp(entry, join(targetDir, name), { recursive: true }))
+			}
 		}
+		for (const dir of [DOCUMENTS_DIR, IMAGES_DIR]) await copyDirectory(dir)
+		for (const dir of FULL_TEXT_DIRS) await copyUnlessRefused(this.logger, join(sourceSessionDir, dir), () => copyDirectory(dir))
+		await copyUploads({ fs, sourceSessionDir, targetSessionDir, targetSessionId, events, logger: this.logger })
 	}
 
 	/**

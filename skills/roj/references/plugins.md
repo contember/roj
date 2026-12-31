@@ -62,6 +62,8 @@ Each hook returns `null` (continue) or an action:
 | `afterToolCall` | `{ action: 'modify', result }` \| `{ action: 'pause' }` |
 | `onComplete` / `onError` | `{ action: 'pause' }` |
 
+`skip` commits the turn with the given response, as if the model had written it: the input goes to the history and is consumed.
+
 Hook context extends plugin context with `agentId`, `agentState`, `agentConfig`, and hook-specific fields (`pendingMessages`, `response`, `toolCall`, `result`, `error`).
 
 Session hooks: `onSessionReady` (after init + deps) and `onSessionClose`. They fire

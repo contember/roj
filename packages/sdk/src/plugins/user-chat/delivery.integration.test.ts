@@ -229,11 +229,11 @@ describe('user-chat delivery receipts', () => {
 			{ type: 'user_message', messageId: 'm1', deliveryId: 'chosen', content: 'Same', timestamp: expect.any(Number) },
 			{ type: 'user_message', messageId: 'm2', content: 'Same', timestamp: expect.any(Number) },
 		]
-		expect(await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual({ ok: true, value: { messages: expected } })
+		expect(await session.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toMatchObject({ ok: true, value: { messages: expected } })
 		await owner.shutdown()
 
 		const reloaded = await harness(store).openSession(session.sessionId)
-		expect(await reloaded.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toEqual({ ok: true, value: { messages: expected } })
+		expect(await reloaded.callPluginMethod('user-chat.getMessages', { sessionId: session.sessionId })).toMatchObject({ ok: true, value: { messages: expected } })
 	})
 
 	it('gives whoever reads an ID in the chat no way to change its message or to add another one', async () => {

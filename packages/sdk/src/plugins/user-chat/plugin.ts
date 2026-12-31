@@ -12,7 +12,7 @@
 import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
-import { createDomainError, type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
+import { AgentErrors, createDomainError, type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
 import { createEventsFactory } from "~/core/events/types.js";
 import { estimateTokens, truncateByTokens } from "~/core/llm/tokens.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
@@ -32,6 +32,7 @@ import {
 	ChatMessageId,
 	chatMessageIdSchema,
 	generateChatMessageId,
+	USER_MESSAGES_DIR,
 } from "./schema.js";
 
 // ============================================================================
@@ -160,6 +161,7 @@ export interface PendingAnswerRecord {
 export interface UserChatState {
 	acceptedDeliveries?: Map<string, { fingerprint: string; messageId: ChatMessageId }>;
 	messages: ChatMessage[];
+	/** Grows with every event that changes `messages`, the same way on a replay, so it is also the revision of the list. */
 	counter: number;
 	pendingInbound: PendingInboundMessage[];
 	/** Immutable answer payloads retained only until dequeue consumption. */
@@ -713,6 +715,8 @@ export const userChatPlugin = definePlugin("user-chat")
 			messageId: chatMessageIdSchema,
 			content: z.string(),
 			timestamp: z.number(),
+			/** Of the `sendMessage` that brought it, so its sender knows it. */
+			deliveryId: z.string().optional(),
 		}),
 	})
 	.notification("askUser", {
@@ -832,6 +836,8 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (!agentId) {
 					throw new Error("No agent available");
 				}
+				// Stored for an agent that does not exist, the message would never be read.
+				if (!ctx.getSessionState().agents.has(agentId)) return Err(AgentErrors.notFound(String(agentId)));
 
 				// Hard limit
 				const tokenCount = estimateTokens(input.content);
@@ -856,7 +862,7 @@ export const userChatPlugin = definePlugin("user-chat")
 						? truncateByTokens(input.content, MESSAGE_TRUNCATION_TARGET)
 						: null;
 				if (truncation) {
-					const filePath = `.user-messages/${messageId}.md`;
+					const filePath = `${USER_MESSAGES_DIR}/${messageId}.md`;
 					const writeResult = await ctx.files.session.write(
 						filePath,
 						input.content,
@@ -889,7 +895,13 @@ export const userChatPlugin = definePlugin("user-chat")
 					}),
 				);
 				// Shows a host's message in an open chat. It reaches the sender before this result: dedupe by `messageId` on both.
-				ctx.notify("userMessage", { sessionId: ctx.sessionId, messageId, content, timestamp });
+				ctx.notify("userMessage", {
+					sessionId: ctx.sessionId,
+					messageId,
+					content,
+					timestamp,
+					...(input.deliveryId !== undefined && { deliveryId: input.deliveryId }),
+				});
 				// After the message lands, so the resumed agent answers it rather than only its old work.
 				const released = await releaseHold();
 				if (!released.ok) return released;
@@ -936,6 +948,8 @@ export const userChatPlugin = definePlugin("user-chat")
 				if (unread) ctx.scheduleAgent(unread.agentId);
 				return Ok({});
 			}
+			if (asked === undefined) return Err(ValidationErrors.invalid(`Question not found: ${input.questionId}`));
+			if (!ctx.getSessionState().agents.has(input.agentId)) return Err(AgentErrors.notFound(String(input.agentId)));
 			const { inFlightAnswers } = ctx.pluginContext;
 			const inFlight = inFlightAnswers.get(input.questionId);
 			if (inFlight) return isSameAnswer(inFlight.answer, input.answer) ? inFlight.promise : Err(answerConflict());
@@ -969,9 +983,12 @@ export const userChatPlugin = definePlugin("user-chat")
 		}),
 		output: z.object({
 			messages: z.array(z.unknown()),
+			/** Higher in a newer list of the same session. An older server sends none. */
+			revision: z.number().int().optional(),
 		}),
 		handler: async (ctx) => {
-			return Ok({ messages: ctx.pluginState.messages });
+			const { messages, counter } = ctx.pluginState;
+			return Ok({ messages, revision: counter });
 		},
 	})
 	.dequeue({

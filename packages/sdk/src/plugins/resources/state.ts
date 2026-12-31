@@ -16,6 +16,8 @@ export const resourceEvents = createEventsFactory({
 	},
 })
 
+export type ResourceInjectedEvent = (typeof resourceEvents)['Events']['resource_injected']
+
 export interface InjectedResource {
 	resourceId: string
 	slug?: string

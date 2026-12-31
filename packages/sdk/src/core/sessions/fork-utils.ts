@@ -1,12 +1,19 @@
 import type { DomainEvent, FactoryEventType } from '~/core/events/types.js'
+import type { llmEvents } from '~/core/llm/state.js'
 import type { SessionId } from '~/core/sessions/schema.js'
 import type { toolEvents } from '~/core/tools/state.js'
 import type { SessionCreatedEvent } from './state.js'
 import { isSessionCreatedEvent } from './state.js'
 
+type BilledEvent = (typeof llmEvents)['Events']['inference_completed' | 'auxiliary_inference_completed']
+
+const isBilledEvent = (event: DomainEvent): event is BilledEvent =>
+	event.type === 'inference_completed' || event.type === 'auxiliary_inference_completed'
+
 /**
  * Rewrite events for a fork: slice to eventIndex (inclusive), rewrite sessionId,
- * and add forkedFrom to the session_created event.
+ * add forkedFrom to the session_created event, and drop the cost of copied calls:
+ * they were paid for in the source session. Their tokens stay, as limits count them.
  */
 export function rewriteEventsForFork(
 	sourceEvents: DomainEvent[],
@@ -23,6 +30,9 @@ export function rewriteEventsForFork(
 				sessionId: newSessionId,
 				forkedFrom: { sessionId: sourceSessionId, eventIndex },
 			} satisfies SessionCreatedEvent
+		}
+		if (isBilledEvent(event)) {
+			return { ...event, sessionId: newSessionId, metrics: { ...event.metrics, cost: undefined } } satisfies BilledEvent
 		}
 		return { ...event, sessionId: newSessionId }
 	})

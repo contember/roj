@@ -23,6 +23,7 @@ import {
 	formatFlatListing,
 	formatTreeRecursive,
 	loadGitignoreViaStore,
+	readLinesOfLargeFile,
 	type TreeEntry,
 } from './helpers.js'
 import { listDirectory, listDirectoryRecursive, ListingError, preventTraversal } from './listing.js'
@@ -35,7 +36,7 @@ import { listDirectory, listDirectoryRecursive, ListingError, preventTraversal }
  * Session-wide filesystem configuration.
  */
 export interface FilesystemPresetConfig {
-	/** Maximum file size to read (bytes) - files larger than this are rejected (default: 10MB) */
+	/** Maximum file size to read at once (bytes); a larger file is only read by `offset` and `maxLines` (default: 10MB) */
 	maxReadSize?: number
 	/** Allowed file extensions (empty = all allowed) */
 	allowedExtensions?: string[]
@@ -107,6 +108,15 @@ const replaceInFileInputSchema = z.object({
 	expectedOccurrences: z.number().int().min(1).optional().describe('Expected number of occurrences. Aborts if actual count differs.'),
 })
 
+/** Null when the bytes are not UTF-8: a lenient decode would replace them, and writing the text back would lose them. */
+function decodeUtf8(bytes: Uint8Array): string | null {
+	try {
+		return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+	} catch {
+		return null
+	}
+}
+
 // ============================================================================
 // Filesystem Plugin
 // ============================================================================
@@ -176,8 +186,21 @@ export const filesystemPlugin = definePlugin('filesystem')
 						])
 					}
 
-					// Reject files that are too large to read into memory
+					// Files that are too large to read into memory
+					const hasExplicitRange = input.offset !== undefined || input.maxLines !== undefined
 					if ((stats.size ?? 0) > maxReadSize) {
+						if (hasExplicitRange) {
+							const section = await readLinesOfLargeFile(fileStore, input.path, { offset: input.offset ?? 0, maxLines: input.maxLines }, maxReadSize)
+							if (!section.ok) return Err({ message: section.error, recoverable: false })
+							const { content, truncated, isBinary } = section.value
+							if (isBinary) return Ok(JSON.stringify({ path: input.path, type: 'binary', size: stats.size }, null, 2))
+							const shortened = truncateByTokens(content, contentTokenBudget)
+							return Ok(JSON.stringify(
+								{ content: shortened?.content ?? content, size: stats.size, ...(truncated || shortened ? { truncated: true } : {}) },
+								null,
+								2,
+							))
+						}
 						return Err({
 							message: `File is too large (${stats.size} bytes, max ${maxReadSize}). Use offset and maxLines to read specific sections.`,
 							recoverable: true,
@@ -198,7 +221,6 @@ export const filesystemPlugin = definePlugin('filesystem')
 					}
 
 					let content = rawContent
-					const hasExplicitRange = input.offset !== undefined || input.maxLines !== undefined
 					const lines = content.split('\n')
 					const totalLines = lines.length
 
@@ -368,14 +390,25 @@ export const filesystemPlugin = definePlugin('filesystem')
 						const denied = checkDeniedPaths(input.path, deniedPaths)
 						if (!denied.ok) return denied
 
+						// Between every two characters, so never what the agent meant.
+						if (input.searchValue === '') {
+							return Err({ message: 'searchValue must not be empty', recoverable: true })
+						}
+
 						const fileStore = context.files
 
-						const readResult = await fileStore.read(input.path)
+						const readResult = await fileStore.read(input.path, { type: 'buffer' })
 						if (!readResult.ok) {
 							return Err({ message: readResult.error, recoverable: false })
 						}
 
-						const content = readResult.value as string
+						const content = decodeUtf8(readResult.value)
+						if (content === null) {
+							return Err({
+								message: `'${input.path}' is not UTF-8 text, so replacing would damage it. Edit it with a tool that knows its encoding.`,
+								recoverable: true,
+							})
+						}
 						const parts = content.split(input.searchValue)
 						const occurrences = parts.length - 1
 

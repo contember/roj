@@ -1,5 +1,8 @@
 import z from 'zod/v4'
 
+/** Full texts of the messages that were cut, in the session directory. */
+export const USER_MESSAGES_DIR = '.user-messages'
+
 export const chatMessageIdSchema = z.string().brand('ChatMessageId')
 
 export type ChatMessageId = z.infer<typeof chatMessageIdSchema>

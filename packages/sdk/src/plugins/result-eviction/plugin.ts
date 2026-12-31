@@ -22,6 +22,9 @@ export interface EvictionAgentConfig {
 	config?: EvictionConfig
 }
 
+/** Full texts of the results that were cut, in the session directory. */
+export const RESULTS_DIR = '.results'
+
 const DEFAULT_MAX_TOKENS = 20_000
 
 const isKeptWhole = (item: ChatMessageContentItem): boolean => item.type === 'image_url' || item.type === 'document'
@@ -63,7 +66,7 @@ export const resultEvictionPlugin = definePlugin('result-eviction')
 
 		// Write full text to file via FileStore
 		const fileName = `${ctx.toolCall.id}.txt`
-		const filePath = `.results/${fileName}`
+		const filePath = `${RESULTS_DIR}/${fileName}`
 		const writeResult = await ctx.files.session.write(filePath, text)
 		if (!writeResult.ok) {
 			// Keep the untruncated result rather than point the agent at a file that was never written.

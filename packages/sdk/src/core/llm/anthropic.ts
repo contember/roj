@@ -104,6 +104,8 @@ interface AnthropicMessageResponse {
 		output_tokens: number
 		cache_creation_input_tokens?: number
 		cache_read_input_tokens?: number
+		/** How `cache_creation_input_tokens` divides by the lifetime of the entries. */
+		cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
 	}
 }
 
@@ -293,15 +295,40 @@ const ANTHROPIC_PREFIX = 'anthropic/'
 /** Known Anthropic model prefixes (without vendor prefix) */
 const ANTHROPIC_MODEL_PREFIXES = ['claude-']
 
-/** Per-million-token pricing: [input, output] */
-const ANTHROPIC_PRICING: Record<string, [input: number, output: number]> = {
-	'haiku': [1.00, 5.00],
-	'sonnet': [3.00, 15.00],
-	'opus': [5.00, 25.00],
+interface AnthropicPrice {
+	input: number
+	output: number
+	cacheRead: number
+	/** Prices of a request whose whole prompt is longer than `promptTokens`. */
+	above?: { promptTokens: number; input: number; output: number; cacheRead: number }
 }
-/** Cache read = 10% of input price, cache write (5min ephemeral) = 125% of input price */
-const CACHE_READ_MULTIPLIER = 0.1
-const CACHE_WRITE_MULTIPLIER = 1.25
+
+/** Prices per million tokens. The first name the model ID contains decides, so a version stands before its family. */
+const ANTHROPIC_PRICING: ReadonlyArray<[name: string, price: AnthropicPrice]> = [
+	['fable-5-2', { input: 8, output: 40, cacheRead: 0.2 }],
+	['mythos-5-2', { input: 8, output: 40, cacheRead: 0.2 }],
+	['fable-5-1', { input: 10, output: 50, cacheRead: 0.25 }],
+	['mythos-5-1', { input: 10, output: 50, cacheRead: 0.25 }],
+	['fable', { input: 10, output: 50, cacheRead: 1 }],
+	['mythos', { input: 10, output: 50, cacheRead: 1 }],
+	['opus-5-6', { input: 4, output: 20, cacheRead: 0.2 }],
+	['opus-5-5', { input: 4, output: 20, cacheRead: 0.2 }],
+	['opus', { input: 5, output: 25, cacheRead: 0.5 }],
+	['sonnet-5-6', { input: 2, output: 10, cacheRead: 0.1 }],
+	['sonnet-5-5', { input: 2, output: 10, cacheRead: 0.1 }],
+	['sonnet-5', { input: 2, output: 10, cacheRead: 0.2 }],
+	['sonnet', { input: 3, output: 15, cacheRead: 0.3 }],
+	['haiku-5-5', { input: 0.1, output: 0.5, cacheRead: 0.01, above: { promptTokens: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05 } }],
+	['haiku', { input: 1, output: 5, cacheRead: 0.1 }],
+]
+/** Writing to the cache costs a multiple of the input price, by how long the entry lives. */
+const CACHE_WRITE_5M_MULTIPLIER = 1.25
+const CACHE_WRITE_1H_MULTIPLIER = 2
+
+/** The whole prompt: the API reports the cached parts apart from `input_tokens`. */
+function promptTokensOf(usage: AnthropicMessageResponse['usage']): number {
+	return usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+}
 
 export class AnthropicProvider implements RoutableLLMProvider {
 	readonly name = 'anthropic'
@@ -416,10 +443,11 @@ export class AnthropicProvider implements RoutableLLMProvider {
 						input: block.input,
 					}))
 
+				const promptTokens = promptTokensOf(data.usage)
 				const metrics: LLMMetrics = {
-					promptTokens: data.usage.input_tokens,
+					promptTokens,
 					completionTokens: data.usage.output_tokens,
-					totalTokens: data.usage.input_tokens + data.usage.output_tokens,
+					totalTokens: promptTokens + data.usage.output_tokens,
 					latencyMs,
 					model: data.model,
 					provider: this.name,
@@ -687,15 +715,19 @@ export class AnthropicProvider implements RoutableLLMProvider {
 	// ============================================================================
 
 	private calculateCost(model: string, usage: AnthropicMessageResponse['usage']): number | undefined {
-		const family = Object.keys(ANTHROPIC_PRICING).find((key) => model.includes(key))
-		if (!family) return undefined
-		const [inputPrice, outputPrice] = ANTHROPIC_PRICING[family]
-		const perM = 1_000_000
-		const inputCost = usage.input_tokens * inputPrice / perM
-		const outputCost = usage.output_tokens * outputPrice / perM
-		const cacheReadCost = (usage.cache_read_input_tokens ?? 0) * inputPrice * CACHE_READ_MULTIPLIER / perM
-		const cacheWriteCost = (usage.cache_creation_input_tokens ?? 0) * inputPrice * CACHE_WRITE_MULTIPLIER / perM
-		return inputCost + outputCost + cacheReadCost + cacheWriteCost
+		const known = ANTHROPIC_PRICING.find(([name]) => model.includes(name))
+		if (!known) return undefined
+		const [, base] = known
+		const price = base.above !== undefined && promptTokensOf(usage) > base.above.promptTokens ? base.above : base
+		const written = usage.cache_creation_input_tokens ?? 0
+		const written1h = Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, written)
+		return (
+			usage.input_tokens * price.input
+			+ usage.output_tokens * price.output
+			+ (usage.cache_read_input_tokens ?? 0) * price.cacheRead
+			+ (written - written1h) * price.input * CACHE_WRITE_5M_MULTIPLIER
+			+ written1h * price.input * CACHE_WRITE_1H_MULTIPLIER
+		) / 1_000_000
 	}
 
 	// ============================================================================
@@ -714,7 +746,8 @@ export class AnthropicProvider implements RoutableLLMProvider {
 			}
 			return { type: 'invalid_request', message, statusCode: status, providerError }
 		}
-		if (status === 401) {
+		// 404: an unknown model; 413: a request too large. Both fail the same way every time.
+		if (status === 401 || status === 404 || status === 413) {
 			return { type: 'invalid_request', message, statusCode: status, providerError }
 		}
 		if (status === 529 || status >= 500) {
