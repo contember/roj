@@ -296,7 +296,10 @@ export const agentsPlugin = definePlugin(PLUGIN_NAME)
 					toAgentId: agentId,
 					content: input.message,
 				})
-				if (!sendResult.ok) return sendResult
+				if (!sendResult.ok) {
+					// The caller would start a second one, not knowing that this one exists.
+					return Err({ ...sendResult.error, message: `Agent ${agentId} was created, but its first message was not delivered: ${sendResult.error.message}` })
+				}
 			}
 
 			ctx.logger.info('Agent spawned via agents.spawn', {

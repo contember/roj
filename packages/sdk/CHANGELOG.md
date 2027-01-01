@@ -2,6 +2,8 @@
 
 ## 0.5.8
 
+- **Behaviour change: a guard that fails stops the action.** When a `beforeToolCall` hook throws or rejects, the tool does not run: it ends with an error and the agent goes on. When a `beforeMethod` hook does, the method is not called and the caller gets the new error `method_guard_failed` (503). Neither error names the cause, which is in the log. Before, the failure was only logged and the action ran. **Check your plugins:** a hook that guards nothing, such as one that only reports, now stops the tool or method too when it throws, so let it catch its own errors. A scheduler wake whose check fails is tried again every 30 seconds, on `@roj-ai/isolate-runtime` every 5 minutes, until the check works.
+- **Behaviour change: an agent whose budget check fails is paused** before the model call, until `agents.resume`. Other `beforeInference` hooks that throw are still only logged. A `pause` from any `beforeInference` hook holds also when the store refuses to record the hook's answer; before, the model was called.
 - **Behaviour change: `user-chat.sendMessage` and `answerQuestion` refuse what no agent would read.** An unknown `agentId` gets `agent_not_found`, and an answer to a question that was never asked gets `validation_error`. Before, both reported success.
 - **Behaviour change: `agents.rewind` refuses an agent that is working and a `messageIndex` of a tool result.** Pause the agent first, and rewind to the message with the tool call. Before, the running step landed in the shortened history, or a call stayed without its result, which the provider rejects.
 - **Behaviour change: a 404 and a 413 of the model provider are not retried.** They were taken for an outage and sent again for good. The agent now stops with `invalid_request`; after a 413 it leaves the attachments out, as after any other refused content.
@@ -15,6 +17,8 @@
 - A model provider or a middleware that throws counts as a failed call and is retried. Before, the agent stayed `inferring`.
 - `replace_in_file` refuses a file that is not UTF-8 and an empty search value. Before, it damaged such a file. `read_file` with `offset` or `maxLines` reads a file over `maxReadSize` by parts.
 - `@roj-ai/isolate-runtime` runs a wake that comes due while another one is delivered, and `wake` no longer waits for a facet that starts. Before, a long turn of one session held up all others.
+- `@roj-ai/kompjutr-platform` and `@roj-ai/isolate-runtime` use `@kompjutr/do` 0.1.14 (before: 0.1.12); see its [release notes](https://github.com/contember/kompjutr/releases/tag/v0.1.14). `git add` with a pattern that matches only ignored files now fails, as in Git, and the first `git status` of each repository reads the whole checkout once. The shell runs `bash -c` and `sh -c`. Install the same version in the host.
+- The documentation of both packages says what a link made by an agent can reach: any file of the same database. Give every customer their own.
 
 ## 0.5.7
 

@@ -25,6 +25,10 @@ credentials. The runtime sends the placeholder `EGRESS_PROVIDED_KEY` as its Open
 | `alarm()` | Calls `deliverWakes()` on the facet. A facet has no alarm of its own. |
 | Caller | The facet serves the sandbox runtime's HTTP surface (`/rpc`, `/status`, `/sessions/*`) with no auth of its own. The host sets `_caller` on every RPC from the principal it authenticated, and drops whatever the client sent. |
 
+Give every customer their own instance object. The facet keeps the files of all its sessions in one database, and
+a link an agent makes can lead the SDK to a file of another session there, though never out of the database
+([details](../kompjutr-platform/README.md#capabilities-and-boundaries)).
+
 `e2e/host.ts` is a complete minimal host.
 
 ## Exports

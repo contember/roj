@@ -115,7 +115,7 @@
       "name": "@roj-ai/isolate-runtime",
       "version": "0.1.0",
       "dependencies": {
-        "@kompjutr/do": "0.1.12",
+        "@kompjutr/do": "0.1.14",
         "@roj-ai/kompjutr-platform": "workspace:*",
         "@roj-ai/sdk": "workspace:*",
       },
@@ -130,7 +130,7 @@
       "name": "@roj-ai/kompjutr-platform",
       "version": "0.1.0",
       "dependencies": {
-        "@kompjutr/do": "0.1.12",
+        "@kompjutr/do": "0.1.14",
         "@roj-ai/sdk": "workspace:*",
       },
       "devDependencies": {
@@ -456,13 +456,13 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@kompjutr/do": ["@kompjutr/do@0.1.12", "", { "dependencies": { "@kompjutr/drive": "0.1.12", "@kompjutr/git": "0.1.12", "@kompjutr/sqlite": "0.1.12" } }, "sha512-JAcULDF3voYywsKvluHn2JLYORqqi12r1iHe5dzQOhuli1X1U/5lozJtWoMCICIOLmxBzJGDAE3BjeNkaU604w=="],
+    "@kompjutr/do": ["@kompjutr/do@0.1.14", "", { "dependencies": { "@kompjutr/drive": "0.1.14", "@kompjutr/git": "0.1.14", "@kompjutr/sqlite": "0.1.14" } }, "sha512-UWalBLQ0u53rhHAohH45/hDz+bo/iDXzLP+/Mmn/+GiYLPFJBTeOwqMMi9QH4M1d1o83FJoHAu6XzWH8InZVwQ=="],
 
-    "@kompjutr/drive": ["@kompjutr/drive@0.1.12", "", {}, "sha512-z5hD63Y+H6yEJ0dHmBI9ihPAYWD6p67GNs+rNavQ0Dv4IDcikfJcm79WFzIYLgEnaoUEkIvNQvQg3kMY2JNziw=="],
+    "@kompjutr/drive": ["@kompjutr/drive@0.1.14", "", {}, "sha512-cNJTbV/q2bSrsFKaHJqjMNVbCA/jN5EwXrdBdjGUFpWZVV4+fsxUIdGJfwHtdsk4m8MfJZSDXG7dNnWB9vCvnQ=="],
 
-    "@kompjutr/git": ["@kompjutr/git@0.1.12", "", { "dependencies": { "@kompjutr/drive": "0.1.12", "@kompjutr/sqlite": "0.1.12", "pako": "2.2.0" } }, "sha512-/fMpRg9drB5GZZ+VABHqcWYXxgx3mM80LnvTG4xLHlnC+NTaw6AqdZcKecQ4PJGqIRM21gHnDk4ztOhDVUsOeA=="],
+    "@kompjutr/git": ["@kompjutr/git@0.1.14", "", { "dependencies": { "@kompjutr/drive": "0.1.14", "@kompjutr/sqlite": "0.1.14", "pako": "2.2.0" } }, "sha512-VERSZxlZl/IW5CV/zxh1v+OTWDWcGKfnz35T4oDUPpiKQF0HdhjGx7fJYI1J9bAuPUEi14os5JpX/vQYSRlLPA=="],
 
-    "@kompjutr/sqlite": ["@kompjutr/sqlite@0.1.12", "", {}, "sha512-ylnmOeURNiJaxHihuuTBSjTNtd3tiIjAB+i76z5IUzqocJmN5VRsBklxAQQH5j3g2X9jfuIPv2bfmwLZNRAo3w=="],
+    "@kompjutr/sqlite": ["@kompjutr/sqlite@0.1.14", "", {}, "sha512-zlVe3l6mSJM/G9n587cweBEhbEcTtJiv4oWxDl19oivJ+3R6HYYPJQppahFYLr/fG8Snpr6+XRsp7tPReO+Vng=="],
 
     "@nodelib/fs.scandir": ["@nodelib/fs.scandir@2.1.5", "", { "dependencies": { "@nodelib/fs.stat": "2.0.5", "run-parallel": "^1.1.9" } }, "sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g=="],
 

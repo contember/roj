@@ -119,7 +119,8 @@ export function createResourceRoutes(): Hono<AppEnv> {
 				logger.error('Resource injection failed', undefined, { sessionId: String(sessionId), error: result.error })
 				return c.json(
 					{ error: { type: result.error.type, message: 'Resource injection failed' } },
-					400,
+					// Not refused, only not decided: the caller can send it again.
+					result.error.type === 'method_guard_failed' ? 503 : 400,
 				)
 			}
 

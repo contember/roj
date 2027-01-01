@@ -54,6 +54,7 @@ import { getAgentUnconsumedMailbox, selectMailboxState } from '~/plugins/mailbox
 import { mailboxPlugin } from '~/plugins/mailbox/plugin.js'
 import { AGENT_BASE_BRIEFING } from '~/prompts/base.js'
 import { buildEnvironmentSection } from '~/prompts/builder.js'
+import { describeThrown } from '~/lib/utils/describe-thrown.js'
 import { Err, Ok, type Result } from '~/lib/utils/result.js'
 import type { Logger } from '../../lib/logger/logger.js'
 import type { SessionContext } from '../sessions/context.js'
@@ -1301,8 +1302,11 @@ export class Agent {
 			if (beforeResult.action === 'pause') {
 				return
 			}
-			if (beforeResult.action === 'block') {
-				// Emit tool_failed with the block reason
+			if (beforeResult.action === 'block' || beforeResult.action === 'fail') {
+				// The model reads this error, so a failed guard's own error goes only to the log.
+				const error = beforeResult.action === 'block'
+					? `Tool blocked by handler: ${beforeResult.reason}`
+					: 'Tool not run: the check that must allow it failed with an internal error. Try again later or go on without it.'
 				await this.store.emit(withSessionId(
 					this.store.sessionId,
 					toolEvents.create('tool_started', {
@@ -1317,7 +1321,7 @@ export class Agent {
 					toolEvents.create('tool_failed', {
 						agentId: this.id,
 						toolCallId: toolCall.id,
-						error: `Tool blocked by handler: ${beforeResult.reason}`,
+						error,
 					}),
 				))
 				return
@@ -1638,6 +1642,7 @@ export class Agent {
 			// Paused by an earlier hook or meanwhile: the turn ends here, so a resume runs all hooks again.
 			if (this.isPaused()) return { action: 'pause' }
 			if (!plugin.agentHooks?.beforeInference) continue
+			let pause: Extract<BeforeInferenceResult, { action: 'pause' }> | undefined
 			try {
 				const ctx = {
 					...this.buildPluginHookContext(plugin, agentContext),
@@ -1648,6 +1653,7 @@ export class Agent {
 				if (result === null) {
 					continue
 				}
+				if (result.action === 'pause') pause = result
 				switch (result.action) {
 					case 'skip':
 						await this.emitHandlerCompleted('beforeInference', result)
@@ -1664,6 +1670,11 @@ export class Agent {
 					agentId: this.id,
 					plugin: plugin.name,
 				})
+				if (pause) {
+					// The hook decided and only the store refused a write: a budget guard's stop must not end in a model call.
+					await this.emitPause('handler', pause.reason)
+					return pause
+				}
 			}
 		}
 
@@ -1728,12 +1739,12 @@ export class Agent {
 	}
 
 	/**
-	 * Execute beforeToolCall handler.
+	 * Execute beforeToolCall handler. Unlike the other lifecycle hooks it guards an action, so one that fails blocks the tool.
 	 */
 	private async executeBeforeToolCall(
 		agentState: AgentState,
 		toolCall: ToolCall,
-	): Promise<BeforeToolCallResult | { action: 'replace'; toolCall: ToolCall }> {
+	): Promise<BeforeToolCallResult | { action: 'fail' }> {
 		this.logger.debug('Executing beforeToolCall handlers', {
 			agentId: this.id,
 			toolName: toolCall.name,
@@ -1741,7 +1752,7 @@ export class Agent {
 
 		const agentContext = this.buildAgentContext(agentState)
 
-		// Run plugin handlers with per-plugin isolation - first block/replace/pause wins
+		// First block/replace/pause wins
 		for (const plugin of this.plugins) {
 			if (!plugin.agentHooks?.beforeToolCall) continue
 			try {
@@ -1754,7 +1765,8 @@ export class Agent {
 					},
 				}
 				const result = await plugin.agentHooks.beforeToolCall(ctx)
-				if (result === null) {
+				// An untyped plugin may return nothing, which is not a failed check.
+				if (!result) {
 					continue
 				}
 				switch (result.action) {
@@ -1779,11 +1791,14 @@ export class Agent {
 						throw new Error(`Unhandled beforeToolCall action: ${(result as { action: string }).action}`)
 				}
 			} catch (error) {
-				this.logger.error(`Plugin '${plugin.name}' beforeToolCall hook failed`, error instanceof Error ? error : undefined, {
+				// The call stays pending, and the next load asks the guard again.
+				if (this.isLeaving()) throw error
+				this.logger.error(`Plugin '${plugin.name}' beforeToolCall hook failed, tool not run`, error instanceof Error ? error : new Error(describeThrown(error)), {
 					agentId: this.id,
 					plugin: plugin.name,
 					toolName: toolCall.name,
 				})
+				return { action: 'fail' }
 			}
 		}
 
@@ -2299,15 +2314,6 @@ class PluginHookError extends Error {
 const dropOrder = (plugin: ConfiguredPlugin): number => plugin.dequeue?.inputKind === 'userText' ? 2 : plugin.name === mailboxPlugin.name ? 1 : 0
 
 const rejectionNote = (error: LLMError): string => `The provider had rejected the turn: ${error.message}`
-
-/** Plugins can throw any value, also one that cannot be turned into a string. */
-function describeThrown(cause: unknown): string {
-	try {
-		return String(cause instanceof Error ? cause.message : cause)
-	} catch {
-		return 'unknown error'
-	}
-}
 
 function runPluginHook<T>(plugin: ConfiguredPlugin, hook: string, run: () => T): T {
 	try {

@@ -35,6 +35,7 @@ import { type AgentState, type AgentStop, agentStopSchema, getAgentStop } from '
 import { definePlugin } from '~/core/plugins/index.js'
 import { type SessionId, sessionIdSchema } from '~/core/sessions/schema.js'
 import { errorAtRest } from '~/core/sessions/state.js'
+import { describeThrown } from '~/lib/utils/describe-thrown.js'
 
 /**
  * Payload for the `agentStopped` notification — emitted when an agent reaches an
@@ -89,7 +90,12 @@ export const agentStatusPlugin = definePlugin('agent-status')
 		return null
 	})
 	.hook('beforeToolCall', async (ctx) => {
-		ctx.notify('agentStatus', statusOf(ctx, 'thinking', null))
+		try {
+			ctx.notify('agentStatus', statusOf(ctx, 'thinking', null))
+		} catch (error) {
+			// A throw from this hook would block the tool, and the status guards nothing.
+			ctx.logger.error('Agent status not sent', error instanceof Error ? error : new Error(describeThrown(error)), { agentId: ctx.agentId })
+		}
 		return null
 	})
 	.hook('onRetryFailed', async (ctx) => {

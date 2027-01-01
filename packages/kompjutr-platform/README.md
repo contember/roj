@@ -1,10 +1,10 @@
 # @roj-ai/kompjutr-platform
 
 Run the Roj SDK against a [Kompjutr](https://www.npmjs.com/package/@kompjutr/do)
-workspace. This adapter uses `@kompjutr/do` **0.1.12** from npm.
+workspace. This adapter uses `@kompjutr/do` **0.1.14** from npm.
 
 ```bash
-bun add @roj-ai/sdk @roj-ai/kompjutr-platform @kompjutr/do@0.1.12
+bun add @roj-ai/sdk @roj-ai/kompjutr-platform @kompjutr/do@0.1.14
 ```
 
 ## Connect a workspace
@@ -52,6 +52,12 @@ resume after eviction; the default scheduler uses in-memory timers.
 - Session logs, LLM call logs and events are stored as SQL rows. Pass the
   `KompjutrEventStore` explicitly to bootstrap to use SQL event persistence.
 - The host owns authentication, workspace isolation and storage lifetime.
+- **Give every customer their own database.** An agent can put a link in place of
+  a file or directory in its working folder, and a later read or write of the SDK
+  follows it: `FileSystem.confine`, which refuses such links on the Bun platform,
+  is not implemented here. The link can lead to any file of the same database,
+  also to one of another session, but never out of it. Sessions that share a
+  database must therefore be allowed to read and change each other's files.
 
 ## Path confinement
 

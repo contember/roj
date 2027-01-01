@@ -20,6 +20,7 @@ export type AfterInferenceResult =
 	| { action: 'retry' }
 	| { action: 'pause'; reason?: string }
 
+/** A `beforeToolCall` hook that throws blocks the tool call, so one that guards nothing must catch its own errors. */
 export type BeforeToolCallResult =
 	| null
 	| { action: 'block'; reason: string }
@@ -46,7 +47,7 @@ export type OnRetryFailedResult = null
 /**
  * Result of a `beforeMethod` session hook — lets a plugin veto a plugin-method
  * call before its handler runs (e.g. a budget guard blocking new user messages
- * while allowing internal agent-to-agent calls).
+ * while allowing internal agent-to-agent calls). A hook that throws refuses the call too.
  */
 export type BeforeMethodResult =
 	| null
