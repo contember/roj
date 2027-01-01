@@ -13,8 +13,10 @@ import { ToolCallId } from '~/core/tools/schema.js'
 import { toolEvents } from '~/core/tools/state.js'
 import { pluginWakeKey } from '~/core/wake-key.js'
 import { Ok } from '~/lib/utils/result.js'
+import type { LiveScheduler, WakeHandler } from '~/platform/scheduler.js'
 import { limitsEvents, limitsGuardPlugin } from '~/plugins/limits-guard/plugin.js'
-import { createTestPreset, TestHarness } from '~/testing/index.js'
+import { mailboxPlugin } from '~/plugins/mailbox/plugin.js'
+import { createMultiAgentPreset, createTestPreset, TestHarness } from '~/testing/index.js'
 
 const SECRET = 'postgres://admin:hunter2@10.0.0.7/billing'
 
@@ -145,8 +147,90 @@ describe('a guard that fails', () => {
 		})
 	})
 
+	it('beforeToolCall that returns nothing → the tool runs, as the check did not fail', async () => {
+		const runs: string[] = []
+		// What a plugin without types can do.
+		const silent: () => Promise<null> = async () => JSON.parse('{}').nothing
+		const harness = track(new TestHarness({
+			presets: [toolPreset(runs)],
+			llmProvider: callThenFinish(),
+			systemPlugins: [definePlugin('untyped').hook('beforeToolCall', silent).build()],
+		}))
+		const session = await harness.createSession('test')
+		await session.sendAndWaitForIdle('Build it')
+
+		expect(runs).toEqual(['build', 'look'])
+	})
+
+	describe('beforeMethod on the report of a child to its parent', () => {
+		const ends = [
+			{ name: 'failed', report: 'Agent encountered an error' },
+			{ name: 'paused', report: 'child-paused' },
+			{ name: 'completed', report: 'Task completed.' },
+		]
+		const run = async (end: string, gate: () => Promise<{ action: 'deny'; reason: string } | null>) => {
+			let childRan = false
+			const parentRequests: InferenceRequest[] = []
+			const preset = createMultiAgentPreset([{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] }], { orchestratorSystem: 'Parent agent.' })
+			if (end === 'completed') preset.agents[0]!.plugins = [mailboxPlugin.configureAgent({ sendCompletionMessage: true })]
+			const harness = track(new TestHarness({
+				presets: [preset],
+				mockHandler: (request) => {
+					const metrics = MockLLMProvider.defaultMetrics()
+					if (request.systemPrompt.includes('Parent agent.')) {
+						parentRequests.push(request)
+						const toolCalls = parentRequests.length === 1 ? [{ id: ToolCallId('start'), name: 'start_worker', input: { message: 'Work' } }] : []
+						return { content: toolCalls.length > 0 ? null : 'Ok', toolCalls, finishReason: 'stop', metrics }
+					}
+					childRan = true
+					if (end === 'failed') throw { type: 'invalid_request', message: 'refused by the model' }
+					return { content: 'Done', toolCalls: [], finishReason: 'stop', metrics }
+				},
+				systemPlugins: [
+					definePlugin('secret-guard').sessionHook('beforeMethod', async (ctx) => childRan && ctx.method === 'mailbox.send' ? gate() : null).build(),
+					definePlugin('pauser').hook('afterInference', async (ctx) => end === 'paused' && ctx.parentId !== null ? { action: 'pause', reason: 'enough' } : null).build(),
+				],
+			}))
+			const session = await harness.createSession('test')
+			await session.sendMessage('Start')
+			return { session, reports: () => JSON.stringify(parentRequests.at(-1)?.messages ?? []) }
+		}
+		const settle = async (done: () => boolean, timeoutMs: number) => {
+			const deadline = Date.now() + timeoutMs
+			while (Date.now() < deadline && !done()) await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+
+		for (const { name, report } of ends) {
+			it(`fails while the child ${name} → the parent reads the report`, async () => {
+				const { reports } = await run(name, lostConnection)
+				await settle(() => reports().includes(report), 3000)
+				expect(reports()).toContain(report)
+				expect(reports()).not.toMatch(/hunter2|secret-guard/)
+			})
+
+			it(`refuses while the child ${name} → the parent is not told`, async () => {
+				const { reports } = await run(name, async () => ({ action: 'deny', reason: 'no' }))
+				await settle(() => reports().includes(report), 400)
+				expect(reports()).not.toContain(report)
+			})
+		}
+	})
+
+	it('beforeMethod on the first message of a new agent → the error names the agent that exists', async () => {
+		const guard = definePlugin('secret-guard').sessionHook('beforeMethod', async (ctx) => ctx.method === 'mailbox.send' ? lostConnection() : null).build()
+		const harness = track(new TestHarness({
+			presets: [createMultiAgentPreset([{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] }])],
+			llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
+			systemPlugins: [guard],
+		}))
+		const session = await harness.createSession('test')
+		const result = await session.callPluginMethod('agents.spawn', { definitionName: 'worker', parentId: session.getEntryAgentId(), message: 'Work' })
+
+		expect(result).toMatchObject({ ok: false, error: { type: 'method_guard_failed', message: expect.stringContaining('Agent worker_1 was created') } })
+	})
+
 	describe('beforeMethod', () => {
-		const setUp = async (fail: () => Promise<null>) => {
+		const setUp = async (fail: () => Promise<null>, scheduler?: LiveScheduler) => {
 			let calls = 0
 			const guarded = definePlugin('guarded')
 				.method('spend', {
@@ -163,6 +247,7 @@ describe('a guard that fails', () => {
 				presets: [createTestPreset()],
 				llmProvider: MockLLMProvider.withFixedResponse({ content: 'Ok', toolCalls: [] }),
 				systemPlugins: [guarded, guard],
+				...(scheduler && { scheduler }),
 			}))
 			return { harness, session: await harness.createSession('test'), calls: () => calls }
 		}
@@ -193,6 +278,29 @@ describe('a guard that fails', () => {
 			failing = false
 			await harness.sessionManager.dispatchWake(key)
 			expect(calls()).toBe(1)
+		})
+
+		it('on a wake of a live scheduler, which keeps none → the wake is armed again until the guard works', async () => {
+			let deliver: WakeHandler = () => {}
+			const armed: Array<{ key: string; delayMs: number }> = []
+			let failing = true
+			const { session, calls } = await setUp(async () => {
+				if (failing) throw new Error(SECRET)
+				return null
+			}, {
+				onWake: (handler) => void (deliver = handler),
+				wake: async (key, delayMs) => void armed.push({ key, delayMs }),
+				cancel: async () => {},
+			})
+			const key = pluginWakeKey(session.sessionId, 'guarded', 'spend')
+
+			await deliver(key)
+			expect(armed).toEqual([{ key, delayMs: 30_000 }])
+
+			failing = false
+			await deliver(key)
+			expect(calls()).toBe(1)
+			expect(armed).toHaveLength(1)
 		})
 	})
 
@@ -247,11 +355,14 @@ describe('a guard that fails', () => {
 			expect(JSON.stringify(await session.getEvents())).not.toMatch(INTERNALS)
 		})
 
-		it('of the store behind a pause of the budget guard → no model call either', async () => {
+		it('of the store behind a pause of the budget guard → the agent pauses all the same', async () => {
 			const { session, calls } = await overBudget(new LossyEventStore((event) => event.type === 'handler_completed' && JSON.stringify(event).includes('budget exceeded')))
 
 			expect(await session.getEventsByType(limitsEvents, 'budget_exceeded')).toHaveLength(1)
 			expect(calls()).toBe(1)
+			const agentId = session.getEntryAgentId()!
+			expect(session.state.agents.get(agentId)).toMatchObject({ status: 'paused', pauseMessage: expect.stringContaining('budget exceeded') })
+			await session.resumeAgent(agentId)
 		})
 
 		it('of any other plugin → the model is called as before', async () => {

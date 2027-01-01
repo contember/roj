@@ -10,7 +10,7 @@ import z from "zod/v4";
 import { getAgentRole } from "~/core/agents/agent-roles.js";
 import { type AgentId, agentIdSchema } from "~/core/agents/schema.js";
 import { closedTurnAdvice, missingDefinitionRefusal } from "~/core/agents/state.js";
-import { SessionErrors, ValidationErrors } from "~/core/errors.js";
+import { type DomainError, SessionErrors, ValidationErrors } from "~/core/errors.js";
 import type { InferenceFailure } from "~/core/llm/schema.js";
 import { llmEvents } from "~/core/llm/state.js";
 import { definePlugin } from "~/core/plugins/plugin-builder.js";
@@ -19,7 +19,8 @@ import { selectPluginState } from "~/core/sessions/reducer.js";
 import type { SessionState } from "~/core/sessions/state.js";
 import { createTool } from "~/core/tools/definition.js";
 import type { ToolError } from "~/core/tools/index.js";
-import { Err, Ok } from "~/lib/utils/result.js";
+import { agentWakeKey } from "~/core/wake-key.js";
+import { Err, Ok, type Result } from "~/lib/utils/result.js";
 import { hasOpenQuestion, hasPendingUserInput } from "~/plugins/user-chat/plugin.js";
 import type { WorkerEntry, WorkerId } from "~/plugins/workers/worker.js";
 import { canCommunicateWith, getCommunicableAgents } from "./helpers.js";
@@ -61,7 +62,7 @@ function describeFailure(error: string, failure: InferenceFailure | undefined): 
 
 type MissingAgentReporting = Pick<
 	SessionContext,
-	"getSessionState" | "emitEvents" | "reserveMailboxMessageSequence"
+	"getSessionState" | "emitEvent" | "emitEvents" | "reserveMailboxMessageSequence"
 > & { scheduleAgent: (agentId: AgentId) => void; pluginContext: MailboxPluginContext };
 
 interface MailboxPluginContext {
@@ -106,6 +107,45 @@ async function reportMissingAgent(ctx: MissingAgentReporting, agentId: AgentId):
 		reporting.delete(agent.id);
 	}
 	ctx.scheduleAgent(parent.id);
+}
+
+/** Stores a message and wakes its reader. */
+async function deliverMessage(
+	ctx: MissingAgentReporting,
+	{ toAgentId, from, content, sequence }: { toAgentId: AgentId; from: MailboxMessageSender; content: string; sequence: number },
+): Promise<MessageId> {
+	const messageId = generateMessageId(sequence);
+	await ctx.emitEvent(
+		mailboxEvents.create("mailbox_message", {
+			toAgentId,
+			sequence,
+			message: { id: messageId, from, content, timestamp: Date.now(), consumed: false },
+		}),
+	);
+	ctx.scheduleAgent(toAgentId);
+	await reportMissingAgent(ctx, toAgentId);
+	return messageId;
+}
+
+type ChildHookContext = Omit<MissingAgentReporting, "scheduleAgent"> & Pick<SessionContext, "sessionId" | "platform" | "logger"> & {
+	agentId: AgentId;
+	self: { send: (input: { fromAgentId: AgentId; toAgentId: AgentId; content: string }) => Promise<Result<{ messageId: string }, DomainError>> };
+};
+
+/**
+ * Tells the parent how its child ended. This is the runtime's own report, not an action of the agent: a guard may refuse it,
+ * but one that only failed must not leave the parent waiting for good.
+ */
+async function reportToParent(ctx: ChildHookContext, parentId: AgentId, content: string): Promise<void> {
+	const sent = await ctx.self.send({ fromAgentId: ctx.agentId, toAgentId: parentId, content });
+	if (sent.ok || sent.error.type !== "method_guard_failed") return;
+	// An agent's hook can schedule only its own agent; a delivered retry wake schedules the one it names.
+	const scheduleAgent = (agentId: AgentId): void => {
+		ctx.platform.scheduler.wake(agentWakeKey(ctx.sessionId, agentId, "retry"), 0).catch((error) => {
+			ctx.logger.error("Parent not woken for its child's report", error instanceof Error ? error : undefined, { agentId });
+		});
+	};
+	await deliverMessage({ ...ctx, scheduleAgent }, { toAgentId: parentId, from: ctx.agentId, content, sequence: ctx.reserveMailboxMessageSequence() });
 }
 
 /** Whether an agent without a definition has something left to do or to wait for, so its parent may wait for it. */
@@ -247,27 +287,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 			} catch {
 				return Err(SessionErrors.closed(String(ctx.sessionId)));
 			}
-			const messageId = generateMessageId(sequence);
-			const now = Date.now();
-
-			await ctx.emitEvent(
-				mailboxEvents.create("mailbox_message", {
-					toAgentId,
-					sequence,
-					message: {
-						id: messageId,
-						from,
-						content,
-						timestamp: now,
-						consumed: false,
-					},
-				}),
-			);
-
-			ctx.scheduleAgent(toAgentId);
-			await reportMissingAgent(ctx, toAgentId);
-
-			return Ok({ messageId });
+			return Ok({ messageId: await deliverMessage(ctx, { toAgentId, from, content, sequence }) });
 		},
 	})
 	.dequeue({
@@ -314,32 +334,21 @@ export const mailboxPlugin = definePlugin("mailbox")
 		if (failed !== undefined) {
 			// onError has just reported it, unless a crash or a resume came in between: then the agent is no longer errored.
 			if (ctx.agentState.status === "errored") return null;
-			await ctx.self.send({
-				fromAgentId: ctx.agentId,
-				toAgentId: ctx.agentState.parentId,
-				content: describeFailure(failed.message, failed.failure),
-			});
+			await reportToParent(ctx, ctx.agentState.parentId, describeFailure(failed.message, failed.failure));
 			return null;
 		}
 		if (!ctx.pluginAgentConfig?.sendCompletionMessage) return null;
 		if (ctx.agentState.historyRewritten) return null;
 
-		await ctx.self.send({
-			fromAgentId: ctx.agentId,
-			toAgentId: ctx.agentState.parentId,
-			content: "Task completed.",
-		});
+		await reportToParent(ctx, ctx.agentState.parentId, "Task completed.");
 		return null;
 	})
 	.hook("onError", async (ctx) => {
 		if (!ctx.agentState.parentId) return null;
 
-		await ctx.self.send({
-			fromAgentId: ctx.agentId,
-			toAgentId: ctx.agentState.parentId,
-			// A paused agent keeps the failed turn for its resume, so the advice for a closed one does not apply.
-			content: describeFailure(ctx.error, ctx.agentState.status === "paused" ? undefined : ctx.inferenceFailure),
-		});
+		// A paused agent keeps the failed turn for its resume, so the advice for a closed one does not apply.
+		const failure = ctx.agentState.status === "paused" ? undefined : ctx.inferenceFailure;
+		await reportToParent(ctx, ctx.agentState.parentId, describeFailure(ctx.error, failure));
 		return null;
 	})
 	.hook("onPause", async (ctx) => {
@@ -355,11 +364,7 @@ export const mailboxPlugin = definePlugin("mailbox")
 		// A restore's hold: the child never ran here, and telling the parent would wake it unattended.
 		if (ctx.agentState.pauseResumesOnInput) return null;
 
-		await ctx.self.send({
-			fromAgentId: ctx.agentId,
-			toAgentId: parentId,
-			content: describePause(ctx.agentId, ctx.reason),
-		});
+		await reportToParent(ctx, parentId, describePause(ctx.agentId, ctx.reason));
 		return null;
 	})
 	.systemPrompt((ctx) => {

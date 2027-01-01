@@ -1642,7 +1642,7 @@ export class Agent {
 			// Paused by an earlier hook or meanwhile: the turn ends here, so a resume runs all hooks again.
 			if (this.isPaused()) return { action: 'pause' }
 			if (!plugin.agentHooks?.beforeInference) continue
-			let wantsPause = false
+			let pause: Extract<BeforeInferenceResult, { action: 'pause' }> | undefined
 			try {
 				const ctx = {
 					...this.buildPluginHookContext(plugin, agentContext),
@@ -1653,7 +1653,7 @@ export class Agent {
 				if (result === null) {
 					continue
 				}
-				wantsPause = result.action === 'pause'
+				if (result.action === 'pause') pause = result
 				switch (result.action) {
 					case 'skip':
 						await this.emitHandlerCompleted('beforeInference', result)
@@ -1666,12 +1666,15 @@ export class Agent {
 						throw new Error(`Unhandled beforeInference action: ${(result as { action: string }).action}`)
 				}
 			} catch (error) {
-				// The hook decided and only the store failed: a budget guard's stop must not end in a model call.
-				if (wantsPause) throw error
 				this.logger.error(`Plugin '${plugin.name}' beforeInference hook failed`, error instanceof Error ? error : undefined, {
 					agentId: this.id,
 					plugin: plugin.name,
 				})
+				if (pause) {
+					// The hook decided and only the store refused a write: a budget guard's stop must not end in a model call.
+					await this.emitPause('handler', pause.reason)
+					return pause
+				}
 			}
 		}
 
@@ -1762,7 +1765,8 @@ export class Agent {
 					},
 				}
 				const result = await plugin.agentHooks.beforeToolCall(ctx)
-				if (result === null) {
+				// An untyped plugin may return nothing, which is not a failed check.
+				if (!result) {
 					continue
 				}
 				switch (result.action) {

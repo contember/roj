@@ -77,6 +77,12 @@ const NOT_RESUMED_MESSAGE = 'Not resumed: the session holds its interrupted work
 // Errors
 // ============================================================================
 
+/** How soon a wake whose guard failed is tried again by a live scheduler. */
+const WAKE_GUARD_RETRY_MS = 30_000
+
+/** A plugin's `beforeMethod` hook failed, so the method of a wake was neither called nor refused. */
+class WakeGuardFailedError extends Error {}
+
 /**
  * Internal error for session loading failures.
  * Wraps DomainError for proper error handling in async loading.
@@ -462,6 +468,8 @@ export class SessionManager {
 					await this.dispatchWake(key)
 				} catch (error) {
 					this.logger.error('Scheduler wake dispatch failed', error instanceof Error ? error : new Error(String(error)), { key })
+					// The timer is gone, and what armed it may do so only in the method that did not run.
+					if (error instanceof WakeGuardFailedError && !this.shuttingDown) await scheduler.wake(key, WAKE_GUARD_RETRY_MS)
 				}
 			})
 		}
@@ -496,7 +504,7 @@ export class SessionManager {
 				if (!result.ok) {
 					if (result.error.type === 'session_runtime_unavailable') throw new SessionRuntimeUnavailableError(pluginWake.sessionId, 'parking')
 					// Not refused, only not decided: a host that keeps undelivered wakes brings it again.
-					if (result.error.type === 'method_guard_failed') throw new Error(result.error.message)
+					if (result.error.type === 'method_guard_failed') throw new WakeGuardFailedError(result.error.message)
 					this.logger.debug('Scheduler wake method rejected', { key, error: result.error.type })
 				}
 			})

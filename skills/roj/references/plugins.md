@@ -70,7 +70,9 @@ A hook that throws or rejects is logged. What follows depends on the hook:
 |---|---|
 | `beforeToolCall` | The tool does not run. It ends with an error that does not name the cause, and the agent goes on. |
 | `beforeMethod` (session hook) | The method is not called. The caller gets `method_guard_failed` (503) without the cause. |
-| `beforeInference` and the other agent hooks | The agent goes on as if the hook had returned `null`. A guard that must stop the model call catches its own errors and returns `{ action: 'pause' }`, as `limitsGuardPlugin` does when its budget check fails. |
+| `onStart`, `beforeInference`, `afterInference`, `afterToolCall`, `onComplete`, `onError`, `onRetryFailed`, `onPause` | The agent goes on as if the hook had returned `null`. A guard that must stop the model call catches its own errors and returns `{ action: 'pause' }`, as `limitsGuardPlugin` does when its budget check fails. |
+
+A child's own report to its parent (finished, failed, paused) is delivered even when a `beforeMethod` check of `mailbox.send` fails; an explicit `deny` still holds it back. A scheduler wake whose check fails is tried again until the check works.
 
 So catch errors in a `beforeToolCall` or `beforeMethod` hook that guards nothing, such as one that only reports or counts: otherwise its bug stops every tool or method.
 

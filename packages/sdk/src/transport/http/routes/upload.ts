@@ -131,7 +131,7 @@ export function createUploadRoutes(): Hono<AppEnv> {
 	 * - 404: Session not found
 	 * - 409: The session is closed
 	 * - 500: Internal failure, or the session has no uploads plugin
-	 * - 503: The session is closing
+	 * - 503: The session is closing, or a plugin's check of the call failed
 	 */
 	app.post('/:sessionId/upload', async (c: AppContext) => {
 		const { sessionRuntime, logger } = getServices(c)
@@ -226,7 +226,7 @@ export function createUploadRoutes(): Hono<AppEnv> {
 	 * - 404: Session not found
 	 * - 409: The session is closed
 	 * - 500: Internal failure, or the session has no uploads plugin
-	 * - 503: The session is closing
+	 * - 503: The session is closing, or a plugin's check of the call failed
 	 */
 	app.post('/:sessionId/upload-async', async (c: AppContext) => {
 		const { sessionRuntime, logger } = getServices(c)
@@ -317,7 +317,7 @@ export function createUploadRoutes(): Hono<AppEnv> {
 	 * - 404: Session not found
 	 * - 409: The session is closed
 	 * - 500: Internal failure, or the session has no uploads plugin
-	 * - 503: The session is closing
+	 * - 503: The session is closing, or a plugin's check of the call failed
 	 */
 	app.post('/:sessionId/upload-from-url', async (c: AppContext) => {
 		const { sessionRuntime, logger, config } = getServices(c)
@@ -441,7 +441,7 @@ export function createUploadRoutes(): Hono<AppEnv> {
 	 * - 404: Session not found
 	 * - 409: The session is closed
 	 * - 500: No blob store is configured, the session has no uploads plugin, or the upload could not be started
-	 * - 503: The session is closing
+	 * - 503: The session is closing, or a plugin's check of the call failed
 	 *
 	 * A 5xx can come after the upload was recorded, and a later runtime may still process it. This route
 	 * does not dedupe, so a caller that retries must dedupe by blobRef.
