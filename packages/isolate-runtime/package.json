@@ -50,7 +50,7 @@
 		"test:e2e": "bun test ./e2e"
 	},
 	"dependencies": {
-		"@kompjutr/do": "0.1.12",
+		"@kompjutr/do": "0.1.14",
 		"@roj-ai/kompjutr-platform": "workspace:*",
 		"@roj-ai/sdk": "workspace:*"
 	},
