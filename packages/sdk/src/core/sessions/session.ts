@@ -27,6 +27,7 @@ import { agentSequenceKey, getEntryAgentId, getNextAgentSeq, sessionEvents } fro
 import type { Logger } from '~/lib/logger/logger.js'
 import type { Platform } from '~/platform/index.js'
 import { isLiveScheduler } from '~/platform/scheduler.js'
+import { describeThrown } from '~/lib/utils/describe-thrown.js'
 import type { Result } from '~/lib/utils/result.js'
 import { Err, Ok } from '~/lib/utils/result.js'
 import { getNextMessageSeq, selectMailboxState } from '~/plugins/mailbox/query.js'
@@ -855,7 +856,7 @@ export class Session {
 		// beforeMethod gate — any plugin may veto this call before the handler runs
 		// (e.g. a budget guard blocking new user input). The hook receives `caller`,
 		// so a gate can allow internal AGENT_CALLER traffic (agent-to-agent) while
-		// denying external/user-originated calls. First deny wins.
+		// denying external/user-originated calls. First deny wins, and a gate that fails denies too.
 		for (const gatePlugin of this.plugins) {
 			if (!gatePlugin.sessionHooks?.beforeMethod) continue
 			try {
@@ -871,7 +872,10 @@ export class Session {
 					return Err(MethodErrors.denied(gate.reason))
 				}
 			} catch (err) {
-				this.logger.error(`Plugin '${gatePlugin.name}' beforeMethod hook failed`, err instanceof Error ? err : undefined, { method })
+				this.logger.error(`Plugin '${gatePlugin.name}' beforeMethod hook failed, method not called`, err instanceof Error ? err : new Error(describeThrown(err)), { method })
+				// A runtime that is going away answers as such, so the caller tries again on the next one.
+				activity.assertAvailable()
+				return Err(MethodErrors.guardFailed(method))
 			}
 		}
 

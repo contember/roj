@@ -7,6 +7,7 @@ import { selectPluginState } from '~/core/sessions/reducer.js'
 import type { SessionState } from '~/core/sessions/state.js'
 import type { ToolCallId } from '~/core/tools/schema.js'
 import { toolEvents } from '~/core/tools/state.js'
+import { describeThrown } from '~/lib/utils/describe-thrown.js'
 import { responseFingerprint, toolCallFingerprint } from '~/lib/utils/hash.js'
 import { mailboxEvents } from '~/plugins/mailbox/state.js'
 import type { AgentLimits, LimitsSessionConfig } from './config.js'
@@ -335,54 +336,60 @@ export const limitsGuardPlugin = definePlugin('limits-guard')
 	})
 	.agentConfig<LimitsAgentConfig>()
 	.hook('beforeInference', async (ctx) => {
-		// Budgets are enforced here (before the call) so an exhausted agent is
-		// paused before spending more — cost/tokens of a call aren't known until
-		// after it returns, so we stop the *next* call once the threshold is hit.
-		const counters = ctx.pluginState.get(ctx.agentId)
-		if (!counters) return null
+		try {
+			// Budgets are enforced here (before the call) so an exhausted agent is
+			// paused before spending more — cost/tokens of a call aren't known until
+			// after it returns, so we stop the *next* call once the threshold is hit.
+			const counters = ctx.pluginState.get(ctx.agentId)
+			if (!counters) return null
 
-		const agentLimits = resolveAgentLimits(ctx.pluginAgentConfig?.limits)
-		const agentCheck = checkBudget(
-			counters,
-			agentLimits.maxCost,
-			agentLimits.maxTokens,
-			agentLimits.softLimitRatio,
-			{ cost: 'maxCost', tokens: 'maxTokens' },
-		)
-		if (agentCheck.status === 'hard_limit') {
-			await ctx.emitEvent(limitsEvents.create('budget_exceeded', {
-				agentId: ctx.agentId,
-				scope: 'agent',
-				limitName: agentCheck.limitName,
-				spent: agentCheck.currentValue,
-				limit: agentCheck.hardLimit,
-				message: agentCheck.reason,
-			}))
-			return { action: 'pause', reason: `Agent budget exceeded — ${agentCheck.reason}` }
+			const agentLimits = resolveAgentLimits(ctx.pluginAgentConfig?.limits)
+			const agentCheck = checkBudget(
+				counters,
+				agentLimits.maxCost,
+				agentLimits.maxTokens,
+				agentLimits.softLimitRatio,
+				{ cost: 'maxCost', tokens: 'maxTokens' },
+			)
+			if (agentCheck.status === 'hard_limit') {
+				await ctx.emitEvent(limitsEvents.create('budget_exceeded', {
+					agentId: ctx.agentId,
+					scope: 'agent',
+					limitName: agentCheck.limitName,
+					spent: agentCheck.currentValue,
+					limit: agentCheck.hardLimit,
+					message: agentCheck.reason,
+				}))
+				return { action: 'pause', reason: `Agent budget exceeded — ${agentCheck.reason}` }
+			}
+
+			const sessionLimits = resolveSessionLimits(ctx.pluginConfig)
+			const sessionSpend = sumSessionSpend(ctx.pluginState)
+			const sessionCheck = checkBudget(
+				sessionSpend,
+				sessionLimits.maxSessionCost,
+				sessionLimits.maxSessionTokens,
+				sessionLimits.softLimitRatio,
+				{ cost: 'maxSessionCost', tokens: 'maxSessionTokens' },
+			)
+			if (sessionCheck.status === 'hard_limit') {
+				await ctx.emitEvent(limitsEvents.create('budget_exceeded', {
+					agentId: ctx.agentId,
+					scope: 'session',
+					limitName: sessionCheck.limitName,
+					spent: sessionCheck.currentValue,
+					limit: sessionCheck.hardLimit,
+					message: sessionCheck.reason,
+				}))
+				return { action: 'pause', reason: `Session budget exceeded — ${sessionCheck.reason}` }
+			}
+
+			return null
+		} catch (error) {
+			// The agent goes on when a beforeInference hook throws, and it would spend without a budget.
+			ctx.logger.error('Budget check failed, pausing the agent', error instanceof Error ? error : new Error(describeThrown(error)), { agentId: ctx.agentId })
+			return { action: 'pause', reason: 'Budget check failed, so no more is spent. Resume the agent to check again.' }
 		}
-
-		const sessionLimits = resolveSessionLimits(ctx.pluginConfig)
-		const sessionSpend = sumSessionSpend(ctx.pluginState)
-		const sessionCheck = checkBudget(
-			sessionSpend,
-			sessionLimits.maxSessionCost,
-			sessionLimits.maxSessionTokens,
-			sessionLimits.softLimitRatio,
-			{ cost: 'maxSessionCost', tokens: 'maxSessionTokens' },
-		)
-		if (sessionCheck.status === 'hard_limit') {
-			await ctx.emitEvent(limitsEvents.create('budget_exceeded', {
-				agentId: ctx.agentId,
-				scope: 'session',
-				limitName: sessionCheck.limitName,
-				spent: sessionCheck.currentValue,
-				limit: sessionCheck.hardLimit,
-				message: sessionCheck.reason,
-			}))
-			return { action: 'pause', reason: `Session budget exceeded — ${sessionCheck.reason}` }
-		}
-
-		return null
 	})
 	.hook('afterInference', async (ctx) => {
 		const resolvedLimits = resolveAgentLimits(ctx.pluginAgentConfig?.limits)

@@ -495,6 +495,8 @@ export class SessionManager {
 				// missing agent does: the wake points at something that is gone.
 				if (!result.ok) {
 					if (result.error.type === 'session_runtime_unavailable') throw new SessionRuntimeUnavailableError(pluginWake.sessionId, 'parking')
+					// Not refused, only not decided: a host that keeps undelivered wakes brings it again.
+					if (result.error.type === 'method_guard_failed') throw new Error(result.error.message)
 					this.logger.debug('Scheduler wake method rejected', { key, error: result.error.type })
 				}
 			})
