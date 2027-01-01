@@ -856,7 +856,9 @@ export class Session {
 		// beforeMethod gate — any plugin may veto this call before the handler runs
 		// (e.g. a budget guard blocking new user input). The hook receives `caller`,
 		// so a gate can allow internal AGENT_CALLER traffic (agent-to-agent) while
-		// denying external/user-originated calls. First deny wins, and a gate that fails denies too.
+		// denying external/user-originated calls. First deny wins, also over
+		// a gate that failed before it: a failure refuses the call as well, but it is no decision.
+		let hasFailedGate = false
 		for (const gatePlugin of this.plugins) {
 			if (!gatePlugin.sessionHooks?.beforeMethod) continue
 			try {
@@ -875,9 +877,10 @@ export class Session {
 				this.logger.error(`Plugin '${gatePlugin.name}' beforeMethod hook failed, method not called`, err instanceof Error ? err : new Error(describeThrown(err)), { method })
 				// A runtime that is going away answers as such, so the caller tries again on the next one.
 				activity.assertAvailable()
-				return Err(MethodErrors.guardFailed(method))
+				hasFailedGate = true
 			}
 		}
+		if (hasFailedGate) return Err(MethodErrors.guardFailed(method))
 
 		// Build MethodHandlerContext with plugin state, context, scheduleAgent, notify, and deps
 		const sessionContext = this.buildSessionContext('_session', activity)

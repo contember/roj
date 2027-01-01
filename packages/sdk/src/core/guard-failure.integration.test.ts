@@ -168,7 +168,9 @@ describe('a guard that fails', () => {
 			{ name: 'paused', report: 'child-paused' },
 			{ name: 'completed', report: 'Task completed.' },
 		]
-		const run = async (end: string, gate: () => Promise<{ action: 'deny'; reason: string } | null>) => {
+		type Gate = () => Promise<{ action: 'deny'; reason: string } | null>
+		const deny: Gate = async () => ({ action: 'deny', reason: 'no' })
+		const run = async (end: string, ...gates: Gate[]) => {
 			let childRan = false
 			const parentRequests: InferenceRequest[] = []
 			const preset = createMultiAgentPreset([{ name: 'worker', system: 'Worker agent.', tools: [], agents: [] }], { orchestratorSystem: 'Parent agent.' })
@@ -187,7 +189,9 @@ describe('a guard that fails', () => {
 					return { content: 'Done', toolCalls: [], finishReason: 'stop', metrics }
 				},
 				systemPlugins: [
-					definePlugin('secret-guard').sessionHook('beforeMethod', async (ctx) => childRan && ctx.method === 'mailbox.send' ? gate() : null).build(),
+					...gates.map((gate, index) =>
+						definePlugin(`secret-guard-${index}`).sessionHook('beforeMethod', async (ctx) => childRan && ctx.method === 'mailbox.send' ? gate() : null).build()
+					),
 					definePlugin('pauser').hook('afterInference', async (ctx) => end === 'paused' && ctx.parentId !== null ? { action: 'pause', reason: 'enough' } : null).build(),
 				],
 			}))
@@ -209,11 +213,17 @@ describe('a guard that fails', () => {
 			})
 
 			it(`refuses while the child ${name} → the parent is not told`, async () => {
-				const { reports } = await run(name, async () => ({ action: 'deny', reason: 'no' }))
+				const { reports } = await run(name, deny)
 				await settle(() => reports().includes(report), 400)
 				expect(reports()).not.toContain(report)
 			})
 		}
+
+		it('fails before another one refuses → the refusal holds', async () => {
+			const { reports } = await run('failed', lostConnection, deny)
+			await settle(() => reports().includes('Agent encountered an error'), 400)
+			expect(reports()).not.toContain('Agent encountered an error')
+		})
 	})
 
 	it('beforeMethod on the first message of a new agent → the error names the agent that exists', async () => {
