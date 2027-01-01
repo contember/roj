@@ -170,7 +170,7 @@ describe('workspace process isolation', () => {
 		const service: ServiceConfig = {
 			type: 'graceful',
 			description: 'graceful',
-			command: `trap 'sleep 0.3; echo done > stopped.txt; exit 0' TERM; setsid sh -c 'while :; do date +%s%N > beat.txt; sleep 0.05; done' & echo READY; while :; do sleep 0.05; done`,
+			command: `trap 'sleep 0.3; echo done > stopped.txt; exit 0' TERM; setsid sh -c 'while :; do date +%s%N > beat.txt; sleep 0.05; done' & until [ -s beat.txt ]; do sleep 0.01; done; echo READY; while :; do sleep 0.05; done`,
 			readyPattern: 'READY',
 			gracefulStopMs: 1000,
 		}
