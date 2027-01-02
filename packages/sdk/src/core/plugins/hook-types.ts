@@ -18,7 +18,8 @@ export type AfterInferenceResult =
 	| null
 	| { action: 'modify'; response: LLMResponse }
 	| { action: 'retry' }
-	| { action: 'pause'; reason?: string }
+	/** `resumeOnInput`: the user's next message resumes the agent. Only an entry agent's pause carries it; a child's parent decides. */
+	| { action: 'pause'; reason?: string; resumeOnInput?: true }
 
 /** A `beforeToolCall` hook that throws blocks the tool call, so one that guards nothing must catch its own errors. */
 export type BeforeToolCallResult =

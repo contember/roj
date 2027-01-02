@@ -144,6 +144,7 @@ export const agentStatusPlugin = definePlugin('agent-status')
 			reason: ctx.agentState.pauseReason,
 			message: ctx.agentState.pauseMessage,
 			inferenceFailure: ctx.agentState.pauseInferenceFailure,
+			resumesOnInput: ctx.agentState.pauseResumesOnInput === true,
 			timestamp: Date.now(),
 		})
 		return null
