@@ -64,7 +64,7 @@ export const agentEvents = createEventsFactory({
 			message: z4.string().optional(),
 			/** The failed inference that caused the pause, when one did. */
 			inferenceFailure: inferenceFailureSchema.optional(),
-			/** Set by a restore's hold, and on an entry agent paused by a failing plugin function or a hook that asked for it (a loop limit): the next user message to the agent resumes it. */
+			/** Set by a restore's hold, and on an entry agent paused by a failing plugin function or a hook that asked for it (a loop limit): the next user message to the session resumes it. */
 			resumeOnInput: z4.boolean().optional(),
 		}),
 		agent_resumed: z4.object({
