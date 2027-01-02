@@ -16,7 +16,7 @@ import { getAgentMailbox, selectMailboxState } from '~/plugins/mailbox/query.js'
 import { mailboxEvents } from '~/plugins/mailbox/state.js'
 import { createMultiAgentPreset, createTestPreset, TestHarness } from '~/testing/index.js'
 import type { AgentCounters } from './plugin.js'
-import { limitsEvents, limitsGuardPlugin } from './plugin.js'
+import { limitsEvents, limitsGuardPlugin, selectAgentCounters } from './plugin.js'
 
 function createLimitsHarness(options: Omit<ConstructorParameters<typeof TestHarness>[0], 'systemPlugins'>) {
 	return new TestHarness({ ...options, systemPlugins: [limitsGuardPlugin] })
@@ -813,6 +813,162 @@ describe('limits-guard plugin', () => {
 			const resumedEvents = await session.getEventsByType(agentEvents, 'agent_resumed')
 			expect(resumedEvents.filter(e => e.agentId === entryAgentId)).toHaveLength(1)
 
+			await harness.shutdown()
+		})
+	})
+
+	describe('a user message after a limit paused the entry agent', () => {
+		type Limits = NonNullable<Parameters<typeof limitsGuardPlugin.configureAgent>[0]>['limits']
+		const COST = 0.01
+
+		/** Every call costs `COST` and asks for a file that does not exist; `sameCall` repeats the identical call. */
+		async function pausedByLimit(limits: Limits, sameCall: boolean) {
+			let calls = 0
+			const harness = createLimitsHarness({
+				presets: [createTestPreset({ orchestratorPlugins: [limitsGuardPlugin.configureAgent({ limits })] })],
+				mockHandler: () => {
+					calls++
+					return {
+						content: null,
+						toolCalls: [{ id: ToolCallId(`tc${calls}`), name: 'read_file', input: { path: sameCall ? 'missing' : `missing-${calls}` } }],
+						finishReason: 'stop',
+						metrics: MockLLMProvider.defaultMetricsWithCost(COST),
+					}
+				},
+			})
+			const session = await harness.createSession('test')
+			const agentId = session.getEntryAgentId()!
+			await session.sendMessage('Start')
+			await waitForAgentPaused(session, agentId)
+			const pauses = () => session.getEventsByType(agentEvents, 'agent_paused')
+			return { harness, session, agentId, pauses, calls: () => calls, costSpent: () => selectAgentCounters(session.state, agentId).costSpent }
+		}
+
+		async function waitForPauses(pauses: () => Promise<unknown[]>, count: number): Promise<void> {
+			const deadline = Date.now() + 10_000
+			while ((await pauses()).length < count) {
+				if (Date.now() > deadline) throw new Error(`waitForPauses timed out before pause ${count}`)
+				await new Promise((resolve) => setTimeout(resolve, 10))
+			}
+		}
+
+		/** Long enough for a resumed agent to call the model, which answers at once here. */
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 200))
+
+		it.each([
+			['maxRepeatedToolCalls', { maxRepeatedToolCalls: 4, maxConsecutiveToolFailures: 100 }, true, 4],
+			['maxConsecutiveToolFailures', { maxRepeatedToolCalls: 100, maxConsecutiveToolFailures: 5 }, false, 5],
+		] as const)('%s → it resumes, and a loop that goes on is paused again at the limit', async (_name, limits, sameCall, maxNewCalls) => {
+			const { harness, session, pauses, calls, costSpent } = await pausedByLimit(limits, sameCall)
+			const before = calls()
+
+			await session.sendMessage('Try again')
+			await waitForPauses(pauses, 2)
+			await settle()
+
+			expect(await pauses()).toMatchObject([{ resumeOnInput: true }, { resumeOnInput: true }])
+			expect(calls() - before).toBe(maxNewCalls)
+			expect(costSpent()).toBeCloseTo(COST * calls())
+			await harness.shutdown()
+		})
+
+		it('maxRepeatedResponses → it resumes', async () => {
+			const harness = createLimitsHarness({
+				presets: [createTestPreset({ orchestratorPlugins: [limitsGuardPlugin.configureAgent({ limits: { maxRepeatedResponses: 2 } })] })],
+				mockHandler: () => ({ content: 'Same answer', toolCalls: [], finishReason: 'stop', metrics: MockLLMProvider.defaultMetrics() }),
+			})
+			const session = await harness.createSession('test')
+			const agentId = session.getEntryAgentId()!
+			await session.sendAndWaitForIdle('One')
+			await session.sendMessage('Two')
+			await waitForAgentPaused(session, agentId)
+
+			await session.sendAndWaitForIdle('Three')
+
+			expect(session.state.agents.get(agentId)!.status).toBe('pending')
+			await harness.shutdown()
+		})
+
+		it.each([
+			['maxTurns', { maxTurns: 3 }],
+			['maxToolCalls', { maxToolCalls: 2 }],
+			['maxCost', { maxCost: 3 * COST, maxConsecutiveToolFailures: 100 }],
+		] as const)('%s → it stays paused, and the model is not called', async (_name, limits) => {
+			const { harness, session, agentId, pauses, calls } = await pausedByLimit(limits, false)
+			const before = calls()
+
+			await session.sendMessage('Try again')
+			await settle()
+
+			expect(session.state.agents.get(agentId)!.status).toBe('paused')
+			expect(await pauses()).toHaveLength(1)
+			expect(calls()).toBe(before)
+			await harness.shutdown()
+		})
+
+		it('a loop close to the cost budget → messages do not spend past it', async () => {
+			const { harness, session, pauses, calls } = await pausedByLimit({ maxRepeatedToolCalls: 4, maxConsecutiveToolFailures: 100, maxCost: 5.5 * COST }, true)
+			expect(calls()).toBe(5)
+
+			await session.sendMessage('Try again')
+			await waitForPauses(pauses, 2)
+			await session.sendMessage('And again')
+			await settle()
+
+			expect(calls()).toBe(6)
+			expect((await pauses()).map((pause) => pause.resumeOnInput)).toEqual([true, undefined])
+			await harness.shutdown()
+		})
+
+		it('a host message with keepHold → it stays paused', async () => {
+			const { harness, session, agentId, calls } = await pausedByLimit({ maxRepeatedToolCalls: 4, maxConsecutiveToolFailures: 100 }, true)
+			const before = calls()
+
+			await session.callPluginMethod('user-chat.sendMessage', { content: 'A notice', keepHold: true })
+			await settle()
+
+			expect(session.state.agents.get(agentId)!.status).toBe('paused')
+			expect(calls()).toBe(before)
+			await harness.shutdown()
+		})
+
+		it('a sub-agent paused by a loop limit → its parent decides, a user message does not resume it', async () => {
+			let workerCalls = 0
+			const harness = createLimitsHarness({
+				presets: [createTestPreset({
+					orchestratorSystem: 'Orchestrator agent.',
+					agents: [{
+						name: 'worker',
+						system: 'Worker agent.',
+						tools: [],
+						agents: [],
+						plugins: [limitsGuardPlugin.configureAgent({ limits: { maxRepeatedToolCalls: 2 } })],
+					}],
+				})],
+				mockHandler: (request) => {
+					const isWorker = request.systemPrompt.includes('Worker agent.')
+					if (isWorker) workerCalls++
+					return {
+						content: isWorker ? null : 'WAITING',
+						toolCalls: isWorker ? [{ id: ToolCallId(`w${workerCalls}`), name: 'read_file', input: { path: 'missing' } }] : [],
+						finishReason: 'stop',
+						metrics: MockLLMProvider.defaultMetrics(),
+					}
+				},
+			})
+			const session = await harness.createSession('test')
+			const spawned = await session.callPluginMethod('agents.spawn', { definitionName: 'worker', parentId: session.getEntryAgentId()!, message: 'Work' })
+			if (!spawned.ok) throw new Error(spawned.error.message)
+			await waitUntil(() => [...session.state.agents.values()].some((agent) => agent.definitionName === 'worker' && agent.status === 'paused'))
+			const before = workerCalls
+
+			await session.sendMessage('Go on')
+			await settle()
+
+			const worker = [...session.state.agents.values()].find((agent) => agent.definitionName === 'worker')!
+			expect(worker.status).toBe('paused')
+			expect(worker.pauseResumesOnInput).toBeUndefined()
+			expect(workerCalls).toBe(before)
 			await harness.shutdown()
 		})
 	})

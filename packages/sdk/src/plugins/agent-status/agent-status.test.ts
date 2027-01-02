@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import z from 'zod/v4'
 import { AgentId } from '~/core/agents/schema.js'
-import { agentStopSchema } from '~/core/agents/state.js'
+import { agentStopSchema, getAgentStop } from '~/core/agents/state.js'
 import { MockLLMProvider } from '~/core/llm/mock.js'
 import type { LLMError } from '~/core/llm/provider.js'
 import { llmEvents } from '~/core/llm/state.js'
@@ -137,6 +137,30 @@ describe('agent-status plugin', () => {
 			// with the human-readable budget detail in `message`.
 			expect(stopped[0].reason).toBe('handler')
 			expect(stopped[0].message).toBeTruthy()
+			expect(stopped[0].resumesOnInput).toBe(false)
+
+			await harness.shutdown()
+		})
+
+		it('a loop limit → the stop says that the next message resumes the agent', async () => {
+			let calls = 0
+			const harness = new TestHarness({
+				presets: [createTestPreset({ orchestratorPlugins: [limitsGuardPlugin.configureAgent({ limits: { maxRepeatedToolCalls: 2 } })] })],
+				systemPlugins: [agentStatusPlugin, limitsGuardPlugin],
+				mockHandler: () => ({
+					content: null,
+					toolCalls: [{ id: ToolCallId(`tc${++calls}`), name: 'tell_user', input: { message: 'Same' } }],
+					finishReason: 'stop',
+					metrics: MockLLMProvider.defaultMetrics(),
+				}),
+			})
+			const session = await harness.createSession('test')
+			const entryAgentId = session.getEntryAgentId()!
+			await session.sendMessage('Start')
+			await waitForAgentStatus(session, entryAgentId, 'paused')
+
+			expect(agentStoppedNotifications(session).at(-1)).toMatchObject({ kind: 'paused', resumesOnInput: true })
+			expect(getAgentStop(session.state.agents.get(entryAgentId)!)).toMatchObject({ kind: 'paused', resumesOnInput: true })
 
 			await harness.shutdown()
 		})

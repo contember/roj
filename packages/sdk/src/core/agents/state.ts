@@ -64,7 +64,7 @@ export const agentEvents = createEventsFactory({
 			message: z4.string().optional(),
 			/** The failed inference that caused the pause, when one did. */
 			inferenceFailure: inferenceFailureSchema.optional(),
-			/** Set by a restore's hold, and on an entry agent that a failing plugin function paused: the next user message to the agent resumes it. */
+			/** Set by a restore's hold, and on an entry agent paused by a failing plugin function or a hook that asked for it (a loop limit): the next user message to the session resumes it. */
 			resumeOnInput: z4.boolean().optional(),
 		}),
 		agent_resumed: z4.object({
@@ -121,6 +121,8 @@ export const agentStopSchema = z4.object({
 	 * failure was stored by a version that did not record it.
 	 */
 	willRetry: z4.boolean().optional(),
+	/** On `paused`: whether the user's next message resumes the agent. Absent from a version that does not tell. */
+	resumesOnInput: z4.boolean().optional(),
 	/** When the agent stopped: the event's time, so it can differ slightly from the live notification's. */
 	timestamp: z4.number(),
 })
@@ -294,7 +296,7 @@ export interface AgentState {
 	pauseMessage?: string
 	/** The failed inference that caused the pause (`agent_paused.inferenceFailure`) */
 	pauseInferenceFailure?: InferenceFailure
-	/** Paused by a restore's hold, or as an entry agent on the rejected-turn limit or a failing plugin function, so `Session.releaseHold` resumes it (`agent_paused.resumeOnInput`) */
+	/** Paused by a restore's hold, or as an entry agent on the rejected-turn limit, a loop limit or a failing plugin function, so `Session.releaseHold` resumes it (`agent_paused.resumeOnInput`) */
 	pauseResumesOnInput?: boolean
 	/** When the current pause began (`agent_paused` timestamp) */
 	pausedAt?: number
@@ -373,6 +375,7 @@ export const getAgentStop = (agent: AgentState): AgentStop | null => {
 			reason: agent.pauseReason,
 			message: agent.pauseMessage,
 			inferenceFailure: agent.pauseInferenceFailure,
+			resumesOnInput: agent.pauseResumesOnInput === true,
 			timestamp: agent.pausedAt,
 		}
 	}

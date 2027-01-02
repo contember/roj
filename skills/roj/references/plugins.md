@@ -57,7 +57,7 @@ Each hook returns `null` (continue) or an action:
 |---|---|
 | `onStart` | `{ action: 'pause', reason? }` |
 | `beforeInference` | `{ action: 'skip', response }` \| `{ action: 'pause' }` |
-| `afterInference` | `{ action: 'modify', response }` \| `{ action: 'retry' }` \| `{ action: 'pause' }` |
+| `afterInference` | `{ action: 'modify', response }` \| `{ action: 'retry' }` \| `{ action: 'pause', resumeOnInput? }` (`true`: the user's next message resumes an entry agent) |
 | `beforeToolCall` | `{ action: 'block', reason }` \| `{ action: 'replace', toolCall }` \| `{ action: 'pause' }` |
 | `afterToolCall` | `{ action: 'modify', result }` \| `{ action: 'pause' }` |
 | `onComplete` / `onError` | `{ action: 'pause' }` |

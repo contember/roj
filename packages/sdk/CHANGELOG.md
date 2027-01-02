@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.9
+
+- **Behaviour change: the user's next message or answer resumes an entry agent that a loop limit of `limitsGuardPlugin` paused**: `maxRepeatedToolCalls`, `maxRepeatedResponses` or `maxConsecutiveToolFailures`. Before, only `agents.resume` did. An agent that still loops is paused again at the same limit. As with `agents.resume`, the resume sets the counters to zero, except the spent cost and tokens. Budgets and the other limits, such as `maxTurns`, still wait for `agents.resume`, and so does every limit of a sub-agent, whose parent can use `resume_agent`. A message sent before the pause does not count, so one written during the last model call waits for the next. **Check your host:** a notice it sends on its own needs `keepHold: true`, otherwise it restarts a looping agent, and so does a retry with the same `deliveryId`.
+- `agentStopped`, the `stop` of `agentStatus` and `stoppedAgents` of `sessions.get` have the new optional field `resumesOnInput`. On a pause it says whether the user's next message resumes the agent, so a client can ask for one only when it helps.
+- An `afterInference` hook can return `resumeOnInput: true` with its `pause`, with the same effect for an entry agent.
+
 ## 0.5.8
 
 - **Behaviour change: a guard that fails stops the action.** When a `beforeToolCall` hook throws or rejects, the tool does not run: it ends with an error and the agent goes on. When a `beforeMethod` hook does, the method is not called and the caller gets the new error `method_guard_failed` (503). Neither error names the cause, which is in the log. Before, the failure was only logged and the action ran. **Check your plugins:** a hook that guards nothing, such as one that only reports, now stops the tool or method too when it throws, so let it catch its own errors. A scheduler wake whose check fails is tried again every 30 seconds, on `@roj-ai/isolate-runtime` every 5 minutes, until the check works.

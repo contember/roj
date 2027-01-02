@@ -145,17 +145,20 @@ IDs of the messages it copies, so its readers see them too.
 such a message does not release the hold: a held
 agent reads it once the hold is released, and an agent that is not held answers it as
 usual. That agent's `resume_agent` and `worker_resume` refuse what the hold paused.
+Nor does it resume an entry agent that a loop limit, repeatedly rejected turns or a failing plugin
+function paused, as a message without it does, whichever agent it is for.
 `keepHold: true` is part of the delivery fingerprint, so a retry that changes it conflicts.
 
 `schedule: false` is for a note the agent should read but not act on now. The
 message waits in the agent's inbox, and neither the call nor a later load of the
 session starts a turn for it. The agent reads it with the input of its next
 turn; an agent already in a turn reads it at its next inference. Without
-`keepHold: true` the call still releases a held session, and the resumed agent
-reads the note in that turn. `schedule: false` is part of the delivery
+`keepHold: true` the call still releases a held session or resumes an entry agent
+paused as above, and the resumed agent reads the note in that turn. `schedule: false` is part of the delivery
 fingerprint too.
 
-- A matching retry returns the original `messageId`, including after replay.
+- A matching retry returns the original `messageId`, including after replay. Without `keepHold: true` it
+  also releases and resumes as the first call does, even when the agent has read the message.
 - Concurrent matching calls in one runtime share the in-flight acceptance.
 - Reusing an ID with different **original** content or a different explicit
   `agentId` returns `user_chat_delivery_conflict`.

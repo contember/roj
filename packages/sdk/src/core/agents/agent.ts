@@ -1045,7 +1045,7 @@ export class Agent {
 					// The agent stops visibly anyway, and the pause the hook asked for must not become one that input lifts.
 					this.logger.error('Input of a turn that ends in a pause was not consumed', error instanceof Error ? error : undefined, { agentId: this.id })
 				}
-				await this.emitPause('handler', afterResult.reason)
+				await this.emitPause('handler', afterResult.reason, undefined, this.isEntryAgent() ? afterResult.resumeOnInput : undefined)
 				return
 			}
 			if (afterResult.action === 'retry') {
@@ -1423,6 +1423,10 @@ export class Agent {
 		return this.stepOperation?.activity.getSnapshot().state !== 'ready' || this.abortController.signal.aborted || this.store.isClosed()
 	}
 
+	private isEntryAgent(): boolean {
+		return getEntryAgentId(this.store.getState()) === this.id
+	}
+
 	private isPaused(): boolean {
 		return this.state?.status === 'paused'
 	}
@@ -1457,8 +1461,7 @@ export class Agent {
 			// The turn never committed and a resume stages it again. By the messages, as a pause may have replaced the status.
 			await this.store.emit(withSessionId(this.store.sessionId, llmEvents.create('inference_retried', { agentId: this.id })))
 		}
-		const isEntryAgent = getEntryAgentId(this.store.getState()) === this.id
-		await this.emitPause('handler', failure.message, undefined, isEntryAgent ? true : undefined)
+		await this.emitPause('handler', failure.message, undefined, this.isEntryAgent() ? true : undefined)
 	}
 
 	/**

@@ -139,6 +139,12 @@ export interface LimitsAgentConfig {
 	limits?: AgentLimits
 }
 
+/**
+ * Limits that stop a loop within a few calls, so the user's message may start the agent again: it stops as soon if it still
+ * loops. The volume limits and budgets bound the spend, so only an explicit resume lifts those.
+ */
+const LOOP_LIMITS: ReadonlySet<string> = new Set(['maxRepeatedToolCalls', 'maxRepeatedResponses', 'maxConsecutiveToolFailures'])
+
 export const limitsGuardPlugin = definePlugin('limits-guard')
 	.events([agentEvents, llmEvents, toolEvents, mailboxEvents, contextEvents, limitsEvents])
 	.pluginConfig<LimitsSessionConfig>()
@@ -434,7 +440,7 @@ export const limitsGuardPlugin = definePlugin('limits-guard')
 					response: { content: 'WAITING', toolCalls: [] },
 				}
 			}
-			return { action: 'pause', reason: limitCheck.reason }
+			return { action: 'pause', reason: limitCheck.reason, ...(LOOP_LIMITS.has(limitCheck.limitName) && { resumeOnInput: true as const }) }
 		}
 
 		return null
